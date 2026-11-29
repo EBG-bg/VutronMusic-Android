@@ -307,6 +307,45 @@
     "enabled": true
   },
   {
+    "id": "bilibili",
+    "name": "Bilibili",
+    "icon": "",
+    "type": "library",
+    "capabilities": {
+      "matchTrack": false,
+      "getLyric": false,
+      "getComments": false,
+      "comment": {
+        "read": false,
+        "like": false,
+        "submit": false,
+        "floor": false,
+        "types": []
+      },
+      "mv": {
+        "detail": false,
+        "like": false,
+        "subscribe": false
+      }
+    },
+    "methods": [
+      "doLogout",
+      "getAccount",
+      "getPlaylistDetail",
+      "getPlaylistTracks",
+      "getStream",
+      "getTrackDetail",
+      "loginQrCodeCheck",
+      "loginQrKey",
+      "songUrl",
+      "systemPing",
+      "userPlaylist"
+    ],
+    "unsupportedMethods": [],
+    "builtIn": true,
+    "enabled": true
+  },
+  {
     "id": "emby",
     "name": "Emby",
     "icon": "emby",

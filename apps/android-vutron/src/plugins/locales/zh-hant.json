@@ -254,5 +254,6 @@
   "integratedSearchHint": "輸入關鍵字，搜尋目前音樂來源。",
   "integratedSearchUnavailable": "此來源未提供搜尋功能。",
   "integratedHomeUnavailable": "此來源沒有首頁推薦，可切換至音樂庫或搜尋。",
-  "integratedLibraryUnavailable": "此來源沒有可瀏覽的音樂庫，可切換至首頁或搜尋。"
+  "integratedLibraryUnavailable": "此來源沒有可瀏覽的音樂庫，可切換至首頁或搜尋。",
+  "bilibiliBuiltInHint": "不用填伺服器位址，直接用嗶哩嗶哩手機用戶端掃碼登入就能看你的收藏夾。"
 }

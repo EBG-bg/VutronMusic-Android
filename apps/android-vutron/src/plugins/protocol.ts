@@ -24,7 +24,7 @@ export interface PluginComment {
   beReplied?: { id: string | number; content: string; nickname: string } | null
 }
 export interface PluginResult {
-  code: number; message?: string; data?: unknown; count?: number; sourceContext?: PluginContext
+  code: number; message?: string; data?: unknown; count?: number; hasMore?: boolean; sourceContext?: PluginContext
   playlists?: PluginItem[]; albums?: PluginItem[]; liked?: PluginItem | null; songs?: PluginItem[]
   artist?: PluginItem; status?: string; [field: string]: unknown
 }

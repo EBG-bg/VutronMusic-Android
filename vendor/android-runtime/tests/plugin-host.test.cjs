@@ -45,9 +45,9 @@ test('public account scopes separate servers and accounts without depending on t
  assert.equal(accountScope('local',true,'',{},0),accountScope('local',true,'https://unused',{userId:'9'},4));
 });
 
-test('all seven upstream manifests are present and listing does not evaluate plugin code', async()=>{
+test('all bundled manifests are present and listing does not evaluate plugin code', async()=>{
   const instance=host();
-  try { assert.equal(instance.list().plugins.length,7);assert.ok(instance.list().plugins.every(row=>row.enabled===false));assert.deepEqual(instance.list().catalog.map(x=>x.id).sort(),['demo','emby','jellyfin','kugou','local','navidrome','netease']); assert.equal(fs.existsSync(path.join(instance.root,'netease.state.json')),false); }
+  try { assert.equal(instance.list().plugins.length,8);assert.ok(instance.list().plugins.every(row=>row.enabled===false));assert.deepEqual(instance.list().catalog.map(x=>x.id).sort(),['bilibili','demo','emby','jellyfin','kugou','local','navidrome','netease']); assert.equal(fs.existsSync(path.join(instance.root,'netease.state.json')),false);assert.equal(fs.existsSync(path.join(instance.root,'bilibili.state.json')),false); }
   finally { await finish(instance); }
 });
 test('failed plugin imports and successful previews remove temporary initialized state', async()=>{

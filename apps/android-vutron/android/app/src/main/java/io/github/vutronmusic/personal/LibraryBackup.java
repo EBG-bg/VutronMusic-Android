@@ -14,7 +14,7 @@ final class LibraryBackup {
     static final String ACCOUNT_ENVELOPE = "encryptedAccounts";
     static final int MAX_BYTES = 8 * 1024 * 1024;
     static final int MAX_STORE_BYTES = 64 * 1024 * 1024;
-    private static final String[] PREFS = {"lyric_overlay", "playback_volume", "audio_cache_settings", "artwork_cache_settings", "audio_sources", "vutron_playback", "playback_tuning"};
+    private static final String[] PREFS = {"lyric_overlay", "playback_volume", "audio_cache_settings", "artwork_cache_settings", "audio_sources", "vutron_playback", "playback_tuning", "mobile_app_updates"};
     private static final Set<String> LYRIC_BOOLEANS = new HashSet<>(Arrays.asList("locked", "touch_passthrough_priority", "translation", "wifi_validation", "next_line", "estimated_word_timing", "shadow_enabled", "reduced_motion"));
     private static final Set<String> LYRIC_INTS = new HashSet<>(Arrays.asList("font_size", "played_color", "unplayed_color", "background_color", "shadow_color", "shadow_radius"));
     private LibraryBackup() { }
@@ -68,6 +68,9 @@ final class LibraryBackup {
         boolean online = row.optBoolean("onlineOnly");
         if (online && remote == 0) remote = row.optLong("id");
         if (remote > 0) result.put("neteaseId", remote);
+        if (row.optLong("radioProgramId") > 0) {
+            result.put("radioProgramId", row.getLong("radioProgramId")).put("radioId", Math.max(0, row.optLong("radioId")));
+        }
         if (online) result.put("onlineOnly", true);
         result.put("key", digest(result.toString()));
         if (row.has("volume")) result.put("volume", row.getInt("volume"));
@@ -80,6 +83,8 @@ final class LibraryBackup {
         return digest(value.toString());
     }
     private static boolean validPreference(String pref, String key, Object value) {
+        if ("mobile_app_updates".equals(pref)) return "selected_channel".equals(key) && value instanceof String && GithubReleaseUpdate.validChannel((String) value)
+                || "auto_check".equals(key) && value instanceof Boolean;
         if ("playback_tuning".equals(pref)) {
             if ("prefetchWifi".equals(key)) return value instanceof Boolean;
             return ("speed".equals(key) || "pitch".equals(key)) && value instanceof Number
@@ -123,6 +128,7 @@ final class LibraryBackup {
             preferences.getJSONObject("audio_sources").remove("auto_match");
             preferences.getJSONObject("lyric_overlay").remove("wifi_validation");
             preferences.getJSONObject("playback_tuning").remove("prefetchWifi");
+            preferences.getJSONObject("mobile_app_updates").remove("auto_check");
         }
         return preferences;
     }
@@ -159,7 +165,7 @@ final class LibraryBackup {
     static void checkStoreSize(long length) throws IOException {
         if(length>MAX_STORE_BYTES) throw new IOException("合并后的恢复资料超过 64 MiB，本次未写入，请精简导入资料");
     }
-    private static JSONArray allTracks(Context c) throws Exception {
+    static JSONArray allTracks(Context c) throws Exception {
         JSONArray result = LocalTrackStore.loadFolderIndex(c);
         for (JSONArray source : new JSONArray[]{LocalTrackStore.load(c), LocalPlaylistStore.tracks(new File(c.getFilesDir(), "local-bundles"))})
             for (int i = 0; i < source.length(); i++) result.put(source.getJSONObject(i));
@@ -200,6 +206,7 @@ final class LibraryBackup {
             row.put("localPlaylistId", id).put("localEntryKey", key).put("missingLocal", !online && LocalLibraryIds.uri(row).isEmpty());
             if (row.optBoolean("missingLocal")) row.put("volume", data.optInt("volume", 100)).put("lyricOffsetMs", data.optLong("lyricOffsetMs"));
             if (data.has("neteaseId")) row.put("neteaseId", data.getLong("neteaseId"));
+            if (data.has("radioProgramId")) row.put("radioProgramId", data.getLong("radioProgramId")).put("radioId", data.optLong("radioId"));
             if (online) row.put("onlineOnly", true);
             SharedPreferences applied = c.getSharedPreferences("backup_linked", Context.MODE_PRIVATE);
             String appliedKey = digest(id + key + PlaybackVolume.trackKey(row) + LyricOverlaySettings.trackIdentity(row));
@@ -281,7 +288,8 @@ final class LibraryBackup {
         JSONObject exportedSettings = exportPreferences(preferences, includePrivacy), exportedFrontend = safeFrontend(frontend);
         synchronizeMotionPreference(exportedSettings, exportedFrontend);
         return new JSONObject().put("format", 1).put("generator", GENERATOR).put("settings", exportedSettings).put("frontend", exportedFrontend).put("collections", collections)
-                .put("pluginSourcePriorities",PluginSourceRegistry.priorities(c)).put("trackSourceOverrides",TrackSourceOverrides.snapshot(c));
+                .put("pluginSourcePriorities",PluginSourceRegistry.priorities(c)).put("trackSourceOverrides",TrackSourceOverrides.snapshot(c))
+                .put("mixedPlaylists", MixedPlaylistStore.backup(c));
     }
     static JSONObject safeFrontend(JSONObject value) throws Exception {
         JSONObject result = new JSONObject();
@@ -400,6 +408,7 @@ final class LibraryBackup {
                 .put("pluginSourcePriorities",PluginSourceRegistry.sanitizePriorities(input.optJSONObject("pluginSourcePriorities")==null ? new JSONObject() : input.getJSONObject("pluginSourcePriorities")));
         synchronizeMotionPreference(result.getJSONObject("settings"), result.getJSONObject("frontend"));
         if (input.has("trackSourceOverrides")) result.put("trackSourceOverrides",TrackSourceOverrides.sanitize(input.getJSONObject("trackSourceOverrides")));
+        if (input.has("mixedPlaylists")) result.put("mixedPlaylists", MixedPlaylistStore.validateBackup(input.getJSONArray("mixedPlaylists")));
         return result;
     }
     static final class RestorePlan {
@@ -464,8 +473,10 @@ final class LibraryBackup {
             java.util.concurrent.Callable<JSONObject> publishLibrary = () -> {
                 synchronized (PluginSourceRegistry.LOCK) {
                     synchronized (TrackSourceOverrides.LOCK) {
+                      synchronized (MixedPlaylistStore.LOCK) {
                         try { return publishLibrary(c, plan, transaction); }
                         catch (Exception failure) { transaction.rollback(failure); throw failure; }
+                      }
                     }
                 }
             };
@@ -518,7 +529,12 @@ final class LibraryBackup {
             }
             transaction.preferences(preferences, changes);
         }
-        return plan.receipt();
+        JSONObject receipt = plan.receipt();
+        if (plan.safe.has("mixedPlaylists")) {
+            int added = MixedPlaylistStore.restore(c, plan.safe.getJSONArray("mixedPlaylists"), transaction);
+            receipt.put("mixedCollectionCount", added).put("mixedCollectionSkipped", plan.safe.getJSONArray("mixedPlaylists").length() - added);
+        }
+        return receipt;
     }
     static void remove(Context c, String id, String entry) throws Exception {
         removeEntries(c, id, entry == null ? null : java.util.Collections.singleton(entry));

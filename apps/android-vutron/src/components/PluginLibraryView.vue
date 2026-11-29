@@ -29,6 +29,7 @@ import { isCurrentPluginTrack } from '../platform/currentTrack'
 import { useMainNavigationSwipe } from '../composables/mainNavigationSwipe'
 import { useNavigationIndicator } from '../composables/navigationIndicator'
 import { activeAppSelect } from '../platform/appSelect'
+import { openAddToMixedPlaylist, mixedInputFromPluginItem, mixedInputsFromPluginItems } from '../composables/mixedPlaylistActions'
 const CollectionOrderHistorySheet = defineAsyncComponent(() => import('./CollectionOrderHistorySheet.vue'))
 
 const props = withDefaults(defineProps<{ pluginId: string; localOnly: boolean; integrated?:boolean;section?:'home'|'library'|'search'; entryEdge?: 'start' | 'end' }>(),{integrated:false,section:'library'})
@@ -102,12 +103,19 @@ let batchDialogRevision = 0
 const batchActions = computed(() => [
   {id:'next',label:t('mobile.plugins.playNext')},{id:'append',label:t('mobile.plugins.appendQueue')},
   ...(supported('userPlaylist') && supported('addOrRemoveTracksToPlaylist') ? [{id:'add',label:t('mobile.plugins.addToPlaylist')}] : []),
+  ...(vutronPlugin.manageMixedPlaylist ? [{id:'mixedAdd',label:t('mobile.mixed.addTo')}] : []),
   ...(editablePlaylist.value && currentKind.value === 'playlists' && supported('addOrRemoveTracksToPlaylist') ? [{id:'remove',label:t('mobile.plugins.removeFromPlaylist'),danger:true}] : [])
 ])
 async function runBatch(action:string, tracks:PluginItem[]):Promise<boolean> {
   const owner=props.pluginId, account=plugin.value?.accountScope, token=generation
   try {
     if (action === 'next' || action === 'append') return await store.queuePluginBatch({pluginId:owner,accountScope:account,tracks:tracks.filter(row=>row.playable!==false)},action)
+    if (action === 'mixedAdd') {
+      const inputs = mixedInputsFromPluginItems(tracks, owner, library.plugins.value)
+      if (!inputs.length) { trackNotice.value = t('mobile.mixed.noValidItems'); return false }
+      await openAddToMixedPlaylist(inputs)
+      return true
+    }
     if (action === 'add') {
       const revision = ++batchDialogRevision
       batchTrigger.value=document.activeElement instanceof HTMLElement?document.activeElement:undefined
@@ -139,6 +147,12 @@ async function addBatchTo(playlist:PluginItem){
 useModalFocus(batchPanel,{close:closeBatchAdd,open:()=>Boolean(batchChoices.value),returnFocus:()=>batchTrigger.value})
 useModalIsolation(batchPanel,()=>Boolean(batchChoices.value))
 useSheetDrag(batchPanel,{close:closeBatchAdd,enabled:()=>Boolean(batchChoices.value)&&!batchBusy.value})
+function addPluginTrackToMixed(track: PluginItem, event?: Event) {
+  ;(event?.currentTarget as HTMLElement | null)?.closest('details')?.removeAttribute('open')
+  const input = mixedInputFromPluginItem(track, props.pluginId, library.plugins.value)
+  if (!input) { trackNotice.value = t('mobile.mixed.noValidItems'); return }
+  void openAddToMixedPlaylist([input], track.name)
+}
 const supported = (name: string) => hasPluginMethod(plugin.value, name)
 const itemPlugin = (item:PluginItem) => library.plugins.value.find(row=>row.id===(item.pluginId||props.pluginId))
 const itemSupported = (item:PluginItem,name:string) => hasPluginMethod(itemPlugin(item),name)
@@ -665,7 +679,7 @@ onUnmounted(() => { ++generation;++videoGeneration;++progressGeneration;cancelOr
           <button v-if="selecting" type="button" data-range-handle class="track-selection-toggle icon-button" :aria-label="track.name" :aria-pressed="selectedKeys.has(pluginItemKey(track))" @click="selection.toggle(track)"><span class="track-selection-check" :class="{checked:selectedKeys.has(pluginItemKey(track))}"><OriginalIcon v-if="selectedKeys.has(pluginItemKey(track))" name="check" /></span></button>
           <button v-else-if="orderDraft" type="button" class="plugin-order-handle" :aria-label="$t('mobile.plugins.moveTrack',{name:track.name})" @pointerdown="startDrag($event,track)" @keydown="keyboardMove($event,index)"><OriginalIcon name="drag" /></button>
           <button type="button" data-range-handle class="plugin-track-play" :disabled="!selecting && (track.playable===false||Boolean(orderDraft))" @click="selecting ? selection.toggle(track) : play(track)"><PluginArtwork :plugin-id="track.pluginId||pluginId" :uri="track.picUrl" :source-context="track.sourceContext" /><span><b>{{ track.name }}</b><small>{{ track.artists?.map(item=>item.name).join(' / ') || track.album?.name }}</small><small v-if="track.playable===false">{{ track.reason }}</small></span></button>
-          <details v-if="!orderDraft && !selecting" class="plugin-track-options" @toggle="prepareTrackActions($event,track)"><summary :aria-label="$t('mobile.plugins.trackActions',{name:track.name})"><OriginalIcon name="more" /></summary><div v-if="preparedTrackActions.has(pluginItemKey(track))"><button type="button" class="text-button" @click="emit('next',{pluginId,track,queue:[track]})">{{ $t('mobile.plugins.playNext') }}</button><button type="button" class="text-button" @click="emit('append',{pluginId,track,queue:[track]})">{{ $t('mobile.plugins.appendQueue') }}</button><button v-if="itemSupported(track,'getTrackDetail')" type="button" class="text-button" :disabled="busy" @click="refreshTrack(track)">{{ $t('mobile.plugins.refreshTrack') }}</button><button v-if="track.album&&itemSupported(track.album,'albumDetail')" type="button" class="text-button" @click="openAs(track.album,'albums')">{{ track.album.name }}</button><button v-for="artist in track.artists||[]" v-show="itemSupported(artist,'artistDetail')" :key="artist.id" type="button" class="text-button" @click="openAs(artist,'artists')">{{ artist.name }}</button><PluginTrackActions :ref="value=>registerTrackActions(value,track)" :track="track" :plugin-id="pluginId" :plugins="library.plugins.value" :local-only="localOnly" :disabled="busy" @play="emit('play',$event)" /><button v-if="editablePlaylist && currentKind==='playlists' && supported('addOrRemoveTracksToPlaylist')" type="button" class="text-button" :disabled="busy" @click="removeTrack(track)">{{ $t('mobile.plugins.removeFromPlaylist') }}</button><button v-if="library.method.value==='personalFM'&&supported('fmTrash')" type="button" class="text-button" :disabled="busy" @click="trashRadio(track)">{{ $t('mobile.plugins.dislikeFm') }}</button></div></details>
+          <details v-if="!orderDraft && !selecting" class="plugin-track-options" @toggle="prepareTrackActions($event,track)"><summary :aria-label="$t('mobile.plugins.trackActions',{name:track.name})"><OriginalIcon name="more" /></summary><div v-if="preparedTrackActions.has(pluginItemKey(track))"><button type="button" class="text-button" @click="emit('next',{pluginId,track,queue:[track]})">{{ $t('mobile.plugins.playNext') }}</button><button type="button" class="text-button" @click="emit('append',{pluginId,track,queue:[track]})">{{ $t('mobile.plugins.appendQueue') }}</button><button v-if="vutronPlugin.manageMixedPlaylist && track.playable !== false" type="button" class="text-button" :disabled="busy" @click="addPluginTrackToMixed(track,$event)">{{ $t('mobile.mixed.addTo') }}</button><button v-if="itemSupported(track,'getTrackDetail')" type="button" class="text-button" :disabled="busy" @click="refreshTrack(track)">{{ $t('mobile.plugins.refreshTrack') }}</button><button v-if="track.album&&itemSupported(track.album,'albumDetail')" type="button" class="text-button" @click="openAs(track.album,'albums')">{{ track.album.name }}</button><button v-for="artist in track.artists||[]" v-show="itemSupported(artist,'artistDetail')" :key="artist.id" type="button" class="text-button" @click="openAs(artist,'artists')">{{ artist.name }}</button><PluginTrackActions :ref="value=>registerTrackActions(value,track)" :track="track" :plugin-id="pluginId" :plugins="library.plugins.value" :local-only="localOnly" :disabled="busy" @play="emit('play',$event)" /><button v-if="editablePlaylist && currentKind==='playlists' && supported('addOrRemoveTracksToPlaylist')" type="button" class="text-button" :disabled="busy" @click="removeTrack(track)">{{ $t('mobile.plugins.removeFromPlaylist') }}</button><button v-if="library.method.value==='personalFM'&&supported('fmTrash')" type="button" class="text-button" :disabled="busy" @click="trashRadio(track)">{{ $t('mobile.plugins.dislikeFm') }}</button></div></details>
         </article></template></WindowedTrackList>
       </div>
       <div v-else class="plugin-result-strip">

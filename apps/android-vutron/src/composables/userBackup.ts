@@ -60,9 +60,10 @@ export function useUserBackup() {
       if (Object.keys(histories).length) frontend[ORDER_HISTORY_STORAGE_KEY] = JSON.stringify(histories)
       const orders = JSON.parse(localStorage.getItem(ORDER_STORAGE_KEY) || '{}')
       const result = await vutronPlugin.exportUserBackup({ frontend, orders, ...options, language: appLocale.value })
+      const exportedCollections = (result.collectionCount || 0) + (result.mixedCollectionCount || 0)
       if (!result.cancelled) message.value = result.cacheItems === undefined
-        ? t('mobile.backup.exported', { count: result.collectionCount || 0 })
-        : t('mobile.backup.exportedCache', { count: result.collectionCount || 0, cache: result.cacheItems })
+        ? t('mobile.backup.exported', { count: exportedCollections })
+        : t('mobile.backup.exportedCache', { count: exportedCollections, cache: result.cacheItems })
     } catch (cause) { message.value = backupFailure(cause) }
     finally { busy.value = false; libraryMutationBusy.value = false }
   }
@@ -85,7 +86,7 @@ export function useUserBackup() {
         }) : ''
       const accounts = inspected.hasAccounts
         ? t(includePrivacy ? 'mobile.backup.importAccountsSummary' : 'mobile.backup.importAccountsSkipped') : ''
-      const summary = t('mobile.backup.importContents', { playlists: inspected.collectionCount || 0, tracks: inspected.trackCount || 0, cache, accounts })
+      const summary = t('mobile.backup.importContents', { playlists: (inspected.collectionCount || 0) + (inspected.mixedCollectionCount || 0), tracks: inspected.trackCount || 0, cache, accounts })
       pendingImport = { requestId: inspected.requestId, includePrivacy, includeCache: includeCache && !cacheSpaceSkipped, cacheSpaceSkipped, summary }
       busy.value = false
       if (!await confirmBackup('import', includePrivacy, summary, Boolean(inspected.hasAccounts), cacheSpaceSkipped ? t('mobile.backup.importWithoutCache') : undefined)) {
@@ -161,9 +162,18 @@ export function useUserBackup() {
       if (values['vutron:playlist-columns']) playlistColumns.value = Number(values['vutron:playlist-columns'])
       window.dispatchEvent(new Event('vutron-backup-restored'))
       const refreshOffline = result.cacheItems !== undefined || result.cacheIncomplete || result.neteaseRestored || result.pluginAccountsRestored
-      await Promise.all([store.reloadManagedLibrary(), store.loadOverlaySettings(), store.loadSourceSettings(), store.loadCacheStatus(true), tuning.load(), ...(refreshOffline ? [store.loadOfflinePlaylists()] : [])])
-      const summary = [t('mobile.backup.imported', { count: result.collectionCount ?? 0 })]
-      if (result.collectionSkipped) summary.push(t('mobile.backup.importedDuplicates', { count: result.collectionSkipped }))
+      await Promise.all([
+        store.reloadManagedLibrary(), store.loadOverlaySettings(), store.loadSourceSettings(), store.loadCacheStatus(true), tuning.load(),
+        ...(refreshOffline ? [store.loadOfflinePlaylists()] : []),
+        ...(store.loadMixedPlaylists ? [store.loadMixedPlaylists().catch(() => {})] : []),
+      ])
+      if (store.selectedMixedPlaylist?.id && store.openMixedPlaylist) {
+        await store.openMixedPlaylist(store.selectedMixedPlaylist.id).catch(() => {})
+      }
+      const importedCollections = (result.collectionCount ?? 0) + (result.mixedCollectionCount ?? 0)
+      const skippedCollections = (result.collectionSkipped ?? 0) + (result.mixedCollectionSkipped ?? 0)
+      const summary = [t('mobile.backup.imported', { count: importedCollections })]
+      if (skippedCollections) summary.push(t('mobile.backup.importedDuplicates', { count: skippedCollections }))
       if (result.cacheItems !== undefined) summary.push(t('mobile.backup.importedCache', { cache: result.cacheItems, skipped: result.cacheSkipped ?? 0 }))
       if (result.cacheIncomplete) summary.push(t('mobile.backup.cacheIncomplete'))
       if (cacheSpaceSkipped) summary.push(t('mobile.backup.cacheSkippedSpace'))

@@ -17,7 +17,14 @@ function resolveBuildInfo(repository, requested = process.env.VUTRON_BUILD_EDITI
   requireBuild(['auto', 'mobile', 'personal'].includes(requested), 'Unknown build edition')
   if (requested === 'auto' && fs.existsSync(privateRules) && !hasPersonal) throw new Error('Private build rules exist but the personal configuration is missing')
   const edition = requested === 'auto' ? (hasPersonal ? 'personal' : 'mobile') : requested
-  requireBuild(/^1[.][0-9]+[.][0-9]+$/.test(pkg.version), 'Official version must use the 1.x release series')
+  requireBuild(/^1[.][0-9]+[.][0-9]+(?:-preview[.][1-9][0-9]*)?$/.test(pkg.version), 'Public version must be 1.x.y or 1.x.y-preview.N')
+  const releaseChannel = pkg.version.includes('-preview.') ? 'preview' : 'stable'
+  requireBuild(!mobile.releaseChannel || mobile.releaseChannel === releaseChannel, 'Public version suffix and releaseChannel disagree')
+  const dataSchema = mobile.dataSchema ?? 1
+  const minReadableSchema = mobile.minReadableSchema ?? dataSchema
+  const maxReadableSchema = mobile.maxReadableSchema ?? dataSchema
+  requireBuild([dataSchema, minReadableSchema, maxReadableSchema].every(n => Number.isSafeInteger(n) && n > 0)
+    && minReadableSchema <= dataSchema && maxReadableSchema >= dataSchema, 'Invalid data compatibility declaration')
   requireBuild(mobile.displayName === 'Vutron Music - Mobile', 'Official display name is fixed')
   requireBuild(Number.isSafeInteger(mobile.versionCode) && mobile.versionCode > 0, 'Official versionCode must be a positive integer')
   let selected = { ...mobile, version: pkg.version, comparisonVersion: pkg.version }
@@ -34,7 +41,8 @@ function resolveBuildInfo(repository, requested = process.env.VUTRON_BUILD_EDITI
   }
   requireBuild(/^[A-Za-z0-9._-]+$/.test(selected.artifactPrefix), 'Invalid artifact filename prefix')
   return {
-    edition, displayName: selected.displayName, version: selected.version,
+    edition, releaseChannel, dataSchema, minReadableSchema, maxReadableSchema,
+    displayName: selected.displayName, version: selected.version,
     versionCode: selected.versionCode, comparisonVersion: selected.comparisonVersion,
     artifactName: selected.artifactPrefix + '-' + selected.version + (edition === 'personal' ? '-Android13.apk' : '-arm64.apk')
   }

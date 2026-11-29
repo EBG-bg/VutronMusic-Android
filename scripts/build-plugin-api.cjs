@@ -61,7 +61,7 @@ if (!check) {
   fs.writeFileSync(depLockFile, JSON.stringify(depLock, null, 2) + '\n')
 } else if (depLock.packages['node_modules/zod']?.integrity !== zodLock.integrity) throw new Error('Runtime Zod integrity differs from the lock')
 
-const ids = ['local', 'netease', 'kugou', 'emby', 'jellyfin', 'navidrome', 'demo']
+const ids = ['local', 'netease', 'kugou', 'bilibili', 'emby', 'jellyfin', 'navidrome', 'demo']
 // Preserve the upstream export list while distinguishing literal unsupported
 // placeholders from real methods. Do not execute a method or infer support from
 // a conditional error path, which could incorrectly hide a working operation.

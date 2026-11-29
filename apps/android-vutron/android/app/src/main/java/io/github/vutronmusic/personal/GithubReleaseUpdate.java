@@ -21,7 +21,7 @@ final class GithubReleaseUpdate {
     private static final String TAG_PREFIX = "mobile-v";
     private static final long MAX_ASSET_SIZE = 200L * 1024 * 1024;
     private static final Pattern VERSION = Pattern.compile(
-            "(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)");
+            "(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(?:-preview[.]([1-9][0-9]*))?");
     private static final Pattern DIGEST = Pattern.compile("sha256:([0-9a-fA-F]{64})");
     private static final Pattern PUBLISHED_AT = Pattern.compile(
             "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z");
@@ -53,10 +53,16 @@ final class GithubReleaseUpdate {
     }
 
     static Release selectLatest(JSONArray releases) {
+        return selectLatest(releases, "stable");
+    }
+
+    /** Preview opts into previews as well as newer stable builds; stable never selects a prerelease. */
+    static Release selectLatest(JSONArray releases, String channel) {
+        if (!validChannel(channel)) throw new IllegalArgumentException("UPDATE_INVALID_CHANNEL");
         if (releases == null) return null;
         Release latest = null;
         for (int index = 0; index < releases.length(); index++) {
-            Release candidate = parseRelease(releases.optJSONObject(index));
+            Release candidate = parseRelease(releases.optJSONObject(index), channel);
             if (candidate != null && (latest == null || isNewer(candidate.version, latest.version))) {
                 latest = candidate;
             }
@@ -68,12 +74,17 @@ final class GithubReleaseUpdate {
         BigInteger[] next = parseVersion(candidate);
         BigInteger[] installed = parseVersion(current);
         if (next == null || installed == null) return false;
-        for (int part = 0; part < next.length; part++) {
+        for (int part = 0; part < 3; part++) {
             int compared = next[part].compareTo(installed[part]);
             if (compared != 0) return compared > 0;
         }
-        return false;
+        if (next[3] == null) return installed[3] != null;
+        return installed[3] != null && next[3].compareTo(installed[3]) > 0;
     }
+
+    static boolean validChannel(String value) { return "stable".equals(value) || "preview".equals(value); }
+    static boolean isPreview(String value) { return parseVersion(value) != null && value.contains("-preview."); }
+    static String channel(String version) { return isPreview(version) ? "preview" : "stable"; }
 
     /** Allows the repository's download URLs and GitHub's asset redirect hosts. */
     static boolean isTrustedDownloadUrl(String url) {
@@ -96,14 +107,15 @@ final class GithubReleaseUpdate {
                 && isRepositoryUrl(release.downloadUrl, DOWNLOAD_PATH + release.tagName + "/" + release.assetName);
     }
 
-    private static Release parseRelease(JSONObject release) {
+    private static Release parseRelease(JSONObject release, String channel) {
         if (release == null || !Boolean.FALSE.equals(release.opt("draft"))
-                || !Boolean.FALSE.equals(release.opt("prerelease"))
+                || !(release.opt("prerelease") instanceof Boolean)
                 || !isPublished(string(release, "published_at"))) return null;
         String tag = string(release, "tag_name");
         if (!tag.startsWith(TAG_PREFIX)) return null;
         String version = tag.substring(TAG_PREFIX.length());
         if (parseVersion(version) == null) return null;
+        if (isPreview(version) != release.optBoolean("prerelease") || "stable".equals(channel) && isPreview(version)) return null;
         String releaseUrl = string(release, "html_url");
         if (!isRepositoryUrl(releaseUrl, REPOSITORY_PATH + "/releases/tag/" + tag)) return null;
         JSONArray assets = release.optJSONArray("assets");
@@ -162,7 +174,8 @@ final class GithubReleaseUpdate {
         Matcher matcher = VERSION.matcher(value);
         if (!matcher.matches()) return null;
         return new BigInteger[] { new BigInteger(matcher.group(1)),
-                new BigInteger(matcher.group(2)), new BigInteger(matcher.group(3)) };
+                new BigInteger(matcher.group(2)), new BigInteger(matcher.group(3)),
+                matcher.group(4) == null ? null : new BigInteger(matcher.group(4)) };
     }
 
     private static boolean isPublished(String value) {

@@ -254,5 +254,6 @@
   "integratedSearchHint": "输入关键词，搜索当前音乐来源。",
   "integratedSearchUnavailable": "此来源未提供搜索功能。",
   "integratedHomeUnavailable": "此来源没有首页推荐，可切换到音乐库或搜索。",
-  "integratedLibraryUnavailable": "此来源没有可浏览的音乐库，可切换到首页或搜索。"
+  "integratedLibraryUnavailable": "此来源没有可浏览的音乐库，可切换到首页或搜索。",
+  "bilibiliBuiltInHint": "不用填服务器地址，直接用哔哩哔哩手机客户端扫码登录就能看你的收藏夹。"
 }

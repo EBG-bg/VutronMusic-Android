@@ -297,6 +297,8 @@ exports.PluginResultSchema = {
     getBanner: zod_1.z.object({ code: zod_1.z.number(), data: zod_1.z.array(exports.BannerSchema) }),
     userPlaylist: zod_1.z.object({
         code: zod_1.z.number(),
+        count: zod_1.z.number().optional(),
+        hasMore: zod_1.z.boolean().optional(),
         liked: exports.PlaylistSchema.or(zod_1.z.null()),
         playlists: zod_1.z.array(exports.PlaylistSchema),
         albums: zod_1.z.array(exports.AlbumSchema),
@@ -305,6 +307,8 @@ exports.PluginResultSchema = {
     getPlaylistDetail: zod_1.z.object({ code: zod_1.z.number(), data: exports.PlaylistDetailSchema.or(zod_1.z.null()) }),
     getPlaylistTracks: zod_1.z.object({
         code: zod_1.z.number(),
+        count: zod_1.z.number().optional(),
+        hasMore: zod_1.z.boolean().optional(),
         data: zod_1.z.array(exports.TrackSchema),
         sourceContext: zod_1.z.record(zod_1.z.string(), zod_1.z.any())
     }),

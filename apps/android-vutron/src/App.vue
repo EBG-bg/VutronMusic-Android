@@ -65,6 +65,13 @@ import type { PluginPlayback } from './plugins/protocol'
 import { requestPluginNavigation, type PluginNavigation } from './plugins/navigation'
 import { appNavigation } from './composables/navigationGuard'
 import { useMusicSources } from './plugins/useMusicSources'
+import {
+  closeMixedPlaylistDialog,
+  mixedInputsFromTracks,
+  openAddToMixedPlaylist,
+  openCreateMixedPlaylist,
+  useMixedPlaylistDialog,
+} from './composables/mixedPlaylistActions'
 
 const store = useAndroidShellStore()
 const musicSources = useMusicSources(undefined, toRef(store, 'activeMusicSourceId'))
@@ -73,10 +80,20 @@ const AppSettingsView = defineAsyncComponent(loadSettingsView)
 const AppAboutView = defineAsyncComponent(() => import('./components/AppAboutView.vue'))
 const PluginManagerView = defineAsyncComponent(() => import('./components/PluginManagerView.vue'))
 const PluginLibraryView = defineAsyncComponent(() => import('./components/PluginLibraryView.vue'))
+const BilibiliLibraryView = defineAsyncComponent(() => import('./components/BilibiliLibraryView.vue'))
+const MixedPlaylistView = defineAsyncComponent(() => import('./components/MixedPlaylistView.vue'))
+const MixedPlaylistDialog = defineAsyncComponent(() => import('./components/MixedPlaylistDialog.vue'))
+const NeteaseRadioView = defineAsyncComponent(() => import('./components/NeteaseRadioView.vue'))
 const TrackActionMenu = defineAsyncComponent(() => import('./components/TrackActionMenu.vue'))
 const CommentSheet = defineAsyncComponent(() => import('./components/CommentSheet.vue'))
 const PlaybackTuningSheet = defineAsyncComponent(() => import('./components/PlaybackTuningSheet.vue'))
 const AbLoopSheet = defineAsyncComponent(() => import('./components/AbLoopSheet.vue'))
+const { dialogState: mixedDialogState } = useMixedPlaylistDialog()
+const mixedSurface = ref<{ handleBack(): boolean }>()
+const radioSurface = ref<{ handleBack(): boolean; refresh(): Promise<void> }>()
+const radioOpen = ref(false)
+const isBilibiliSource = computed(() => store.activeMusicSourceId === 'bilibili')
+const isStandaloneBilibili = computed(() => store.activeTab === 'plugins' && store.activePluginId === 'bilibili')
 const pluginSurface = ref<{ handleBack(): boolean; refresh?(): Promise<void>; goRoot?(): void }>()
 const pluginViewState = ref({ isDetail: false, canGoBack: false, caption: '', loading: false })
 const pageTransitioning = ref(false)
@@ -103,6 +120,11 @@ function navigateTo(tab: Parameters<typeof store.navigateTo>[0], preserveEntryEd
     else void pluginSurface.value?.goRoot?.()
     return
   }
+  if (tab === 'library' && store.activeTab === 'library' && !integratedSourceVisible.value && (store.selectedMixedPlaylist || radioOpen.value)) {
+    store.closeMixedPlaylist()
+    radioOpen.value = false
+    return
+  }
   if (tab === store.activeTab) return
   appNavigation.run(() => {
     const from = mainTabs.value.indexOf(mainNavigationTab.value as never), to = mainTabs.value.indexOf(tab as never)
@@ -127,6 +149,8 @@ async function openManagedLibrary(id: string) {
 function selectMainSource(value: string) {
   sidebarOpen.value = false
   appNavigation.run(() => {
+    store.closeMixedPlaylist()
+    radioOpen.value = false
     if (value.startsWith('plugin:')) {
       const id = value.slice(7)
       if (musicSources.hasSource(id)) store.selectMusicSource(id)
@@ -154,14 +178,21 @@ function enterPlugins() {
 }
 const libraryManagement = useLibraryManagement()
 const { t } = useI18n()
-const queueBatchActions = computed<TrackBatchAction[]>(() => [{id:'next',label:t('mobile.plugins.playNext')},{id:'append',label:t('mobile.plugins.appendQueue')}])
+const mixedBatchAction = computed<TrackBatchAction[]>(() => vutronPlugin.manageMixedPlaylist ? [{ id: 'mixedAdd', label: t('mobile.mixed.addTo') }] : [])
+const queueBatchActions = computed<TrackBatchAction[]>(() => [{id:'next',label:t('mobile.plugins.playNext')},{id:'append',label:t('mobile.plugins.appendQueue')},...mixedBatchAction.value])
 const onlineBatchActions = computed<TrackBatchAction[]>(() => [...queueBatchActions.value, ...(store.onlineAvailable ? [{id:'add',label:t('mobile.netease.addTo')}] : [])])
 const localBatchActions = computed<TrackBatchAction[]>(() => [...queueBatchActions.value,{id:'removeLocal',label:t('mobile.management.removeTrack'),danger:true}])
 const playlistBatchActions = computed<TrackBatchAction[]>(() => [...onlineBatchActions.value, ...(!store.selectedPlaylist?.offlineSnapshot && store.canManageOnlinePlaylist(store.selectedPlaylist) ? [{id:'removeOnline',label:t('mobile.netease.remove'),danger:true}] : [])])
 const cacheBatchActions = computed<TrackBatchAction[]>(() => [...onlineBatchActions.value,{id:'deleteCache',label:t('mobile.management.deleteCache'),danger:true}])
 async function runNativeBatch(action:string, tracks:VutronTrack[]):Promise<boolean> {
   if (action === 'next' || action === 'append') return store.queueTracks(tracks,action)
-  if (action === 'add') { if(tracks.every(track=>onlineTrackId(track)>0))store.openAddToOnlinePlaylist(tracks);else store.queueNotice=t('mobile.batch.onlineOnly');return false }
+  if (action === 'mixedAdd') {
+    const inputs = await mixedInputsFromTracks(tracks)
+    if (!inputs.length) { store.queueNotice = t('mobile.mixed.noValidItems'); return false }
+    await openAddToMixedPlaylist(inputs)
+    return true
+  }
+  if (action === 'add') { if(tracks.every(track=>!track.radioProgramId && onlineTrackId(track)>0))store.openAddToOnlinePlaylist(tracks);else store.queueNotice=t('mobile.batch.onlineOnly');return false }
   if (action === 'removeLocal') return libraryManagement.removeLocalTracks(tracks)
   if (action === 'removeOnline') return store.removeTracksFromOnlinePlaylist(tracks)
   if (action === 'deleteCache') return libraryManagement.deleteCachedTracks(tracks)
@@ -187,8 +218,8 @@ const libraryPane = ref<{ closeSelection(): boolean }>()
 const playerVisual = ref<{ wide: boolean; swipeViewport?: HTMLElement }>()
 const localSwipeFrame = ref<HTMLElement>()
 const localTransition = ref<'next' | 'previous'>('next')
-const navigationEnabled = () => !sidebarOpen.value && !commentTrack.value && !trackAction.value && !store.queueOpen && !tuningOpen.value && !abLoopOpen.value && !actionDialog.value && !activeAppSelect.value && !store.onlinePlaylistDialog && !store.loginVisible && !appNavigation.pending.value
-const swipeContext = computed(() => !integratedSourceVisible.value && store.activeTab === 'library' && !store.selectedPlaylist ? 'library' : !integratedSourceVisible.value && store.activeTab === 'search' ? 'search' : store.activeTab === 'player' ? 'player' : 'main')
+const navigationEnabled = () => !sidebarOpen.value && !commentTrack.value && !trackAction.value && !store.queueOpen && !tuningOpen.value && !abLoopOpen.value && !actionDialog.value && !activeAppSelect.value && !store.onlinePlaylistDialog && !mixedDialogState.value && !store.loginVisible && !appNavigation.pending.value
+const swipeContext = computed(() => !integratedSourceVisible.value && store.activeTab === 'library' && !store.selectedPlaylist && !store.selectedMixedPlaylist && !radioOpen.value ? 'library' : !integratedSourceVisible.value && store.activeTab === 'search' ? 'search' : store.activeTab === 'player' ? 'player' : 'main')
 const localTabs = computed<readonly string[]>(() => swipeContext.value === 'library' ? store.onlineAvailable ? ['playlists', 'local', 'offline'] : ['local', 'offline'] : swipeContext.value === 'search' ? nativeSearchCategories : swipeContext.value === 'player' ? playerVisual.value?.wide ? [] : ['cover', 'lyrics'] : mainTabs.value)
 const swipeCurrent = computed(() => swipeContext.value === 'library' ? libraryMode.value : swipeContext.value === 'search' ? store.searchCategory : swipeContext.value === 'player' ? playerLyrics.value ? 'lyrics' : 'cover' : store.activeTab)
 type SubPageEntry = { tab: 'library'; value: LibraryMode } | { tab: 'search'; value: VutronSearchCategory } | { tab: 'player'; value: boolean }
@@ -255,7 +286,7 @@ function navigateSurface(tab: string) {
   else if (swipeContext.value === 'player') playerLyrics.value = tab === 'lyrics'
   else navigateTo(tab as Parameters<typeof store.navigateTo>[0])
 }
-const navigationSwipe = useMainNavigationSwipe(localTabs, swipeCurrent, () => navigationEnabled() && swipeContext.value !== 'main' && !(store.activeTab === 'library' && store.selectedPlaylist), navigateSurface, {
+const navigationSwipe = useMainNavigationSwipe(localTabs, swipeCurrent, () => navigationEnabled() && swipeContext.value !== 'main' && !(store.activeTab === 'library' && (store.selectedPlaylist || store.selectedMixedPlaylist || radioOpen.value)), navigateSurface, {
   allowLyrics: () => swipeContext.value === 'player', yieldAtBoundary: () => true,
   viewport: () => swipeContext.value === 'player' ? playerVisual.value?.swipeViewport : localSwipeFrame.value,
   previewTop: tab => swipeContext.value === 'library' ? window.scrollY - (libraryPaneScrolls.get(tab as LibraryMode) ?? 0) : 0,
@@ -273,7 +304,7 @@ function restoreLibraryPaneScroll() {
   handoff.leaving?.style.setProperty('--page-leave-y', window.scrollY - handoff.from + 'px')
 }
 const libraryNeighbor = computed(() => swipeContext.value === 'library' ? navigationSwipe.neighbor.value as LibraryMode | undefined : undefined)
-const primarySwipe = useMainNavigationSwipe(mainTabs, computed(() => store.activeTab), () => navigationEnabled() && !(store.activeTab === 'library' && store.selectedPlaylist) && !(swipeContext.value === 'player' && playerVisual.value?.wide), navigateByPrimarySwipe, {
+const primarySwipe = useMainNavigationSwipe(mainTabs, computed(() => store.activeTab), () => navigationEnabled() && !(store.activeTab === 'library' && (store.selectedPlaylist || store.selectedMixedPlaylist || radioOpen.value)) && !(swipeContext.value === 'player' && playerVisual.value?.wide), navigateByPrimarySwipe, {
   allowLyrics: () => swipeContext.value === 'player', viewport: () => pageFrame.value,
   previewTop: tab => window.scrollY - store.tabScrollFor(tab)
 })
@@ -318,6 +349,7 @@ watch(playerLyrics, (value, previous) => {
 const canStepBackInPage = computed(() =>
   subPageHistory.value.length > 0
   || (store.activeTab === 'player' && !playerVisual.value?.wide && playerLyrics.value)
+  || (!store.activeMusicSourceId && store.activeTab === 'library' && (Boolean(store.selectedMixedPlaylist) || radioOpen.value))
   || (!store.activeMusicSourceId && !store.localOnly && store.activeTab === 'library' && libraryMode.value !== 'playlists')
 )
 const networkStatusKey = computed(() =>
@@ -349,12 +381,32 @@ const selectedMainSource = computed(() => store.activeMusicSourceId ? 'plugin:' 
 const { headerRefreshLabel: nativeRefreshLabel, headerRefreshing: nativeRefreshing, refreshCurrentView: refreshNativeView } = usePageRefresh(store, libraryMode)
 const headerRefreshLabel = computed(() => integratedSourceVisible.value
   ? (!store.manualLocalOnly && store.networkConnected || musicSources.selected.value?.type === 'local' ? t('mobile.plugins.refreshSource') : '')
-  : nativeRefreshLabel.value)
-const headerRefreshing = computed(() => integratedSourceVisible.value ? pageTransitioning.value || pluginViewState.value.loading : nativeRefreshing.value)
+  : !integratedSourceVisible.value && store.activeTab === 'library' && store.selectedMixedPlaylist
+    ? t('mobile.mixed.reload')
+    : !integratedSourceVisible.value && store.activeTab === 'library' && radioOpen.value
+      ? (store.onlineAvailable ? t('mobile.home.refresh') : '')
+      : nativeRefreshLabel.value)
+const headerRefreshing = computed(() => integratedSourceVisible.value
+  ? pageTransitioning.value || pluginViewState.value.loading
+  : !integratedSourceVisible.value && store.activeTab === 'library' && store.selectedMixedPlaylist
+    ? store.mixedTracksLoading || store.mixedPlaylistsLoading
+    : !integratedSourceVisible.value && store.activeTab === 'library' && radioOpen.value
+      ? store.radiosLoading || store.radioProgramsLoading
+      : nativeRefreshing.value)
 async function refreshCurrentView() {
   if (headerRefreshing.value) return
-  if (integratedSourceVisible.value) await pluginSurface.value?.refresh?.()
-  else await refreshNativeView()
+  if (integratedSourceVisible.value) { await pluginSurface.value?.refresh?.(); return }
+  if (store.activeTab === 'library' && store.selectedMixedPlaylist) {
+    const id = store.selectedMixedPlaylist.id
+    await store.loadMixedPlaylists().catch(() => {})
+    await store.openMixedPlaylist(id).catch(() => {})
+    return
+  }
+  if (store.activeTab === 'library' && radioOpen.value) {
+    await radioSurface.value?.refresh()
+    return
+  }
+  await refreshNativeView()
 }
 const reloadErrorPage = computed<(() => Promise<unknown>) | undefined>(() => {
     if (store.loginVisible || !store.onlineAvailable || store.activeMusicSourceId) return undefined
@@ -386,11 +438,14 @@ function warmNextPage() {
     void loadSettingsView().catch(() => { settingsWarmed = false })
   })
 }
-const pageKey = computed(() => integratedSourceVisible.value ? `source:${musicSources.selectionKey.value}:${store.activeTab}` : store.activeTab === 'playlist'
-  ? `playlist:${store.selectedPlaylist?.pluginCacheKey || store.selectedPlaylist?.id}:${Boolean(store.selectedPlaylist?.offlineSnapshot)}`
-  : store.activeTab === 'localCollection' ? `local:${store.selectedLocalCollection?.id}`
-  : store.activeTab === 'plugins' ? `plugins:${store.activePluginId}`
-  : store.activeTab === 'entity' ? `entity:${store.selectedEntity?.category}:${store.selectedEntity?.id}` : store.activeTab)
+const pageKey = computed(() => integratedSourceVisible.value ? `source:${musicSources.selectionKey.value}:${store.activeTab}`
+  : store.activeTab === 'library' && store.selectedMixedPlaylist ? `mixed:${store.selectedMixedPlaylist.id}`
+  : store.activeTab === 'library' && radioOpen.value ? 'radio'
+  : store.activeTab === 'playlist'
+    ? `playlist:${store.selectedPlaylist?.pluginCacheKey || store.selectedPlaylist?.id}:${Boolean(store.selectedPlaylist?.offlineSnapshot)}`
+    : store.activeTab === 'localCollection' ? `local:${store.selectedLocalCollection?.id}`
+    : store.activeTab === 'plugins' ? `plugins:${store.activePluginId}`
+    : store.activeTab === 'entity' ? `entity:${store.selectedEntity?.category}:${store.selectedEntity?.id}` : store.activeTab)
 const transitionName = computed(() => mainTabTransition.value ? 'tab-' + mainTabTransition.value : store.activeTab === 'player' ? 'player-open' : store.navigationDirection === 'back' ? 'page-back' : 'page-forward')
 const currentTrack = computed<VutronTrack>(() => {
   const id = store.playback.trackId
@@ -406,7 +461,7 @@ const currentTrack = computed<VutronTrack>(() => {
 const playbackErrorNotice = ref<{ handleBack: () => boolean; showing: boolean }>()
 const showPlaybackError = computed(() => store.activeTab === 'player' && !store.loginVisible && !sidebarOpen.value
   && !commentTrack.value && !trackAction.value && !store.queueOpen && !tuningOpen.value && !abLoopOpen.value
-  && !actionDialog.value && !activeAppSelect.value && !store.onlinePlaylistDialog)
+  && !actionDialog.value && !activeAppSelect.value && !store.onlinePlaylistDialog && !mixedDialogState.value)
 const currentCover = computed(() => currentTrack.value.picLocalUri || currentTrack.value.picUrl || '')
 const canPausePlayback = computed(() => Boolean(store.playback.playing || store.playback.loading))
 const libraryQuery = useDebouncedLibraryQuery(query)
@@ -454,6 +509,8 @@ onMounted(async () => {
   if (disposed) return
   if (store.hasAccess) {
     if (store.localOnly) libraryMode.value = store.manualLocalOnly && (store.localTracks.length || store.localLibrary.playlists.length) ? 'local' : 'offline'
+    if (vutronPlugin.getMixedPlaylists) void store.loadMixedPlaylists().catch(() => {})
+    void store.refreshBilibiliSession().catch(() => {})
     store.startPlaybackPolling()
     startHeroRotation()
   }
@@ -478,6 +535,9 @@ onUnmounted(() => {
 
 watch(() => store.loginVisible, visible => {
   if (!visible) stopQrPolling()
+})
+watch(() => store.onlineAvailable, online => {
+  if (!online) radioOpen.value = false
 })
 watch(() => store.localOnly, enabled => {
   if (enabled) { setLibraryMode(store.manualLocalOnly && (store.localTracks.length || store.localLibrary.playlists.length) ? 'local' : 'offline'); stopHeroRotation() }
@@ -551,6 +611,8 @@ function onVisibilityChange() {
     void store.refreshConnectivity()
     void musicSources.refresh()
     void store.loadLocalMusic()
+    if (vutronPlugin.getMixedPlaylists) void store.loadMixedPlaylists().catch(() => {})
+    void store.refreshBilibiliSession().catch(() => {})
     store.startPlaybackPolling()
   }
   if (document.visibilityState === 'visible' && store.activeTab === 'home') startHeroRotation()
@@ -649,6 +711,7 @@ function handleBack(): boolean {
   if (actionDialog.value) { settleAction('cancel'); return true }
   if (commentTrack.value) { commentTrack.value = undefined; return true }
   if (store.onlinePlaylistDialog) { store.closeOnlinePlaylistDialog(); return true }
+  if (mixedDialogState.value) { closeMixedPlaylistDialog(); return true }
   if (store.loginVisible && store.hasAccess) { void enterLocalMode(); return true }
   if (trackAction.value) { if (!trackMenuSurface.value?.handleBack()) closeTrackMenu(); return true }
   if (store.queueOpen) { store.queueOpen = false; return true }
@@ -668,6 +731,16 @@ function handleBack(): boolean {
   if (openDetails) {
     if (openDetails.classList.contains('settings-collapse')) openDetails.dispatchEvent(new Event('vutron-settings-close'))
     else openDetails.open = false
+    return true
+  }
+  if (!integratedSourceVisible.value && store.activeTab === 'library' && store.selectedMixedPlaylist) {
+    if (mixedSurface.value?.handleBack()) return true
+    appNavigation.run(() => { store.closeMixedPlaylist() })
+    return true
+  }
+  if (!integratedSourceVisible.value && store.activeTab === 'library' && radioOpen.value) {
+    if (radioSurface.value?.handleBack()) return true
+    appNavigation.run(() => { radioOpen.value = false })
     return true
   }
   const lastSub = subPageHistory.value[subPageHistory.value.length - 1]
@@ -704,9 +777,32 @@ function openLibrarySection(section: 'playlists' | 'local' | 'offline') {
   if (store.localOnly && section === 'playlists') return
   sidebarOpen.value = false
   appNavigation.run(() => {
+    store.closeMixedPlaylist()
+    radioOpen.value = false
     setLibraryMode(section)
     store.selectMusicSource('', 'library')
   })
+}
+function openRadioFromSidebar() {
+  if (!store.onlineAvailable) return
+  sidebarOpen.value = false
+  appNavigation.run(() => {
+    store.closeMixedPlaylist()
+    radioOpen.value = true
+    store.selectMusicSource('', 'library')
+  })
+}
+function openMixedFromSidebar(playlistId: string) {
+  sidebarOpen.value = false
+  appNavigation.run(() => {
+    radioOpen.value = false
+    store.selectMusicSource('', 'library')
+    void store.openMixedPlaylist(playlistId)
+  })
+}
+function createMixedFromSidebar() {
+  sidebarOpen.value = false
+  openCreateMixedPlaylist()
 }
 function openSidebarCollection(collection: typeof store.localLibrary.folders[number]) {
   sidebarOpen.value = false
@@ -715,7 +811,7 @@ function openSidebarCollection(collection: typeof store.localLibrary.folders[num
     void store.pickMusicFolder()
     return
   }
-  appNavigation.run(() => { store.selectMusicSource('', 'library'); void store.openLocalCollection(collection) })
+  appNavigation.run(() => { store.closeMixedPlaylist(); radioOpen.value = false; store.selectMusicSource('', 'library'); void store.openLocalCollection(collection) })
 }
 async function pickFolderFromSidebar() { sidebarOpen.value = false; await store.pickMusicFolder(); openLibrarySection('local') }
 async function importFromSidebar() { sidebarOpen.value = false; await store.importLocalPlaylist() }
@@ -770,7 +866,7 @@ function previewSeek(event: Event) {
 </script>
 
 <template>
-  <main class="app-shell" :inert="Boolean(commentTrack) || store.queueOpen || tuningOpen || abLoopOpen || Boolean(actionDialog)" :class="[`playlist-layout-${playlistView}`, { 'settings-surface': ['settings', 'about'].includes(store.activeTab) }]" :style="{ '--playlist-columns': playlistColumns }">
+  <main class="app-shell" :inert="Boolean(commentTrack) || store.queueOpen || tuningOpen || abLoopOpen || Boolean(actionDialog) || Boolean(mixedDialogState)" :class="[`playlist-layout-${playlistView}`, { 'settings-surface': ['settings', 'about'].includes(store.activeTab) }]" :style="{ '--playlist-columns': playlistColumns }">
     <header class="app-header">
       <button v-if="store.hasAccess && !store.loginVisible" ref="sidebarTrigger" class="icon-button sidebar-toggle" type="button" :aria-label="$t('mobile.library.openSidebar')" :aria-expanded="sidebarOpen" @click="sidebarOpen = !sidebarOpen"><OriginalIcon name="list" /></button>
       <button v-if="store.canNavigateBack || canStepBackInPage || integratedSourceVisible && pluginViewState.canGoBack" class="icon-button header-back" type="button" :aria-label="$t('mobile.common.back')" @click="handleBack"><OriginalIcon name="back" /></button>
@@ -822,6 +918,7 @@ function previewSeek(event: Event) {
         <LibrarySidebarPanel v-if="sidebarOpen" :return-focus="sidebarTrigger" @close="sidebarOpen = false">
             <div class="sidebar-heading"><img :src="originalBrandLogo" alt="" /><b>{{ buildInfo.displayName }}</b><button type="button" class="icon-button" :aria-label="$t('mobile.library.closeSidebar')" @click="sidebarOpen = false"><OriginalIcon name="close" /></button></div>
             <button type="button" v-if="store.onlineAvailable" data-music-source-native="netease" @click="openLibrarySection('playlists')"><OriginalIcon name="library" />{{ $t('mobile.library.netease') }}</button>
+            <button v-if="store.onlineAvailable" type="button" @click="openRadioFromSidebar"><OriginalIcon name="explore" />{{ $t('mobile.radio.entry') }}</button>
             <button v-if="store.onlineAvailable" type="button" :disabled="store.onlineMutationBusy" @click="sidebarOpen = false; store.openCreateOnlinePlaylist()"><OriginalIcon name="plus" />{{ $t('mobile.netease.create') }}</button>
             <button type="button" @click="pickFolderFromSidebar"><OriginalIcon name="folder" />{{ $t('mobile.library.chooseLocalFolder') }}</button>
             <button type="button" :disabled="store.libraryLoading" @click="importFromSidebar"><OriginalIcon name="down" />{{ $t('mobile.library.importDesktop') }}</button>
@@ -835,6 +932,11 @@ function previewSeek(event: Event) {
             <div v-for="folder in store.localLibrary.folders" :key="folder.id" class="sidebar-managed-row"><button type="button" @click="openSidebarCollection(folder)"><OriginalIcon name="folder" /><span>{{ folder.name }}<small>{{ folder.permissionGranted === false ? $t('mobile.library.reauthorize') : $t('mobile.common.tracks', { count: folder.trackCount }) }}</small></span></button><button class="icon-button collection-delete" type="button" :aria-label="$t('mobile.management.forgetFolder') + ' ' + folder.name" @click="libraryManagement.removeCollection(folder, 'forgetFolder')"><OriginalIcon name="close" /></button></div>
             <h3 v-if="store.localLibrary.playlists.length">{{ $t('mobile.library.imported') }}</h3>
             <div v-for="playlist in store.localLibrary.playlists" :key="playlist.id" class="sidebar-managed-row"><button type="button" @click="openSidebarCollection(playlist)"><OriginalIcon name="library" /><span>{{ playlist.name }}<small>{{ $t('mobile.common.tracks', { count: playlist.trackCount }) }}</small></span></button><button class="icon-button collection-delete" type="button" :aria-label="$t('mobile.management.deletePlaylist') + ' ' + playlist.name" @click="libraryManagement.removeCollection(playlist, 'deletePlaylist')"><OriginalIcon name="close" /></button></div>
+            <template v-if="vutronPlugin.manageMixedPlaylist || store.mixedPlaylists.length">
+              <h3>{{ $t('mobile.mixed.title') }}</h3>
+              <button v-if="vutronPlugin.manageMixedPlaylist" type="button" @click="createMixedFromSidebar"><OriginalIcon name="plus" />{{ $t('mobile.mixed.create') }}</button>
+              <button v-for="mixed in store.mixedPlaylists" :key="mixed.id" type="button" @click="openMixedFromSidebar(mixed.id)"><OriginalIcon name="library" /><span>{{ mixed.name }}<small>{{ $t('mobile.common.tracks', { count: mixed.trackCount }) }}</small></span></button>
+            </template>
         </LibrarySidebarPanel>
       </Transition></Teleport>
       <div ref="pageFrame" class="page-frame swipe-deck" :style="{ minHeight: transitionHeight === undefined ? undefined : transitionHeight + 'px' }" @pointerdown="startContentPointer" @touchstart.passive="startContentSwipe" @touchmove="moveContentSwipe" @touchend="endContentSwipe" @touchcancel="cancelContentSwipe" @click.capture="clickContentSwipe" @dragstart.capture="dragContentSwipe">
@@ -856,9 +958,11 @@ function previewSeek(event: Event) {
       </Transition>
       <Transition :name="transitionName" @before-leave="preserveTransitionSpace" @before-enter="primarySwipe.prepareEnter" @enter="preparePageEnter" @after-enter="finishPageTransition">
       <div :key="pageKey" class="page-stage" data-slide-active :data-page-key="pageKey" :data-swiping="primarySwipe.holding.value ? '' : undefined" :style="pageSwipeStyle">
-      <MusicSourceSwitcher v-if="store.activeTab === 'library' && musicSources.sources.value.length && (!integratedSourceVisible || !pluginViewState.isDetail)" :model-value="selectedMainSource" :sources="musicSources.sources.value" :online-available="store.onlineAvailable" @select="selectMainSource" @manage="enterPlugins" />
-      <PluginLibraryView v-if="integratedSourceVisible" :key="musicSources.selectionKey.value + ':' + store.activeTab" ref="pluginSurface" :plugin-id="store.activeMusicSourceId" integrated :section="integratedSection" :entry-edge="pluginEntryEdge?.tab === store.activeTab ? pluginEntryEdge.edge : undefined" :local-only="store.manualLocalOnly || !store.networkConnected" @consume-entry-edge="pluginEntryEdge = undefined" @view-state="pluginViewState = $event" @back="handleBack" @manage="enterPlugins" @open-source="openPluginSource" @play="playFromPlugin" @next="store.queuePlugin($event, 'next')" @append="store.queuePlugin($event, 'append')" @radio-trash="store.pluginRadioTrash" />
+      <MusicSourceSwitcher v-if="store.activeTab === 'library' && musicSources.sources.value.length && !store.selectedMixedPlaylist && !radioOpen && (!integratedSourceVisible || !pluginViewState.isDetail)" :model-value="selectedMainSource" :sources="musicSources.sources.value" :online-available="store.onlineAvailable" @select="selectMainSource" @manage="enterPlugins" />
+      <BilibiliLibraryView v-if="integratedSourceVisible && isBilibiliSource" :key="'bili:' + store.activeTab" ref="pluginSurface" integrated :section="integratedSection" :local-only="store.manualLocalOnly || !store.networkConnected" @view-state="pluginViewState = $event" @back="handleBack" @manage="enterPlugins" />
+      <PluginLibraryView v-else-if="integratedSourceVisible" :key="musicSources.selectionKey.value + ':' + store.activeTab" ref="pluginSurface" :plugin-id="store.activeMusicSourceId" integrated :section="integratedSection" :entry-edge="pluginEntryEdge?.tab === store.activeTab ? pluginEntryEdge.edge : undefined" :local-only="store.manualLocalOnly || !store.networkConnected" @consume-entry-edge="pluginEntryEdge = undefined" @view-state="pluginViewState = $event" @back="handleBack" @manage="enterPlugins" @open-source="openPluginSource" @play="playFromPlugin" @next="store.queuePlugin($event, 'next')" @append="store.queuePlugin($event, 'append')" @radio-trash="store.pluginRadioTrash" />
       <PluginManagerView v-else-if="store.activeTab === 'plugins' && !store.activePluginId" ref="pluginSurface" :local-only="store.manualLocalOnly || !store.networkConnected" :account-target="playbackAccountTarget" @consume-account-target="playbackAccountTarget = undefined" @open="openManagedLibrary" @back="store.navigateBack" />
+      <BilibiliLibraryView v-else-if="isStandaloneBilibili" ref="pluginSurface" :local-only="store.manualLocalOnly || !store.networkConnected" @back="store.navigateBack" @manage="store.openPlugins()" />
       <PluginLibraryView v-else-if="store.activeTab === 'plugins'" :key="store.activePluginId" ref="pluginSurface" :plugin-id="store.activePluginId" :local-only="store.manualLocalOnly || !store.networkConnected" @back="store.navigateBack" @manage="store.openPlugins()" @open-source="openPluginSource" @play="playFromPlugin" @next="store.queuePlugin($event, 'next')" @append="store.queuePlugin($event, 'append')" @radio-trash="store.pluginRadioTrash" />
       <NativeHomeView v-else-if="store.activeTab === 'home'" :hero-index="heroIndex" :shelf-positions="homeShelfPositions" @navigate="navigateTo" @refresh="refreshCurrentView" @hero="clickHero" @hero-select="selectHero" @hero-move="moveHero($event); startHeroRotation()" @menu="openTrackMenu($event)" />
 
@@ -899,19 +1003,23 @@ function previewSeek(event: Event) {
       </section>
 
       <section v-else-if="store.activeTab === 'library'" class="page library-page">
-        <LibraryHeader :library-mode="libraryMode" :position="navigationSwipe.position.value" :swiping="navigationSwipe.holding.value" @navigate="navigateSurface" />
-        <div ref="localSwipeFrame" class="swipe-deck library-swipe-deck">
-          <Transition name="swipe-peek" @before-leave="navigationSwipe.hideCommittedPeek">
-            <NavigationPeek v-if="libraryNeighbor" :style="navigationSwipe.peekStyle.value" :data-peek-tab="libraryNeighbor">
-              <LibraryPane :library-mode="libraryNeighbor" :query="query" :filter="libraryQuery" :local-batch-actions="localBatchActions" :cache-batch-actions="cacheBatchActions" />
-            </NavigationPeek>
-          </Transition>
-          <Transition :name="'surface-' + localTransition" @before-leave="prepareLibraryPaneLeave" @before-enter="navigationSwipe.prepareEnter" @enter="restoreLibraryPaneScroll" @after-enter="finishNavigationSwipeEnter">
-            <div :key="libraryMode" class="content-switch-stage swipe-surface" data-slide-active :style="localSwipeStyle" :data-swiping="navigationSwipe.holding.value ? '' : undefined">
-              <LibraryPane ref="libraryPane" v-model:query="query" :filter="libraryQuery" :library-mode="libraryMode" :local-batch-actions="localBatchActions" :cache-batch-actions="cacheBatchActions" :run-batch="runNativeBatch" @menu="openTrackMenu" />
-            </div>
-          </Transition>
-        </div>
+        <MixedPlaylistView v-if="store.selectedMixedPlaylist" ref="mixedSurface" @back="handleBack" @menu="openTrackMenu" @open-sources="enterPlugins" />
+        <NeteaseRadioView v-else-if="radioOpen" ref="radioSurface" @back="handleBack" />
+        <template v-else>
+          <LibraryHeader :library-mode="libraryMode" :position="navigationSwipe.position.value" :swiping="navigationSwipe.holding.value" @navigate="navigateSurface" />
+          <div ref="localSwipeFrame" class="swipe-deck library-swipe-deck">
+            <Transition name="swipe-peek" @before-leave="navigationSwipe.hideCommittedPeek">
+              <NavigationPeek v-if="libraryNeighbor" :style="navigationSwipe.peekStyle.value" :data-peek-tab="libraryNeighbor">
+                <LibraryPane :library-mode="libraryNeighbor" :query="query" :filter="libraryQuery" :local-batch-actions="localBatchActions" :cache-batch-actions="cacheBatchActions" />
+              </NavigationPeek>
+            </Transition>
+            <Transition :name="'surface-' + localTransition" @before-leave="prepareLibraryPaneLeave" @before-enter="navigationSwipe.prepareEnter" @enter="restoreLibraryPaneScroll" @after-enter="finishNavigationSwipeEnter">
+              <div :key="libraryMode" class="content-switch-stage swipe-surface" data-slide-active :style="localSwipeStyle" :data-swiping="navigationSwipe.holding.value ? '' : undefined">
+                <LibraryPane ref="libraryPane" v-model:query="query" :filter="libraryQuery" :library-mode="libraryMode" :local-batch-actions="localBatchActions" :cache-batch-actions="cacheBatchActions" :run-batch="runNativeBatch" @menu="openTrackMenu" />
+              </div>
+            </Transition>
+          </div>
+        </template>
       </section>
 
       <section v-else-if="store.activeTab === 'playlist' && store.selectedPlaylist" class="page playlist-detail-page">
@@ -957,7 +1065,7 @@ function previewSeek(event: Event) {
         </div>
         <div class="player-action-row">
           <button class="wide-outline-button playback-queue-button" type="button" @click="store.showPlaybackQueue()"><OriginalIcon name="list" /><span>{{ $t('mobile.shellUi.queueCount', { count: store.playback.queueCount ?? 0 }) }}{{ store.playback.upNextCount ? $t('mobile.shellUi.upNextCount', { count: store.playback.upNextCount }) : '' }}</span></button>
-          <button v-if="store.onlineAvailable && onlineTrackId(currentTrack) > 0" class="wide-outline-button" type="button" @click="openComments(currentTrack, $event.currentTarget as HTMLElement)"><OriginalIcon name="lyrics" /><span>{{ $t('mobile.comments.title') }}</span></button>
+          <button v-if="store.onlineAvailable && !currentTrack.radioProgramId && onlineTrackId(currentTrack) > 0" class="wide-outline-button" type="button" @click="openComments(currentTrack, $event.currentTarget as HTMLElement)"><OriginalIcon name="lyrics" /><span>{{ $t('mobile.comments.title') }}</span></button>
         </div>
         <p v-if="store.playback.rate && store.playback.rate !== 1" class="setting-note">{{ store.playback.rate }}×</p>
         <CollapsibleSettingsCard class="volume-settings" section-id="playback-volume" :title="$t('mobile.shellUi.volumeTitle')">
@@ -1007,6 +1115,7 @@ function previewSeek(event: Event) {
     <Teleport to="body"><Transition name="tuning-sheet" :duration="reducedMotion ? 0 : { enter: 320, leave: 240 }"><AbLoopSheet v-if="abLoopOpen" :return-focus="abLoopTrigger" @close="abLoopOpen = false" @changed="abLoopEnabled = $event" /></Transition></Teleport>
     <ActionDialog />
     <OnlinePlaylistDialog />
+    <MixedPlaylistDialog />
     <UndoToast />
     <LibraryTaskProgress />
   </main>

@@ -15,6 +15,7 @@ function fixture(overrides={}){
   callMusicPlugin:async query=>{calls.push(query);return{code:200}},...overrides
  }
  const sandbox={...vue,onMounted:()=>{},onUnmounted:()=>{},bridge,notifyMusicSourcesChanged:()=>{},hasPluginMethod:protocolModule.exports.hasPluginMethod,declaresPluginMethod:protocolModule.exports.declaresPluginMethod,defineProps:()=>props,defineEmits:()=> (...args)=>events.push(args),defineExpose:()=>{},useI18n:()=>({t:key=>key}),actionDialog:vue.ref(),askAction:async()=> 'confirm',useModalFocus:()=>{},useModalIsolation:()=>{},useSheetDrag:()=>{},setTimeout:fn=>{timers.push(fn);return timers.length},clearTimeout:()=>{},document:{visibilityState:'visible'},URL,Error,Number,console}
+ sandbox.useAndroidShellStore=()=>({refreshBilibiliSession:async()=>{calls.push({method:'refreshBilibiliSession'})}})
  vm.runInNewContext(ts.transpileModule(script+'\nglobalThis.api={'+exposed+'}',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,sandbox)
  return{api:sandbox.api,bridge,calls,events,props,data,timers}
 }

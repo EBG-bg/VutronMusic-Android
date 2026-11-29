@@ -86,6 +86,8 @@ function fixture({ state = {}, supported = true, handlers = {}, edition = 'mobil
     getAppUpdateState: method('getAppUpdateState', () => nativeState),
     checkAppUpdate: method('checkAppUpdate', () => ({ status: 'upToDate', checkedAt: 1000 })),
     setAutoCheckUpdates: method('setAutoCheckUpdates', argument => ({ autoCheck: argument.enabled })),
+    setAppUpdateChannel: method('setAppUpdateChannel', argument => ({ selectedChannel: argument.channel, status: 'idle' })),
+    acknowledgeAppUpdate: method('acknowledgeAppUpdate', () => ({ acknowledgementRequired: false })),
     downloadAppUpdate: method('downloadAppUpdate', () => ({ status: 'ready', progress: 100 })),
     installAppUpdate: method('installAppUpdate', () => ({})),
     async addListener(name, callback) {
@@ -190,6 +192,54 @@ function deferred() {
   const promise = new Promise(done => { resolve = done })
   return { promise, resolve }
 }
+
+test('preview checks require an explicit channel choice without enabling automatic updates', async () => {
+  const f = fixture({ localOnly: true })
+  await f.controller.initializeAppUpdates()
+  await f.controller.checkPreviewUpdates()
+  assert.deepEqual(f.argumentsFor('setAppUpdateChannel'), [{ channel: 'preview' }])
+  assert.deepEqual(f.argumentsFor('checkAppUpdate'), [{ manual: true }])
+  assert.equal(f.count('setAutoCheckUpdates'), 0)
+  assert.equal(f.controller.appUpdateState.autoCheck, false)
+  await f.controller.checkStableReturn()
+  assert.equal(f.controller.appUpdateState.selectedChannel, 'stable')
+  f.controller.disposeAppUpdates()
+})
+
+test('a required risk acknowledgement blocks download and an acknowledged reinstall never invokes the installer', async () => {
+  const f = fixture({ state: availableState({ acknowledgementRequired: true, acknowledgementToken: 'risk-1', deliveryMode: 'reinstallRequired' }) })
+  await f.controller.initializeAppUpdates()
+  await assert.rejects(f.controller.downloadSelectedAppUpdate(), /UPDATE_CONFIRMATION_REQUIRED/)
+  assert.equal(f.count('downloadAppUpdate'), 0)
+  await f.controller.acknowledgeAppUpdate('risk-1')
+  assert.deepEqual(f.argumentsFor('acknowledgeAppUpdate'), [{ token: 'risk-1' }])
+  await f.controller.updateApp()
+  assert.equal(f.count('downloadAppUpdate'), 1)
+  assert.equal(f.count('installAppUpdate'), 0)
+  f.controller.disposeAppUpdates()
+})
+
+test('personal preview checks remain informational even when native reports an available download', async () => {
+  const f = fixture({ edition: 'personal', handlers: { checkAppUpdate: () => availableState({ latestVersion: '1.4.2-preview.1' }) } })
+  await f.controller.initializeAppUpdates()
+  await f.controller.checkPreviewUpdates()
+  await f.controller.downloadSelectedAppUpdate()
+  await f.controller.updateApp()
+  assert.equal(f.count('checkAppUpdate'), 1)
+  assert.equal(f.count('downloadAppUpdate'), 0)
+  assert.equal(f.count('installAppUpdate'), 0)
+  f.controller.disposeAppUpdates()
+})
+
+test('native revision fences reject older update events without losing the chosen channel', async () => {
+  const f = fixture({ state: { stateSession: 'process-1', stateRevision: 10, selectedChannel: 'preview' } })
+  await f.controller.initializeAppUpdates()
+  f.emitState({ stateRevision: 9, selectedChannel: 'stable' })
+  assert.equal(f.controller.appUpdateState.selectedChannel, 'preview')
+  f.emitState({ stateRevision: 11, selectedChannel: 'stable' })
+  assert.equal(f.controller.appUpdateState.selectedChannel, 'stable')
+  f.controller.disposeAppUpdates()
+})
 
 async function renderComponent(name, controller) {
   const filename = path.join(appRoot, 'src/components', name)

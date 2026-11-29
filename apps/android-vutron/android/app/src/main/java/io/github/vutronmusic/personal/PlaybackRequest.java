@@ -22,6 +22,7 @@ final class PlaybackRequest {
     static Intent prepare(Context context, JSONObject supplied, boolean autoPlay, JSONObject prefetched) throws Exception {
         if (supplied == null || supplied.optLong("id") <= 0) throw new IOException("歌曲信息无效");
         JSONObject song = new JSONObject(supplied.toString());
+        MixedPlaylistStore.requirePlayable(context, song);
         if (song.optString("trackVolumeKey", "").isEmpty()) {
             song.put("trackVolumeKey", PlaybackVolume.trackKey(song));
         }
@@ -44,7 +45,7 @@ final class PlaybackRequest {
         AudioCache.Entry cached = selectedCache ? selectedCache(context, song) : null;
         if (cached != null && preferLiveSource && !preferredSource.equalsIgnoreCase(cached.source)) cached = null;
         String source = cached == null ? localSource(song) : Uri.fromFile(cached.file).toString();
-        if (source.isEmpty() && !PluginMedia.isPlugin(song)) {
+        if (source.isEmpty() && !PluginMedia.isPlugin(song) && !NeteaseRadioLibrary.isProgram(song)) {
             JSONObject local = LocalPlaybackResolver.match(context, song);
             if (local != null) {
                 song = local;
@@ -67,7 +68,8 @@ final class PlaybackRequest {
                 source = Uri.fromFile(cached.file).toString();
                 cachedPlayback(song, cached);
             } else {
-                if (PluginMedia.isPlugin(song)) location = PluginMedia.resolve(context, song);
+                if (NeteaseRadioLibrary.isProgram(song)) location = NeteaseRadioLibrary.resolve(context, song, false);
+                else if (PluginMedia.isPlugin(song)) location = PluginMedia.resolve(context, song);
                 else {
                     LocalOnlyMode.requireOnline(context);
                     location = prefetched == null ? PlaybackSourceResolver.resolve(context, id) : prefetched;
@@ -88,6 +90,10 @@ final class PlaybackRequest {
                     .put("playbackFormat", "").put("playbackLossless", false).put("playbackCached", false);
         }
         if (location != null && location.optBoolean("local")) location = null;
+        if (!supplied.optString("mixedPlaylistId").isEmpty()) {
+            for (String key : new String[]{"mixedPlaylistId", "mixedEntryId", "mixedSourceKind", "playlistVolumeKey", "playlistVolumeName", "playlistOrderScope", "playlistOrderKey"})
+                if (supplied.has(key)) song.put(key, supplied.get(key));
+        }
         return toIntent(context, song, source, autoPlay, location).putExtra("usedPrefetchedSource", usedPrefetchedSource);
     }
 
@@ -98,7 +104,8 @@ final class PlaybackRequest {
             if (!cookie.equals(SessionStore.load(context))) throw new IOException("登录状态已变化，请重新播放");
         };
         long neteaseId = song.optLong("id");
-        JSONObject location = PluginMedia.isPlugin(song) ? PluginMedia.retryNetease(context, song, rejectedMatch)
+        JSONObject location = NeteaseRadioLibrary.isProgram(song) ? NeteaseRadioLibrary.resolve(context, song, true)
+                : PluginMedia.isPlugin(song) ? PluginMedia.retryNetease(context, song, rejectedMatch)
                 : rejectedMatch.isEmpty() ? PlaybackSourceResolver.resolveCompatible(context, neteaseId, cookie, account)
                 : PlaybackSourceResolver.resolveOtherMatch(context, neteaseId, rejectedMatch, account);
         song.put("playbackSource", location.optString("source", "netease"))

@@ -1,4 +1,7 @@
 import { translate as t } from '../platform/i18n'
+import { createMixedLibrary } from './domains/mixedLibrary'
+import { createNeteaseRadio } from './domains/neteaseRadio'
+import { createBilibiliLibrary } from './domains/bilibiliLibrary'
 import { computed, ref, watch } from 'vue'
 import { recordPlaylistPlayback } from '../composables/playlistOrdering'
 import { appNavigation } from '../composables/navigationGuard'
@@ -716,8 +719,11 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     }, intervalMs)
   }
   function stopPlaybackPolling() { if (playbackTimer !== undefined) clearInterval(playbackTimer); playbackTimer = undefined; stopSleepClock() }
+  const mixedLibrary = createMixedLibrary(async () => { await Promise.all([refreshPlaybackState(), loadPlaybackQueue()]) })
+  const neteaseRadio = createNeteaseRadio(profile, onlineAvailable, async () => { await Promise.all([refreshPlaybackState(), loadPlaybackQueue()]) })
+  const bilibiliLibrary = createBilibiliLibrary(manualLocalOnly, networkConnected, async () => { await Promise.all([refreshPlaybackState(), loadPlaybackQueue()]) })
   return {
-    ...onlineLibrary,
+    ...onlineLibrary, ...mixedLibrary, ...neteaseRadio, ...bilibiliLibrary,
     profile, playlists, playlistsLoading, cachedPlaylists, cachedPlaylistsLoading, removeCachedPlaylistView, tracks, playlistLoadIncomplete, playlistLoadError, selectedPlaylist, selectedEntity, localTracks, cachedTracks, folderName, cacheStatus, cacheCapacityMb,
     localLibrary, selectedLocalCollection, libraryLoading, localScanLoading, loadLocalLibrary, importLocalPlaylist, openLocalCollection, reloadManagedLibrary,
     homeData, homeLoading, searchCategory, searchKeywords, submittedSearch, searchResults, searchCount, searchNextPage, searchLoading,

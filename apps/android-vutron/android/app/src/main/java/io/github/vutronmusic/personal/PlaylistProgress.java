@@ -15,7 +15,7 @@ final class PlaylistProgress {
 
     static String key(String scope, String playlist) {
         if (scope == null || playlist == null || playlist.isEmpty() || playlist.length() > 256
-                || !scope.matches("netease:[1-9][0-9]*|local:device|plugin:[a-zA-Z0-9._:-]{1,220}")) return "";
+                || !scope.matches("netease:[1-9][0-9]*|local:device|mixed:device|plugin:[a-zA-Z0-9._:-]{1,220}")) return "";
         return scope + "|" + playlist;
     }
 
@@ -31,6 +31,7 @@ final class PlaylistProgress {
             if (SNAPSHOT_ENTRY.matcher(entry).matches()) result.put("localEntryKey", entry);
         }
         if (PluginMedia.isPlugin(track)) result.put("pluginId",track.optString("pluginId")).put("pluginTrackId",track.optString("pluginTrackId"));
+        if (!track.optString("mixedEntryId").isEmpty()) result.put("mixedEntryId", track.getString("mixedEntryId"));
         return result;
     }
 

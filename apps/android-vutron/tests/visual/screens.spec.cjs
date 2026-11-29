@@ -64,7 +64,8 @@ for (const surface of ['settings', 'player', 'playlist-library', 'track-menu', '
     }
     await expect(page).toHaveScreenshot(surface + '.png', { caret: 'hide', scale: 'css' })
     if (surface === 'plugin-manager') {
-      expect(await page.evaluate(() => window.visualHarness.pluginBackend.plugins.length)).toBe(7)
+      expect(await page.evaluate(() => window.visualHarness.pluginBackend.plugins.map(row => row.id).sort()))
+        .toEqual(['bilibili', 'demo', 'emby', 'jellyfin', 'kugou', 'local', 'navidrome', 'netease'])
       expect(await page.evaluate(() => window.visualHarness.pluginBackend.plugins.every(row => !row.enabled))).toBe(true)
       expect(await page.evaluate(() => window.visualHarness.pluginBackend.calls.length)).toBe(0)
     }

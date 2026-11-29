@@ -349,6 +349,8 @@ export const PluginResultSchema = {
   getBanner: z.object({ code: z.number(), data: z.array(BannerSchema) }),
   userPlaylist: z.object({
     code: z.number(),
+    count: z.number().optional(),
+    hasMore: z.boolean().optional(),
     liked: PlaylistSchema.or(z.null()),
     playlists: z.array(PlaylistSchema),
     albums: z.array(AlbumSchema),
@@ -357,6 +359,8 @@ export const PluginResultSchema = {
   getPlaylistDetail: z.object({ code: z.number(), data: PlaylistDetailSchema.or(z.null()) }),
   getPlaylistTracks: z.object({
     code: z.number(),
+    count: z.number().optional(),
+    hasMore: z.boolean().optional(),
     data: z.array(TrackSchema),
     sourceContext: z.record(z.string(), z.any())
   }),

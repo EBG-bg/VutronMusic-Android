@@ -88,7 +88,7 @@ final class PortableAccounts {
     private static IOException invalid() { return new IOException("备份中的账号资料格式无效"); }
     private static SharedPreferences prefs(Context context, String name) { return context.getSharedPreferences(name, Context.MODE_PRIVATE); }
     private static boolean supported(String base) {
-        return base.equals("netease") || base.equals("kugou") || base.equals("emby") || base.equals("jellyfin") || base.equals("navidrome");
+        return base.equals("netease") || base.equals("kugou") || base.equals("bilibili") || base.equals("emby") || base.equals("jellyfin") || base.equals("navidrome");
     }
     private static boolean trusted(JSONObject entries, String id, String base) {
         JSONObject parent = entries.optJSONObject(base), entry = entries.optJSONObject(id);
@@ -99,7 +99,7 @@ final class PortableAccounts {
         if (account == null) return false;
         Object userId = account.opt("userId");
         if (!(userId instanceof String || userId instanceof Number) || userId.toString().trim().isEmpty() || "0".equals(userId.toString())) return false;
-        String field = base.equals("netease") ? "cookie" : base.equals("navidrome") ? "nativeToken" : "token";
+        String field = base.equals("netease") || base.equals("bilibili") ? "cookie" : base.equals("navidrome") ? "nativeToken" : "token";
         Object token = account.opt(field);
         return token instanceof String && !((String)token).trim().isEmpty();
     }
@@ -133,13 +133,20 @@ final class PortableAccounts {
             URI uri;
             try { uri = new URI(url); } catch (java.net.URISyntaxException invalidUri) { throw invalid(); }
             if (!("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme())) || uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null) throw invalid();
-        } else if (!(base.equals("netease") || base.equals("kugou"))) throw invalid();
+        } else if (!(base.equals("netease") || base.equals("kugou") || base.equals("bilibili"))) throw invalid();
         JSONObject source = row.getJSONObject("account");
         if (!signedIn(base, source)) throw invalid();
         if (source.get("userId").toString().length() > 512) throw invalid();
         JSONObject account = new JSONObject().put("userId", source.get("userId"));
-        String tokenKey = base.equals("netease") ? "cookie" : base.equals("navidrome") ? "nativeToken" : "token";
+        String tokenKey = base.equals("netease") || base.equals("bilibili") ? "cookie" : base.equals("navidrome") ? "nativeToken" : "token";
         account.put(tokenKey, header(source, tokenKey));
+        if (base.equals("bilibili")) {
+            if (!source.get("userId").toString().matches("[1-9][0-9]{0,15}")) throw invalid();
+            JSONObject profile = source.optJSONObject("profile");
+            if (profile != null) account.put("profile", new JSONObject().put("userId", source.get("userId"))
+                    .put("nickname", text(profile, "nickname", 512, false)).put("avatarUrl", text(profile, "avatarUrl", 8192, false))
+                    .put("isVip", profile.optBoolean("isVip")).put("signature", ""));
+        }
         if (base.equals("navidrome")) {
             account.put("userName", text(source, "userName", 8192, true));
             account.put("clientId", text(source, "clientId", 8192, true));

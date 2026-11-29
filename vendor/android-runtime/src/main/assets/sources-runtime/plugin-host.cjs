@@ -123,6 +123,7 @@ function createPluginHost({ root, builtins = path.join(__dirname, 'plugins'), wo
   function state(id) { return read(stateFile(id), { store: {}, db: { PluginData: {}, Track: [], Album: [], Artist: [], Playlist: [], PlaylistEntry: [] } }); }
   function saveState(id, data) { write(stateFile(id), data); }
   function defaultApi(value) {
+    if ((value.baseId || value.id) === 'bilibili' && registry.plugins.bilibili?.builtIn) return 'https://api.bilibili.com';
     return (value.baseId || value.id) === 'kugou' && registry.plugins.kugou?.builtIn
       ? 'http://localhost:41830/kugou' : '';
   }
@@ -290,7 +291,11 @@ function createPluginHost({ root, builtins = path.join(__dirname, 'plugins'), wo
     if (!networkAllowed || !live.allowed || live.active === 0 || live.importing) throw problem('Local-only mode forbids plugin networking', 'PLUGIN_OFFLINE');
     let target, allowed;
     try { target = safeUrl(message.url); allowed = safeUrl(effectiveBase(live.id, stored)); } catch { throw problem('Configure the plugin server URL first', 'PLUGIN_SERVER'); }
-    if (target.origin !== allowed.origin) throw problem('Plugin request is outside the configured server', 'PLUGIN_DOMAIN');
+    const bili = !live.importing && entry(live.id).baseId === 'bilibili' && registry.plugins.bilibili?.builtIn;
+    // The bundled read-only Bilibili adapter needs exactly the API and QR passport origins.
+    // Imported plugins keep the existing single configured-origin policy.
+    if (bili ? !['https://api.bilibili.com', 'https://passport.bilibili.com'].includes(target.origin) : target.origin !== allowed.origin)
+      throw problem('Plugin request is outside the configured server', 'PLUGIN_DOMAIN');
     for (const [key, value] of Object.entries(message.params || {})) if (value !== null && value !== undefined) target.searchParams.set(key, String(value));
     const baseId = live.importing ? '' : entry(live.id).baseId;
     if (baseId === 'netease' && ['localhost', '127.0.0.1'].includes(target.hostname)
@@ -321,7 +326,12 @@ function createPluginHost({ root, builtins = path.join(__dirname, 'plugins'), wo
       });
       live.requests.add(request);
       const timeout = setTimeout(() => request.destroy(problem('Plugin network request timed out', 'PLUGIN_HTTP_TIMEOUT')), 12000);
-      request.once('close', () => { live.requests.delete(request); clearTimeout(timeout); });
+      const connectTimeout = bili ? setTimeout(() => request.destroy(problem('Plugin connection timed out', 'PLUGIN_HTTP_TIMEOUT')), 5000) : null;
+      if (connectTimeout) request.once('socket', socket => {
+        if (!socket.connecting) clearTimeout(connectTimeout);
+        else socket.once(target.protocol === 'https:' ? 'secureConnect' : 'connect', () => clearTimeout(connectTimeout));
+      });
+      request.once('close', () => { live.requests.delete(request); clearTimeout(timeout); clearTimeout(connectTimeout); });
       request.once('error', reject);
       if (body) request.end(body); else request.end();
     });
@@ -590,7 +600,7 @@ function createPluginHost({ root, builtins = path.join(__dirname, 'plugins'), wo
   function close() { for (const id of [...workers.keys()]) stop(id); }
   function canNetwork(id) { return !(restoreInProgress() && restoreTargets.has(id)) && networkAllowed && !!registry.plugins[id] && registry.plugins[id].enabled !== false; }
   function canRecoverKugouDns(id) {
-    return canNetwork(id) && !!defaultApi(registry.plugins[id]) && !state(id).store?.baseUrl;
+    return canNetwork(id) && registry.plugins[id].baseId === 'kugou' && !!defaultApi(registry.plugins[id]) && !state(id).store?.baseUrl;
   }
   return { handle, list, manage, call, policy, close, canNetwork, canRecoverKugouDns };
 }

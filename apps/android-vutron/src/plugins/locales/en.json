@@ -254,5 +254,6 @@
   "integratedSearchHint": "Enter keywords to search the current music source.",
   "integratedSearchUnavailable": "This source does not provide search.",
   "integratedHomeUnavailable": "This source has no home recommendations. Open Library or Search instead.",
-  "integratedLibraryUnavailable": "This source has no browsable library. Open Home or Search instead."
+  "integratedLibraryUnavailable": "This source has no browsable library. Open Home or Search instead.",
+  "bilibiliBuiltInHint": "No server address is needed. Sign in by scanning the QR code with the Bilibili app."
 }

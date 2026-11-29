@@ -151,7 +151,7 @@ export function usePluginLibrary(pluginId: Ref<string>, localOnly: Ref<boolean>,
       const before = rows.value.length
       rows.value = append ? mergePluginItems(rows.value, incoming) : incoming
       kind.value = itemKind; count.value = response.count ?? rows.value.length; context.value = response.sourceContext || {}
-      more.value = append ? rows.value.length > before : count.value > rows.value.length || incoming.length > 0 && Object.keys(context.value).length > 0
+      more.value = response.hasMore ?? (append ? rows.value.length > before : count.value > rows.value.length || incoming.length > 0 && Object.keys(context.value).length > 0)
       method.value = name; if (!append) requestParams.value = params
       if (!append) detail.value = undefined
       if (restoreToken === undefined) pendingRestore = undefined
@@ -176,7 +176,7 @@ export function usePluginLibrary(pluginId: Ref<string>, localOnly: Ref<boolean>,
       rows.value = pluginItems(value?.tracks ?? value?.songs ?? response.songs)
       kind.value = 'tracks'; count.value = value?.trackCount ?? rows.value.length
       context.value = value?.sourceContext || response.sourceContext || item.sourceContext
-      more.value = itemKind === 'playlists' && Number(value?.trackCount || 0) > rows.value.length
+      more.value = itemKind === 'playlists' && (typeof context.value.hasMore === 'boolean' ? context.value.hasMore : Number(value?.trackCount || 0) > rows.value.length)
       method.value = itemKind === 'playlists' ? 'getPlaylistTracks' : itemKind === 'artists' ? 'artistDetail' : name
       requestParams.value = pluginParams(item.sourceContext, { id: item.id })
       if (remember) restoreScroll(0)
@@ -187,7 +187,7 @@ export function usePluginLibrary(pluginId: Ref<string>, localOnly: Ref<boolean>,
         await pending
         if (disposed || tracksGeneration !== generation || pluginId.value !== owner) return
         detail.value = {...item,...value}
-        if(Number.isFinite(detail.value.trackCount)){count.value=detail.value.trackCount!;more.value=count.value>rows.value.length}
+        if(Number.isFinite(detail.value.trackCount)){count.value=detail.value.trackCount!;more.value=typeof context.value.hasMore==='boolean'?context.value.hasMore:count.value>rows.value.length}
       }
       if (restoreToken === undefined) pendingRestore = undefined
       trimCache()

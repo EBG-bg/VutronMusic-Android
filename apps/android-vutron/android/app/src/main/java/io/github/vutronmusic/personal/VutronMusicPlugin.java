@@ -103,6 +103,55 @@ public final class VutronMusicPlugin extends Plugin {
         return appUpdates;
     }
 
+    @PluginMethod public void getMixedPlaylists(PluginCall call) {
+        worker.execute(() -> {
+            try { call.resolve(new JSObject().put("playlists", MixedPlaylistStore.list(getContext()))); }
+            catch (Exception failure) { call.reject(message(failure, "MIXED_READ_FAILED"), "MIXED_READ_FAILED"); }
+        });
+    }
+
+    @PluginMethod public void getMixedPlaylistTracks(PluginCall call) {
+        worker.execute(() -> {
+            try { call.resolve(JSObject.fromJSONObject(MixedPlaylistStore.page(getContext(), call.getString("playlistId", ""),
+                    (int) longArg(call, "offset", 0L), (int) longArg(call, "limit", 80L), longArg(call, "expectedRevision", 0L)))); }
+            catch (Exception failure) { call.reject(message(failure, "MIXED_READ_FAILED"), failure instanceof MixedPlaylistStore.Failure ? failure.getMessage() : "MIXED_READ_FAILED"); }
+        });
+    }
+
+    @PluginMethod public void manageMixedPlaylist(PluginCall call) {
+        worker.execute(() -> {
+            try {
+                JSONArray input = call.getArray("items"), rows = input == null ? null : MixedPlaylistStore.inputs(getContext(), input);
+                JSONObject result = MixedPlaylistStore.mutate(getContext(), call.getData(), rows);
+                if (result.optBoolean("changed")) notifyListeners("mixedPlaylistsChanged", JSObject.fromJSONObject(result));
+                call.resolve(JSObject.fromJSONObject(result));
+            } catch (Exception failure) { call.reject(message(failure, "MIXED_WRITE_FAILED"), failure instanceof MixedPlaylistStore.Failure ? failure.getMessage() : "MIXED_WRITE_FAILED"); }
+        });
+    }
+
+    @PluginMethod public void playMixedPlaylist(PluginCall call) {
+        final long epoch, routeEpoch = AndroidPlaybackService.routeEpoch();
+        synchronized (playbackCommandLock) { epoch = ++playbackCommandEpoch; }
+        playbackWorker.execute(() -> {
+            try {
+                JSONArray songs = MixedPlaylistStore.playback(getContext(), call.getString("playlistId", ""), longArg(call, "expectedRevision", -1L));
+                String entry = call.getString("entryId", ""); int index = -1;
+                for (int i = 0; i < songs.length(); i++) if (entry.equals(songs.getJSONObject(i).optString("mixedEntryId"))) { index = i; break; }
+                if (index < 0) throw new MixedPlaylistStore.Failure("MIXED_NOT_FOUND");
+                MixedPlaylistStore.requirePlayable(getContext(), songs.getJSONObject(index));
+                synchronized (playbackCommandLock) {
+                    if (epoch != playbackCommandEpoch) throw new MixedPlaylistStore.Failure("MIXED_PLAY_CANCELLED");
+                    PlaybackQueue.Snapshot queue = PlaybackQueue.replace(getContext(), songs, index);
+                    ContextCompat.startForegroundService(getContext(), new Intent(getContext(), AndroidPlaybackService.class)
+                            .setAction(AndroidPlaybackService.ACTION_QUEUE).putExtra("queueToken", queue.token)
+                            .putExtra("resumePosition", (int) Math.min(Integer.MAX_VALUE, Math.max(-1L, longArg(call, "position", -1L))))
+                            .putExtra(AndroidPlaybackService.ROUTE_EPOCH, routeEpoch));
+                }
+                call.resolve();
+            } catch (Exception failure) { call.reject(message(failure, "MIXED_PLAY_FAILED"), failure instanceof MixedPlaylistStore.Failure ? failure.getMessage() : "MIXED_PLAY_FAILED"); }
+        });
+    }
+
     @PluginMethod
     public void getAppUpdateState(PluginCall call) {
         try { call.resolve(appUpdates().getState()); }
@@ -115,6 +164,36 @@ public final class VutronMusicPlugin extends Plugin {
         if (enabled == null) { call.reject("缺少自动检查更新设置"); return; }
         try { call.resolve(appUpdates().setAutoCheck(enabled)); }
         catch (Exception failure) { call.reject("保存应用更新设置失败（" + failure.getClass().getSimpleName() + "）"); }
+    }
+
+    @PluginMethod public void setAppUpdateChannel(PluginCall call) {
+        try { call.resolve(appUpdates().setChannel(call.getString("channel", ""))); }
+        catch (Exception failure) { call.reject(message(failure, "UPDATE_SETTINGS_FAILED")); }
+    }
+
+    @PluginMethod public void acknowledgeAppUpdate(PluginCall call) {
+        try { call.resolve(appUpdates().acknowledge(call.getString("token", ""))); }
+        catch (Exception failure) { call.reject(message(failure, "UPDATE_CONFIRMATION_FAILED")); }
+    }
+
+    @PluginMethod public void exportAppUpdateInstaller(PluginCall call) {
+        try {
+            JSObject state = appUpdates().getState();
+            if (!state.optBoolean("canExportInstaller") || state.optBoolean("acknowledgementRequired")) throw new java.io.IOException("UPDATE_EXPORT_NOT_READY");
+            call.getData().put("exportTargetToken", state.getString("acknowledgementToken"));
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/vnd.android.package-archive")
+                    .putExtra(Intent.EXTRA_TITLE, "Vutron-Music-Mobile-" + state.getString("latestVersion") + "-arm64.apk");
+            startActivityForResult(call, intent, "updateInstallerExported");
+        } catch (Exception failure) { call.reject(message(failure, "UPDATE_EXPORT_FAILED")); }
+    }
+
+    @ActivityCallback private void updateInstallerExported(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Uri uri = result.getData() == null ? null : result.getData().getData();
+        if (result.getResultCode() != android.app.Activity.RESULT_OK || uri == null) { call.resolve(new JSObject().put("cancelled", true).put("exported", false)); return; }
+        try { appUpdates().exportInstaller(uri, call.getString("exportTargetToken", ""), call::resolve); }
+        catch (Exception failure) { call.reject(message(failure, "UPDATE_EXPORT_FAILED")); }
     }
 
     @PluginMethod
@@ -394,6 +473,42 @@ public final class VutronMusicPlugin extends Plugin {
             } catch (NeteaseApi.CommentFailure failure) { call.reject(failure.getMessage(),String.valueOf(failure.code)); }
             catch (Exception failure) { call.reject(message(failure,"评论操作失败")); }
             finally { if (write) commentMutationRunning.set(false); }
+        });
+    }
+
+    private final java.util.concurrent.atomic.AtomicBoolean radioMutationRunning = new java.util.concurrent.atomic.AtomicBoolean();
+    @PluginMethod public void getNeteaseRadios(PluginCall call) { radioRequest(call, "list"); }
+    @PluginMethod public void getNeteaseRadioDetail(PluginCall call) { radioRequest(call, "detail"); }
+    @PluginMethod public void getNeteaseRadioPrograms(PluginCall call) { radioRequest(call, "programs"); }
+    @PluginMethod public void getNeteaseRadioProgram(PluginCall call) { radioRequest(call, "program"); }
+    @PluginMethod public void setNeteaseRadioSubscription(PluginCall call) { radioRequest(call, "subscribe"); }
+    private void radioRequest(PluginCall call, String operation) {
+        boolean mutation = "subscribe".equals(operation);
+        if (mutation && !radioMutationRunning.compareAndSet(false, true)) { call.reject("RADIO_BUSY", "RADIO_BUSY"); return; }
+        String initialCookie = SessionStore.load(getContext());
+        worker.execute(() -> {
+            try {
+                if (!initialCookie.equals(SessionStore.load(getContext()))) throw new java.io.IOException("RADIO_ACCOUNT_CHANGED");
+                NeteaseRadioLibrary.Session session = new NeteaseRadioLibrary.Session(getContext(), longArg(call, "userId", 0));
+                JSONObject result;
+                long radioId = longArg(call, "radioId", 0);
+                if ("list".equals(operation)) result = NeteaseRadioLibrary.list(session, call.getString("kind", "subscribed"), call.getString("keywords", ""), call.getInt("offset", 0), call.getInt("limit", 30));
+                else if ("programs".equals(operation)) result = NeteaseRadioLibrary.programs(session, radioId, call.getInt("offset", 0), call.getInt("limit", 30), call.getBoolean("ascending", false));
+                else if ("program".equals(operation)) result = new JSONObject().put("userId", session.userId)
+                        .put("program", NeteaseRadioLibrary.program(getContext(), session.api.radioProgram(longArg(call, "programId", 0))));
+                else if (mutation) {
+                    if (!(call.getData().opt("subscribed") instanceof Boolean)) throw new java.io.IOException("RADIO_INVALID_SUBSCRIPTION");
+                    session.api.subscribeRadio(radioId, call.getBoolean("subscribed", false));
+                    result = new JSONObject().put("userId", session.userId).put("radioId", radioId).put("committed", true);
+                    try { result.put("radio", NeteaseRadioLibrary.summary(getContext(), session.api.radioDetail(radioId))); }
+                    catch (Exception refreshFailure) { result.put("refreshFailed", true); }
+                } else result = new JSONObject().put("userId", session.userId).put("radio", NeteaseRadioLibrary.summary(getContext(), session.api.radioDetail(radioId)));
+                if (mutation) session.checkOwner(); else session.check();
+                call.resolve(JSObject.fromJSONObject(result));
+            } catch (Exception failure) {
+                String code = failure.getMessage() != null && failure.getMessage().startsWith("RADIO_") ? failure.getMessage() : "RADIO_REQUEST_FAILED";
+                call.reject(message(failure, code), code);
+            } finally { if (mutation) radioMutationRunning.set(false); }
         });
     }
 
@@ -1314,7 +1429,8 @@ public final class VutronMusicPlugin extends Plugin {
                     throw new java.io.IOException("备份操作已中断，请重新导出");
                 JSONObject backup = LibraryBackup.snapshot(context, call.getObject("frontend", new JSObject()), call.getObject("orders", new JSObject()), privacy);
                 if (privacy && pending.envelope() != null) backup.put(LibraryBackup.ACCOUNT_ENVELOPE, pending.envelope());
-                JSObject response = new JSObject().put("collectionCount", backup.getJSONArray("collections").length());
+                JSObject response = new JSObject().put("collectionCount", backup.getJSONArray("collections").length())
+                        .put("mixedCollectionCount", backup.getJSONArray("mixedPlaylists").length());
                 byte[] json = archive ? null : LibraryBackup.exportBytes(backup);
                 try (java.io.OutputStream output = context.getContentResolver().openOutputStream(uri, "wt")) {
                     if (output == null) throw new java.io.IOException("无法写入备份位置");
@@ -1376,6 +1492,7 @@ public final class VutronMusicPlugin extends Plugin {
             }
             JSObject summary = new JSObject().put("requestId", id).put("archive", archive)
                     .put("collectionCount", backup.getJSONArray("collections").length())
+                    .put("mixedCollectionCount", backup.optJSONArray("mixedPlaylists") == null ? 0 : backup.getJSONArray("mixedPlaylists").length())
                     .put("trackCount", countBackupTracks(backup)).put("cacheItems", caches)
                     .put("audioItems", audio).put("hasAccounts", backup.optJSONObject(LibraryBackup.ACCOUNT_ENVELOPE) != null);
             if (cacheSpace != null) summary.put("cacheRequiredBytes", cacheSpace.requiredBytes()).put("cacheAvailableBytes", cacheSpace.availableBytes());
@@ -1455,6 +1572,8 @@ public final class VutronMusicPlugin extends Plugin {
     private static int countBackupTracks(JSONObject backup) throws Exception {
         int count = 0; JSONArray collections = backup.getJSONArray("collections");
         for (int i = 0; i < collections.length(); i++) count += collections.getJSONObject(i).getJSONArray("tracks").length();
+        JSONArray mixed = backup.optJSONArray("mixedPlaylists");
+        for (int i = 0; mixed != null && i < mixed.length(); i++) count += mixed.getJSONObject(i).getJSONArray("entries").length();
         return count;
     }
 
@@ -1735,7 +1854,9 @@ public final class VutronMusicPlugin extends Plugin {
         worker.execute(() -> {
             try {
                 long id = track.optLong("id");
-                JSONObject location = PlaybackSourceResolver.resolve(getContext(), id);
+                MixedPlaylistStore.requirePlayable(getContext(), track);
+                JSONObject location = NeteaseRadioLibrary.isProgram(track) ? NeteaseRadioLibrary.resolve(getContext(), track, false)
+                        : PluginMedia.isPlugin(track) ? PluginMedia.resolve(getContext(), track) : PlaybackSourceResolver.resolve(getContext(), id);
                 boolean queued = AudioCache.enqueueManual(getContext(), new JSONObject(track.toString()), location);
                 call.resolve(new JSObject().put("cached", queued || !AudioCache.statusFor(getContext(), id).isEmpty()));
             } catch (Exception error) { call.reject(message(error, "歌曲缓存失败")); }
@@ -2202,10 +2323,10 @@ public final class VutronMusicPlugin extends Plugin {
         if (!LocalLibraryIds.uri(value).isEmpty() || !value.optString("localEntryKey").isEmpty()) result.put("localKey", LocalLibraryIds.key(value));
         for (String key : new String[]{"localUri", "localPath", "source", "trackVolumeKey", "playlistVolumeKey", "playlistVolumeName", "playlistOrderScope", "playlistOrderKey",
                 "metadataTitle", "localFileName", "localFolderId", "localPlaylistId", "localEntryKey", "cacheSource", "cacheFormat",
-                "cueUri", "cueTitle", "cuePerformer", "cueAlbum", "cueWarning"}) {
+                "cueUri", "cueTitle", "cuePerformer", "cueAlbum", "cueWarning", "mixedPlaylistId", "mixedEntryId", "mixedSourceKind", "mixedAvailability"}) {
             if (value.has(key)) result.put(key, value.optString(key, ""));
         }
-        for (String key : new String[]{"cacheBitrate", "bytes", "cueTrackNo", "cueOffsetMs", "cueDurationMs"}) if (value.has(key)) result.put(key, value.optLong(key));
+        for (String key : new String[]{"cacheBitrate", "bytes", "cueTrackNo", "cueOffsetMs", "cueDurationMs", "radioId", "radioProgramId"}) if (value.has(key)) result.put(key, value.optLong(key));
         if (value.has("cacheLossless")) result.put("cacheLossless", value.optBoolean("cacheLossless"));
         if (value.has("neteaseId")) result.put("neteaseId", value.optLong("neteaseId"));
         if (value.has("cached")) result.put("cached", value.optBoolean("cached"));

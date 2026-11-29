@@ -16,6 +16,7 @@ import { useSheetDrag } from '../composables/sheetDrag'
 import SheetDragHandle from './SheetDragHandle.vue'
 import PluginTrackActions from './PluginTrackActions.vue'
 import TrackSourceCorrectionSheet from './TrackSourceCorrectionSheet.vue'
+import { openAddToMixedPlaylist, mixedInputFromTrack } from '../composables/mixedPlaylistActions'
 import type { PluginItem, PluginPlayback } from '../plugins/protocol'
 
 const props = defineProps<{ track: VutronTrack; suspended?: boolean }>()
@@ -29,9 +30,27 @@ const management = useLibraryManagement()
 const cacheTrackId = computed(() => props.track.neteaseId || (!props.track.localUri && !props.track.localPath || props.track.cached ? props.track.id : 0))
 const hasCache = computed(() => cacheTrackId.value > 0 && store.cachedTracks.some(item => item.id === cacheTrackId.value))
 const isLocal = computed(() => Boolean(props.track.localFolderId || props.track.localPlaylistId))
-const canUseOnline = computed(() => store.onlineAvailable && onlineTrackId(props.track) > 0)
+const canUseOnline = computed(() => store.onlineAvailable && !props.track.radioProgramId && onlineTrackId(props.track) > 0)
+const canAddToMixed = computed(() =>
+  Boolean(vutronPlugin.manageMixedPlaylist)
+  && !props.track.missingLocal
+  && props.track.mixedAvailability !== 'needs_relink'
+  && (props.track.id > 0 || Boolean(props.track.localUri || props.track.localPath || props.track.pluginTrack || props.track.radioProgramId))
+)
 async function toggleLike() { await store.toggleTrackLike(props.track) }
 function addToPlaylist() { store.openAddToOnlinePlaylist(props.track); close() }
+async function addToMixed() {
+  if (busy.value) return
+  busy.value = true
+  try {
+    const input = await mixedInputFromTrack(props.track)
+    if (!input) { notice.value = t('mobile.mixed.noValidItems'); return }
+    close()
+    await openAddToMixedPlaylist([input], props.track.name)
+  } finally {
+    busy.value = false
+  }
+}
 async function removeFromOnlinePlaylist() { if (await store.removeTrackFromOnlinePlaylist(props.track)) close() }
 async function deleteCache() { if (await management.deleteCachedTrack(props.track)) close() }
 async function removeLocal() { if (await management.removeLocalTrack(props.track)) close() }
@@ -144,7 +163,8 @@ onUnmounted(() => { mounted = false; volumeRead++; for (const lane of volumeLane
           <button v-if="canUseOnline" type="button" :disabled="busy" @click="sourceCorrectionOpen = true"><OriginalIcon name="search" /><span>{{ $t('mobile.trackSource.action') }}<small>{{ $t('mobile.trackSource.actionHint') }}</small></span></button>
           <button v-if="canUseOnline" type="button" :disabled="busy || store.onlineMutationBusy || store.onlineNeedsRefresh || !store.likedLoaded" @click="toggleLike"><OriginalIcon :name="store.isTrackLiked(track) ? 'heartSolid' : 'heart'" /><span>{{ store.likedLoaded ? $t(store.isTrackLiked(track) ? 'mobile.netease.unlike' : 'mobile.netease.like') : $t('mobile.netease.likeLoading') }}</span></button>
           <button v-if="canUseOnline" type="button" :disabled="busy || store.onlineMutationBusy || store.onlineNeedsRefresh" @click="addToPlaylist"><OriginalIcon name="plus" /><span>{{ $t('mobile.netease.addTo') }}</span></button>
-          <button v-if="store.removableOnlinePlaylist(track)" type="button" :disabled="busy || store.onlineMutationBusy || store.onlineNeedsRefresh" @click="removeFromOnlinePlaylist"><OriginalIcon name="close" /><span>{{ $t('mobile.netease.remove') }}</span></button>
+          <button v-if="canAddToMixed" type="button" :disabled="busy" @click="addToMixed"><OriginalIcon name="plus" /><span>{{ $t('mobile.mixed.addTo') }}</span></button>
+          <button v-if="!track.radioProgramId && store.removableOnlinePlaylist(track)" type="button" :disabled="busy || store.onlineMutationBusy || store.onlineNeedsRefresh" @click="removeFromOnlinePlaylist"><OriginalIcon name="close" /><span>{{ $t('mobile.netease.remove') }}</span></button>
           <button v-if="canUseOnline && (!store.likedLoaded || store.onlineNeedsRefresh)" type="button" :disabled="store.onlineMutationBusy || store.likesLoading" @click="store.onlineNeedsRefresh ? store.refreshOnlineLibrary() : store.loadLikedTracks(true)"><OriginalIcon name="refresh" /><span>{{ $t('mobile.netease.refresh') }}</span></button>
           <button v-if="isLocal" type="button" :disabled="busy" @click="removeLocal"><OriginalIcon name="close" /><span>{{ $t('mobile.management.removeTrack') }}<small>{{ $t('mobile.management.originalRetained') }}</small></span></button>
           <button v-if="hasCache" type="button" :disabled="busy" @click="deleteCache"><OriginalIcon name="close" /><span>{{ $t('mobile.management.deleteCache') }}<small>{{ $t('mobile.management.cacheRetained') }}</small></span></button>

@@ -21,6 +21,7 @@ final class PluginMedia {
     private PluginMedia() { }
     static boolean isPlugin(JSONObject song) { return song != null && !song.optString("pluginId").isEmpty(); }
     static String sourceOverride(Context context, JSONObject song) {
+        if (NeteaseRadioLibrary.isProgram(song)) return "";
         try {
             long trackId;
             if (isPlugin(song)) {

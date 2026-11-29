@@ -23,6 +23,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -55,6 +56,9 @@ final class AppUpdateManager {
     private Listener listener;
     private GithubReleaseUpdate.Release release;
     private String status = "idle", error = "";
+    private String selectedChannel, deliveryMode = "unknown", compatibilityReason = "", acknowledgedToken = "";
+    private final String stateSession = java.util.UUID.randomUUID().toString();
+    private long stateRevision;
     private boolean autoCheck, checking, downloading, installing, closed;
     private volatile boolean manualChecking;
     private int progress;
@@ -70,6 +74,8 @@ final class AppUpdateManager {
         comparisonVersion = BuildConfig.UPDATE_COMPARISON_VERSION;
         preferences = this.context.getSharedPreferences("mobile_app_updates", Context.MODE_PRIVATE);
         autoCheck = preferences.getBoolean("auto_check", false);
+        selectedChannel = preferences.getString("selected_channel", "stable");
+        if (!GithubReleaseUpdate.validChannel(selectedChannel)) selectedChannel = "stable";
         checkedAt = preferences.getLong("checked_at", 0);
         File cache = this.context.getCacheDir().getCanonicalFile();
         directory = new File(cache, "update");
@@ -97,14 +103,18 @@ final class AppUpdateManager {
                 release = candidate;
             }
             readyVersionCode = preferences.getLong("ready_version_code", 0);
-            if (readyVersionCode > 0 && readyVersionCode <= currentVersionCode || release != null && !GithubReleaseUpdate.isNewer(release.version, comparisonVersion)) {
+            if (release != null && (!availableTarget() || "stable".equals(selectedChannel) && GithubReleaseUpdate.isPreview(release.version))) {
                 clearOwnedCache(); clearSavedRelease(); release = null; return;
             }
             deleteOwned(partial);
             if (release != null) {
                 totalBytes = release.size;
-                if (readyVersionCode > currentVersionCode && apk.isFile() && apk.length() == release.size) {
-                    status = "ready"; progress = 100; downloadedBytes = release.size;
+                if (readyVersionCode > 0 && apk.isFile() && apk.length() == release.size) {
+                    deliveryMode = preferences.getString("delivery_mode", "unknown");
+                    compatibilityReason = preferences.getString("compatibility_reason", "");
+                    if ("inPlace".equals(deliveryMode) || "reinstallRequired".equals(deliveryMode)) {
+                        status = "ready"; progress = 100; downloadedBytes = release.size;
+                    } else { status = "available"; readyVersionCode = 0; }
                 } else status = "available";
             }
         } catch (Exception invalidSavedUpdate) {
@@ -113,9 +123,20 @@ final class AppUpdateManager {
     }
 
     synchronized JSObject getState() {
+        if (!checking && !downloading && !installing) {
+            String savedChannel = preferences.getString("selected_channel", "stable");
+            if (GithubReleaseUpdate.validChannel(savedChannel) && !selectedChannel.equals(savedChannel)) {
+                selectedChannel = savedChannel; release = null; status = "idle"; error = "";
+                clearSavedRelease(); clearOwnedCache(); downloadedBytes = 0; totalBytes = 0; progress = 0; checkedAt = 0;
+                preferences.edit().putLong("checked_at", 0).apply();
+            }
+        }
         if (("ready".equals(status) || "permissionRequired".equals(status)) && !apk.isFile()) {
             status = release == null ? "idle" : "available"; readyVersionCode = 0; downloadedBytes = 0; progress = 0;
+            deliveryMode = "unknown"; compatibilityReason = "";
         }
+        // Backup restores may change channel/auto-check preferences while this manager is alive.
+        autoCheck = preferences.getBoolean("auto_check", false);
         boolean canInstall = canInstallPackages();
         if ("permissionRequired".equals(status) && canInstall) { status = "ready"; error = ""; }
         JSObject state = new JSObject().put("currentVersion", currentVersion).put("comparisonVersion", comparisonVersion).put("currentVersionCode", currentVersionCode)
@@ -124,7 +145,50 @@ final class AppUpdateManager {
                 .put("error", error).put("checkedAt", checkedAt).put("canInstall", canInstall)
                 .put("installAllowed", allowsInstall(BuildConfig.APP_EDITION)).put("autoCheckPaused", LocalOnlyMode.enabled(context));
         state.put("latestVersion", release == null ? "" : release.version).put("notes", release == null ? "" : release.notes);
+        state.put("currentChannel", BuildConfig.RELEASE_CHANNEL).put("selectedChannel", selectedChannel)
+                .put("stateSession", stateSession).put("stateRevision", ++stateRevision)
+                .put("targetChannel", release == null ? "" : GithubReleaseUpdate.channel(release.version))
+                .put("updateAvailable", availableTarget()).put("operation", returningToStable() ? "returnToStable" : "update")
+                .put("targetVersionCode", readyVersionCode).put("deliveryMode", deliveryMode)
+                .put("compatibilityReason", compatibilityReason).put("dataSchema", BuildConfig.APP_DATA_SCHEMA)
+                .put("acknowledgementToken", riskToken()).put("acknowledgementRequired", needsAcknowledgement())
+                .put("warningCodes", warningCodes()).put("canInstallTarget", availableTarget() && allowsInstall(BuildConfig.APP_EDITION)
+                    && "inPlace".equals(deliveryMode) && readyVersionCode > currentVersionCode && apk.isFile() && !needsAcknowledgement())
+                .put("canExportInstaller", allowsInstall(BuildConfig.APP_EDITION) && readyVersionCode > 0 && apk.isFile());
         return state;
+    }
+
+    private boolean returningToStable() {
+        return release != null && "preview".equals(BuildConfig.RELEASE_CHANNEL) && !GithubReleaseUpdate.isPreview(release.version);
+    }
+    private boolean availableTarget() {
+        return release != null && (GithubReleaseUpdate.isNewer(release.version, comparisonVersion)
+                || returningToStable() && !release.version.equals(comparisonVersion));
+    }
+    private String riskToken() {
+        return !availableTarget() ? "" : release.sha256 + ":" + selectedChannel + ":" + compatibilityReason;
+    }
+    private JSONArray warningCodes() {
+        JSONArray codes = new JSONArray();
+        if (!availableTarget()) return codes;
+        if (GithubReleaseUpdate.isPreview(release.version)) codes.put("PREVIEW_UNSTABLE").put("BACKUP_RECOMMENDED");
+        if (returningToStable()) codes.put("STABLE_RETURN_BACKUP_REQUIRED").put("RESTORE_NOT_GUARANTEED");
+        if ("reinstallRequired".equals(deliveryMode)) codes.put("UNINSTALL_ERASES_APP_DATA").put("SAVE_INSTALLER_OUTSIDE_APP");
+        return codes;
+    }
+    private boolean needsAcknowledgement() { return warningCodes().length() > 0 && !riskToken().equals(acknowledgedToken); }
+    synchronized JSObject acknowledge(String token) throws Exception {
+        if (token.isEmpty() || !token.equals(riskToken())) throw new UpdateException("UPDATE_TARGET_CHANGED");
+        acknowledgedToken = token; publish(); return getState();
+    }
+    synchronized JSObject setChannel(String channel) throws Exception {
+        if (!GithubReleaseUpdate.validChannel(channel)) throw new UpdateException("UPDATE_INVALID_CHANNEL");
+        if (checking || downloading || installing) throw new UpdateException("UPDATE_BUSY");
+        if (selectedChannel.equals(channel)) return getState();
+        if (!preferences.edit().putString("selected_channel", channel).putLong("checked_at", 0).commit()) throw new UpdateException("UPDATE_SETTINGS_FAILED");
+        selectedChannel = channel; checkedAt = 0; release = null; clearSavedRelease(); clearOwnedCache();
+        deliveryMode = "unknown"; compatibilityReason = ""; acknowledgedToken = ""; status = "idle"; error = "";
+        downloadedBytes = 0; totalBytes = 0; progress = 0; publish(); return getState();
     }
 
     JSObject setAutoCheck(boolean enabled) {
@@ -147,10 +211,12 @@ final class AppUpdateManager {
 
     void check(boolean manual, Callback callback) {
         final long previousCheckedAt;
+        final String channel;
         synchronized (this) {
             if (!allowsCheck(manual, LocalOnlyMode.enabled(context))) { callback.complete(getState()); return; }
             if (closed || !shouldCheck(manual, autoCheck, checkedAt, System.currentTimeMillis(), checking || downloading || installing)) { callback.complete(getState()); return; }
             previousCheckedAt = checkedAt;
+            channel = selectedChannel;
             checking = true; manualChecking = manual; status = "checking"; error = ""; checkedAt = System.currentTimeMillis();
             preferences.edit().putLong("checked_at", checkedAt).apply();
         }
@@ -158,18 +224,19 @@ final class AppUpdateManager {
         worker.execute(() -> {
             try {
                 if (!allowsCheck(manual, LocalOnlyMode.enabled(context))) return;
-                GithubReleaseUpdate.Release latest = GithubReleaseUpdate.selectLatest(fetchReleases());
+                GithubReleaseUpdate.Release latest = GithubReleaseUpdate.selectLatest(fetchReleases(), channel);
                 if (!allowsCheck(manual, LocalOnlyMode.enabled(context))) return;
                 synchronized (this) {
-                    if (latest == null || !GithubReleaseUpdate.isNewer(latest.version, comparisonVersion)) {
+                    boolean same = release != null && latest != null && latest.sha256.equals(release.sha256) && latest.size == release.size;
+                    release = latest;
+                    if (!availableTarget()) {
                         release = latest; status = latest == null ? "noRelease" : "upToDate"; progress = 0; downloadedBytes = 0; totalBytes = latest == null ? 0 : latest.size;
                         clearSavedRelease(); clearOwnedCache();
                     } else {
                         validateRelease(latest);
-                        boolean same = release != null && latest.sha256.equals(release.sha256) && latest.size == release.size;
                         release = latest; totalBytes = latest.size;
-                        if (!same) { readyVersionCode = 0; progress = 0; downloadedBytes = 0; }
-                        status = allowsInstall(BuildConfig.APP_EDITION) && same && readyVersionCode > currentVersionCode && apk.isFile() && apk.length() == latest.size ? "ready" : "available";
+                        if (!same) { readyVersionCode = 0; progress = 0; downloadedBytes = 0; deliveryMode = "unknown"; compatibilityReason = ""; acknowledgedToken = ""; clearOwnedCache(); }
+                        status = allowsInstall(BuildConfig.APP_EDITION) && same && readyVersionCode > 0 && apk.isFile() && apk.length() == latest.size ? "ready" : "available";
                         saveRelease();
                     }
                 }
@@ -193,9 +260,11 @@ final class AppUpdateManager {
         final GithubReleaseUpdate.Release selected;
         synchronized (this) {
             if (closed || checking || downloading || installing) { callback.complete(getState()); return; }
-            if (release == null || !GithubReleaseUpdate.isNewer(release.version, comparisonVersion)) { fail(new UpdateException("请先检查并选择可用更新"), "更新不可用"); callback.complete(getState()); return; }
-            if (readyVersionCode > currentVersionCode && apk.isFile() && apk.length() == release.size) { status = "ready"; error = ""; callback.complete(getState()); return; }
+            if (!availableTarget()) { fail(new UpdateException("请先检查并选择可用更新"), "更新不可用"); callback.complete(getState()); return; }
+            if (needsAcknowledgement()) { fail(new UpdateException("UPDATE_CONFIRMATION_REQUIRED"), "UPDATE_CONFIRMATION_REQUIRED"); callback.complete(getState()); return; }
+            if (readyVersionCode > 0 && apk.isFile() && apk.length() == release.size) { status = "ready"; error = ""; callback.complete(getState()); return; }
             selected = release; downloading = true; status = "downloading"; error = ""; progress = 0;
+            readyVersionCode = 0; deliveryMode = "unknown"; compatibilityReason = "";
             downloadedBytes = 0; totalBytes = selected.size; lastProgressEvent = 0;
         }
         publish();
@@ -206,6 +275,7 @@ final class AppUpdateManager {
                 downloadFile(selected);
                 verifyDownloadedFile(partial, selected.sha256, selected.size);
                 PackageInfo archive = verifyArchive(partial, selected);
+                assessDelivery(partial, archive);
                 if (apk.exists() && !deleteOwned(apk)) throw new UpdateException("无法替换旧更新安装包");
                 if (!partial.renameTo(apk)) throw new UpdateException("无法保存已校验的更新安装包");
                 synchronized (this) {
@@ -222,12 +292,16 @@ final class AppUpdateManager {
         synchronized (this) {
             if (closed || checking || downloading || installing) { callback.complete(getState()); return; }
             if (release == null || !apk.isFile()) { fail(new UpdateException("请先下载更新安装包"), "更新尚未下载"); callback.complete(getState()); return; }
+            if (needsAcknowledgement()) { fail(new UpdateException("UPDATE_CONFIRMATION_REQUIRED"), "UPDATE_CONFIRMATION_REQUIRED"); callback.complete(getState()); return; }
+            if (!"inPlace".equals(deliveryMode)) { fail(new UpdateException("UPDATE_REINSTALL_REQUIRED"), "UPDATE_REINSTALL_REQUIRED"); callback.complete(getState()); return; }
             installing = true; selected = release;
         }
         worker.execute(() -> {
             try {
                 verifyDownloadedFile(apk, selected.sha256, selected.size);
-                verifyArchive(apk, selected);
+                PackageInfo verified = verifyArchive(apk, selected);
+                assessDelivery(apk, verified);
+                if (!"inPlace".equals(deliveryMode)) throw new UpdateException("UPDATE_REINSTALL_REQUIRED");
                 main.post(() -> {
                     try {
                         synchronized (this) { if (closed) return; }
@@ -350,10 +424,51 @@ final class AppUpdateManager {
         PackageInfo archive = packages.getPackageArchiveInfo(file.getAbsolutePath(), flags);
         PackageInfo installed = installedPackage();
         if (archive == null || !context.getPackageName().equals(archive.packageName)) throw new UpdateException("安装包包名与当前应用不一致");
-        if (versionCode(archive) <= versionCode(installed)) throw new UpdateException("安装包版本号未高于当前应用");
+        if (versionCode(archive) <= 0) throw new UpdateException("安装包版本码无效");
         if (!selected.version.equals(archive.versionName)) throw new UpdateException("安装包版本与 GitHub Release 标记不一致");
         if (!sameSignerDigests(signers(archive), signers(installed))) throw new UpdateException("安装包签名与当前应用不一致，已阻止安装");
         return archive;
+    }
+    private synchronized void assessDelivery(File file, PackageInfo archive) throws Exception {
+        readyVersionCode = versionCode(archive);
+        boolean compatible = !returningToStable() || UpdateCompatibility.canReadData(file, BuildConfig.APP_DATA_SCHEMA);
+        compatibilityReason = readyVersionCode <= currentVersionCode ? "LOWER_OR_EQUAL_VERSION_CODE"
+                : !compatible ? "DATA_COMPATIBILITY_UNKNOWN" : "";
+        deliveryMode = compatibilityReason.isEmpty() ? "inPlace" : "reinstallRequired";
+    }
+    /** SAF copy survives uninstall; never launch uninstall or clear application data here. */
+    void exportInstaller(Uri destination, String token, Callback callback) {
+        final GithubReleaseUpdate.Release selected;
+        synchronized (this) {
+            if (closed || checking || downloading || installing || !allowsInstall(BuildConfig.APP_EDITION)
+                    || release == null || !apk.isFile() || !token.equals(riskToken()) || needsAcknowledgement()) {
+                fail(new UpdateException("UPDATE_EXPORT_NOT_READY"), "UPDATE_EXPORT_NOT_READY");
+                callback.complete(new JSObject().put("exported", false).put("state", getState())); return;
+            }
+            selected = release; installing = true;
+        }
+        worker.execute(() -> {
+            boolean copied = false;
+            try {
+                verifyDownloadedFile(apk, selected.sha256, selected.size); verifyArchive(apk, selected);
+                try (InputStream input = new FileInputStream(apk); OutputStream output = context.getContentResolver().openOutputStream(destination, "wt")) {
+                    if (output == null) throw new UpdateException("UPDATE_EXPORT_FAILED");
+                    byte[] buffer = new byte[65536]; int count;
+                    while ((count = input.read(buffer)) != -1) {
+                        if (Thread.currentThread().isInterrupted()) throw new UpdateException("UPDATE_EXPORT_CANCELLED");
+                        output.write(buffer, 0, count);
+                    }
+                    output.flush();
+                }
+                copied = true;
+            } catch (Exception failure) { fail(failure, "UPDATE_EXPORT_FAILED"); }
+            finally {
+                if (!copied) try { android.provider.DocumentsContract.deleteDocument(context.getContentResolver(), destination); }
+                catch (Exception cleanupFailure) { android.util.Log.w("VutronUpdate", "Could not remove incomplete installer export"); }
+                synchronized (this) { installing = false; }
+                publish(); callback.complete(new JSObject().put("exported", copied).put("state", getState()));
+            }
+        });
     }
     private PackageInfo installedPackage() throws PackageManager.NameNotFoundException {
         return packages.getPackageInfo(context.getPackageName(), Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES);
@@ -384,9 +499,11 @@ final class AppUpdateManager {
         JSONObject value = new JSONObject().put("version", release.version).put("tag", release.tagName)
                 .put("releaseUrl", release.releaseUrl).put("notes", release.notes).put("assetName", release.assetName)
                 .put("downloadUrl", release.downloadUrl).put("sha256", release.sha256).put("size", release.size);
-        if (!preferences.edit().putString("release", value.toString()).putLong("ready_version_code", readyVersionCode).commit()) throw new UpdateException("无法保存更新状态，请重试");
+        if (!preferences.edit().putString("release", value.toString()).putLong("ready_version_code", readyVersionCode)
+                .putString("delivery_mode", deliveryMode).putString("compatibility_reason", compatibilityReason).commit()) throw new UpdateException("无法保存更新状态，请重试");
     }
-    private void clearSavedRelease() { readyVersionCode = 0; preferences.edit().remove("release").remove("ready_version_code").apply(); }
+    private void clearSavedRelease() { readyVersionCode = 0; deliveryMode = "unknown"; compatibilityReason = ""; acknowledgedToken = "";
+        preferences.edit().remove("release").remove("ready_version_code").remove("delivery_mode").remove("compatibility_reason").apply(); }
     private boolean deleteOwned(File file) {
         try { return file.getCanonicalFile().getParentFile().equals(directory.getCanonicalFile()) && (!file.exists() || file.delete()); }
         catch (IOException invalidPath) { return false; }

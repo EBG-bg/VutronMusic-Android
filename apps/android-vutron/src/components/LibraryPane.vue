@@ -10,7 +10,9 @@ import { vRangeSelect } from '../composables/rangeSelect'
 import { vTrackMenu } from '../composables/trackActionMenu'
 import { useTrackSearch, useSortedTracks, useLocalTrackOrder } from '../composables/libraryPresentation'
 import { useLibraryManagement } from '../composables/libraryManagement'
+import { openCreateMixedPlaylist } from '../composables/mixedPlaylistActions'
 import { navigationPreviewKey, type LibraryMode } from '../composables/navigationPreview'
+import { vutronPlugin } from '../platform/vutronPlugin'
 import OriginalIcon from './OriginalIcon.vue'
 import PlaylistLibrary from './PlaylistLibrary.vue'
 import PlaylistMenuButton from './PlaylistMenuButton.vue'
@@ -46,11 +48,18 @@ const offlinePlaylistEntries = computed(() => Array.from(offlinePlaylistsByKey.v
   cover: p.pluginCacheKey ? p.coverLocalUri : coverOf(p), remoteCover:p.pluginCacheKey ? undefined : p.coverImgUrl, createTime:p.createTime
 })))
 const localPlaylistEntries = computed(() => store.localLibrary.playlists.map(p => ({ key:p.id, name:p.name, count:p.trackCount, createTime:p.createTime })))
+const mixedPlaylistEntries = computed(() => store.mixedPlaylists.map(p => ({
+  key: p.id,
+  name: p.name,
+  count: p.trackCount,
+  createTime: p.createTime,
+})))
 const onlinePlaylistsByKey = computed(() => new Map(store.playlists.map(p => [String(store.profile?.userId || 0) + ':' + p.id, p])))
 function openOnlinePlaylistKey(key: string) { const playlist = onlinePlaylistsByKey.value.get(key); if (playlist) void store.openPlaylist(playlist) }
 function openOfflinePlaylistKey(key: string) { const p = offlinePlaylistsByKey.value.get(key); if (p) void store.openCachedPlaylist(p) }
 function removeOfflinePlaylistKey(key: string) { const p = offlinePlaylistsByKey.value.get(key); if (p) void libraryManagement.deleteOfflinePlaylist(p) }
 function openLocalPlaylistKey(key: string) { const p = store.localLibrary.playlists.find(p => p.id === key); if (p) void store.openLocalCollection(p) }
+function openMixedPlaylistKey(key: string) { void store.openMixedPlaylist(key) }
 const libraryQuery = toRef(props, 'filter')
 const cachedMatches = useTrackSearch(computed(() => store.cachedTracks), libraryQuery)
 const libraryOrder = useLocalTrackOrder()
@@ -79,6 +88,16 @@ defineExpose({ closeSelection })
     </PlaylistLibrary>
     </template>
     <div v-else-if="libraryMode === 'offline'" class="offline-content">
+      <template v-if="vutronPlugin.manageMixedPlaylist || store.mixedPlaylists.length">
+        <h3 class="offline-track-heading">{{ $t('mobile.mixed.title') }}</h3>
+        <PlaylistLibrary :entries="mixedPlaylistEntries" scope="mixed:device" :query="libraryQuery" :loading="store.mixedPlaylistsLoading && !mixedPlaylistEntries.length" @open="openMixedPlaylistKey">
+          <template #actions>
+            <button v-if="vutronPlugin.manageMixedPlaylist" class="secondary-button create-playlist-button" type="button" @click="openCreateMixedPlaylist()">
+              <OriginalIcon name="plus" />{{ $t('mobile.mixed.create') }}
+            </button>
+          </template>
+        </PlaylistLibrary>
+      </template>
 
       <PlaylistLibrary :entries="offlinePlaylistEntries" :scope="'netease:' + playlistOwner" :query="libraryQuery" :loading="store.cachedPlaylistsLoading && !offlinePlaylistEntries.length" removable @open="openOfflinePlaylistKey" @remove="removeOfflinePlaylistKey" />
       <h3 class="offline-track-heading">{{ $t('mobile.shellUi.cachedTracks', { count: store.cachedTracks.length }) }}</h3>

@@ -4,6 +4,7 @@ import { appUpdateState as update, appUpdateBusy, appUpdateInstallAllowed, showA
 import { appUpdateActionLabel, appUpdateSummary } from '../platform/appUpdatePresentation'
 const summary = computed(() => appUpdateSummary(update))
 const actionLabel = computed(() => appUpdateActionLabel(update))
+const requiresReviewInSettings = computed(() => Boolean(update.acknowledgementRequired || update.deliveryMode === 'reinstallRequired'))
 </script>
 
 <template>
@@ -12,7 +13,9 @@ const actionLabel = computed(() => appUpdateActionLabel(update))
       <div><b>{{ $t('mobile.updates.found', { version: update.latestVersion }) }}</b><p>{{ summary }}</p></div>
       <progress v-if="update.status === 'downloading'" :value="update.progress" max="100" :aria-label="$t('mobile.updates.progress')"></progress>
       <p v-if="!appUpdateInstallAllowed">{{ $t('mobile.updates.informationOnly') }}</p>
-      <div class="app-update-notice-actions"><button class="text-button" type="button" @click="dismissAppUpdateNotice()">{{ $t('mobile.updates.later') }}</button><button v-if="appUpdateInstallAllowed" class="secondary-button" type="button" :disabled="appUpdateBusy" @click="updateApp()">{{ actionLabel }}</button></div>
+      <p v-else-if="update.acknowledgementRequired">{{ $t('mobile.updatePreview.acknowledgementNotice') }}</p>
+      <p v-else-if="update.deliveryMode === 'reinstallRequired'">{{ $t('mobile.updatePreview.reinstallNotice') }}</p>
+      <div class="app-update-notice-actions"><button class="text-button" type="button" @click="dismissAppUpdateNotice()">{{ $t('mobile.updates.later') }}</button><button v-if="appUpdateInstallAllowed && !requiresReviewInSettings" class="secondary-button" type="button" :disabled="appUpdateBusy" @click="updateApp()">{{ actionLabel }}</button></div>
     </aside>
   </Transition>
 </template>

@@ -406,7 +406,7 @@ final class BackupCacheArchive {
         result.put("artists", names).put("album", text(album == null ? raw.optString("album", "") : album.optString("name"), 500));
         result.put("duration", Math.max(0, Math.min(86_400_000L, raw.optLong("dt", raw.optLong("duration")))));
         String cover = publicCover(ArtworkSource.coverUrl(raw)); if (!cover.isEmpty()) result.put("picUrl", cover);
-        for (String key : new String[]{"cueTrackNo", "cueOffsetMs", "cueDurationMs", "neteaseId"})
+        for (String key : new String[]{"cueTrackNo", "cueOffsetMs", "cueDurationMs", "neteaseId", "radioId", "radioProgramId"})
             if (raw.opt(key) instanceof Number && raw.optLong(key) >= 0) result.put(key, raw.optLong(key));
         return result;
     }

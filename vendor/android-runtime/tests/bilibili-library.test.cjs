@@ -1,0 +1,123 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const vm = require('node:vm')
+const crypto = require('node:crypto')
+const source = fs.readFileSync(path.join(__dirname, '../src/main/assets/sources-runtime/plugins/bilibili.js'), 'utf8')
+const plain = value => JSON.parse(JSON.stringify(value))
+
+function fixture(initial = {}) {
+  let account = initial
+  const store = new Map(), routes = new Map(), calls = [], plugin = {}
+  const api = {
+    db: { get: async () => account, set: async (_, value) => { account = value } },
+    store: { get: async key => store.get(key), set: async (key, value) => { store.set(key, value) } },
+    utils: { md5: value => crypto.createHash('md5').update(value).digest('hex') },
+    http: { get: async (url, params, headers, raw) => {
+      const route = new URL(url)
+      assert.ok(['api.bilibili.com', 'passport.bilibili.com'].includes(route.hostname))
+      calls.push(plain({ path: route.pathname, params, headers, raw }))
+      assert.ok(routes.has(route.pathname), 'Unexpected endpoint: ' + route.pathname)
+      return routes.get(route.pathname)(params, headers, raw)
+    } }
+  }
+  vm.runInNewContext(source, { exports: plugin, api, URL, URLSearchParams, Buffer, console }, { timeout: 1000 })
+  return { plugin, calls, routes, store, account: () => account,
+    reply(endpoint, data) { routes.set(endpoint, () => ({ code: 0, data })) } }
+}
+
+test('QR waiting/confirmation never creates a session, success persists it without exposing cookies', async () => {
+  const f = fixture()
+  f.reply('/x/passport-login/web/qrcode/generate', { qrcode_key: 'synthetic-key', url: 'https://passport.bilibili.com/login' })
+  let status = 86101
+  f.routes.set('/x/passport-login/web/qrcode/poll', () => ({
+    data: { code: 0, data: { code: status } },
+    headers: { 'set-cookie': ['SESSDATA=test-session; Path=/', 'bili_jct=test-csrf; Path=/', 'DedeUserID=123; Path=/'] }
+  }))
+  await f.plugin.loginQrKey()
+  const poll = () => f.plugin.loginQrCodeCheck({ qrcode: 'synthetic-key' })
+  assert.equal((await poll()).code, 801)
+  assert.equal(f.account().cookie, undefined)
+  status = 86090
+  assert.equal((await poll()).code, 802)
+  status = 0
+  assert.equal((await poll()).code, 803)
+  const publicAccount = await f.plugin.getAccount()
+  assert.equal(publicAccount.loggedIn, true)
+  assert.equal(publicAccount.user.userId, '123')
+  assert.ok(f.account().cookie.includes('SESSDATA=test-session'))
+  assert.ok(!JSON.stringify(publicAccount).includes('test-session'))
+  assert.equal((await poll()).code, 800)
+  assert.ok(f.calls.every(call => !call.headers.Cookie))
+  await f.plugin.doLogout()
+  assert.equal((await f.plugin.getAccount()).loggedIn, false)
+})
+
+test('expired or superseded QR codes cannot issue a polling request', async () => {
+  const f = fixture()
+  f.store.set('bilibiliPendingQr', { key: 'old', expires: Date.now() - 1 })
+  assert.equal((await f.plugin.loginQrCodeCheck({ qrcode: 'old' })).code, 800)
+  f.store.set('bilibiliPendingQr', { key: 'new', expires: Date.now() + 10000 })
+  assert.equal((await f.plugin.loginQrCodeCheck({ qrcode: 'old' })).code, 800)
+  assert.equal(f.calls.length, 0)
+})
+
+test('own public/private favourites retain read-only identity; requesting another user private folders is rejected', async () => {
+  const f = fixture({ userId: '123', cookie: 'SESSDATA=test-session' })
+  f.reply('/x/v3/fav/folder/created/list-all', { list: [
+    { id: 11, title: 'Public', attr: 0, media_count: 1 },
+    { id: 12, title: 'Private', attr: 1, media_count: 2 }
+  ] })
+  assert.equal((await f.plugin.userPlaylist()).playlists.length, 2)
+  const privateRows = (await f.plugin.userPlaylist({ visibility: 'private' })).playlists
+  assert.equal(privateRows.length, 1)
+  assert.equal(privateRows[0].id, '12')
+  assert.equal(privateRows[0].isPrivate, true)
+  assert.equal(privateRows[0].sourceContext.readOnly, true)
+  const before = f.calls.length
+  await assert.rejects(f.plugin.userPlaylist({ ownerId: '456', visibility: 'private' }), { code: 'BILIBILI_FORBIDDEN' })
+  assert.equal(f.calls.length, before)
+})
+
+test('favourite paging is 20 items and multipart expansion keeps P-specific stable IDs and durations', async () => {
+  const f = fixture(), bvid = 'BV1234567890'
+  f.reply('/x/v3/fav/resource/list', { info: { id: 11, title: 'Folder', media_count: 2, upper: { mid: 123 } },
+    medias: [{ bvid, id: 1, title: 'Video', page: 2, type: 2, duration: 300 }], has_more: true })
+  const detail = await f.plugin.getPlaylistDetail({ mediaId: '11' })
+  assert.equal(f.calls[0].params.ps, 20)
+  assert.equal(detail.data.tracks[0].duration, 0)
+  assert.equal(detail.data.tracks[0].id, bvid + ':p1')
+  await f.plugin.getPlaylistTracks(detail.data.sourceContext)
+  assert.equal(f.calls[1].params.pn, 2)
+  assert.equal(f.calls[1].params.ps, 20)
+  f.reply('/x/web-interface/view', { bvid, title: 'Video', videos: 2, pages: [
+    { page: 1, cid: 31, part: 'One', duration: 100 }, { page: 2, cid: 32, part: 'Two', duration: 200 }
+  ] })
+  const parts = (await f.plugin.getTrackDetail({ bvid })).data
+  assert.deepEqual(plain(parts.map(row => [row.id, row.duration, row.sourceContext.cid])),
+    [[bvid + ':p1', 100000, '31'], [bvid + ':p2', 200000, '32']])
+})
+
+test('audio resolution selects AAC for the requested P and CDN requests never receive account cookies', async () => {
+  const f = fixture({ userId: '123', cookie: 'SESSDATA=test-session' })
+  f.reply('/x/web-interface/nav', { wbi_img: {
+    img_url: 'https://i0.hdslb.com/bfs/wbi/' + 'a'.repeat(32) + '.png',
+    sub_url: 'https://i0.hdslb.com/bfs/wbi/' + 'b'.repeat(32) + '.png'
+  } })
+  f.reply('/x/player/wbi/playurl', { dash: { audio: [
+    { codecs: 'ec-3', mimeType: 'audio/mp4', bandwidth: 500000, baseUrl: 'https://audio.bilivideo.com/unused' },
+    { codecs: 'mp4a.40.2', mimeType: 'audio/mp4', bandwidth: 128000, baseUrl: 'https://audio.bilivideo.com/p2.m4s' }
+  ] } })
+  const result = await f.plugin.songUrl({ bvid: 'BV1234567890', page: 2, cid: '32' })
+  const request = f.calls.find(call => call.path === '/x/player/wbi/playurl')
+  assert.equal(request.params.cid, '32')
+  assert.match(request.params.w_rid, /^[a-f0-9]{32}$/)
+  const stream = await f.plugin.getStream({ url: new URL(result.data.url[0]).searchParams.get('url') })
+  assert.equal(stream.url, 'https://audio.bilivideo.com/p2.m4s')
+  assert.equal(stream.headers.Cookie, undefined)
+  assert.equal(stream.headers.Referer, 'https://www.bilibili.com/')
+  await assert.rejects(f.plugin.getStream({ url: 'https://example.invalid/audio' }), { code: 'BILIBILI_MEDIA_HOST' })
+  f.reply('/x/player/wbi/playurl', { is_preview: true })
+  await assert.rejects(f.plugin.songUrl({ bvid: 'BV1234567890', cid: '32' }), { code: 'BILIBILI_RESTRICTED_AUDIO' })
+})

@@ -14,10 +14,29 @@ if (edition == 'personal') {
     def expected = new groovy.json.JsonSlurper().parseText(privateIdentityFile.getText('UTF-8'))
     if (!(identity.version ==~ /0\.\d+\.\d+/) || identity.displayName != expected.requiredDisplayName || identity.version != expected.version || identity.versionCode != expected.versionCode)
         throw new GradleException('Personal build identity violates its private version/branding rules.')
-} else if (!(identity.version ==~ /1\.\d+\.\d+/) || identity.displayName != 'Vutron Music - Mobile' || identity.version != publicVersion || identity.versionCode != publicIdentity.versionCode) {
+} else if (!(identity.version ==~ /1\.\d+\.\d+(-preview\.[1-9]\d*)?/) || identity.displayName != 'Vutron Music - Mobile' || identity.version != publicVersion || identity.versionCode != publicIdentity.versionCode) {
     throw new GradleException('Official builds require the official name and 1.x version series.')
 }
 if (identity.comparisonVersion != publicVersion) throw new GradleException('Update baseline differs from the current official feature version.')
+def releaseChannel = publicVersion.contains('-preview.') ? 'preview' : 'stable'
+if (identity.releaseChannel != releaseChannel) throw new GradleException('Release channel differs from the web bundle.')
+def dataSchema = publicIdentity.dataSchema ?: 1
+def minReadableSchema = publicIdentity.minReadableSchema ?: dataSchema
+def maxReadableSchema = publicIdentity.maxReadableSchema ?: dataSchema
+if (identity.dataSchema != dataSchema || identity.minReadableSchema != minReadableSchema || identity.maxReadableSchema != maxReadableSchema)
+    throw new GradleException('Data compatibility differs from public build metadata.')
+def updateAssets = layout.buildDirectory.dir('generated/update-compatibility/assets')
+def writeUpdateCompatibility = tasks.register('writeUpdateCompatibility') {
+    def declaration = groovy.json.JsonOutput.toJson([format: 1, edition: edition, dataSchema: dataSchema,
+        minReadableSchema: minReadableSchema, maxReadableSchema: maxReadableSchema])
+    inputs.property('declaration', declaration)
+    outputs.dir(updateAssets)
+    doLast {
+        def directory = updateAssets.get().asFile
+        directory.mkdirs()
+        new File(directory, 'release-compatibility.json').setText(declaration, 'UTF-8')
+    }
+}
 
 // Keep the proven Android runtime and match/quality rules in one source tree.
 // Only the platform classes below are shared; the legacy activity and playback
@@ -81,6 +100,8 @@ android {
         resValue 'string', 'title_activity_main', identity.displayName
         buildConfigField 'String', 'APP_DISPLAY_NAME', groovy.json.JsonOutput.toJson(identity.displayName)
         buildConfigField 'String', 'APP_EDITION', groovy.json.JsonOutput.toJson(identity.edition)
+        buildConfigField 'String', 'RELEASE_CHANNEL', groovy.json.JsonOutput.toJson(releaseChannel)
+        buildConfigField 'int', 'APP_DATA_SCHEMA', dataSchema.toString()
         buildConfigField 'String', 'UPDATE_COMPARISON_VERSION', groovy.json.JsonOutput.toJson(identity.comparisonVersion)
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
@@ -115,6 +136,7 @@ android {
         main.java.srcDir(reusedRuntimeSources)
         main.assets.srcDir(stagedRuntimeAssets)
         main.assets.srcDir(publicLegalAssets)
+        main.assets.srcDir(updateAssets)
         main.jniLibs.srcDir(new File(legacyAndroidMain, 'jniLibs'))
     }
     packaging {
@@ -124,7 +146,7 @@ android {
     }
 }
 
-tasks.named('preBuild').configure { dependsOn(syncVutronRuntimeSources, syncVutronRuntimeAssets, syncMobileLegal) }
+tasks.named('preBuild').configure { dependsOn(syncVutronRuntimeSources, syncVutronRuntimeAssets, syncMobileLegal, writeUpdateCompatibility) }
 
 repositories {
     flatDir{

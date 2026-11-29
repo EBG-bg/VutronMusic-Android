@@ -417,7 +417,7 @@ public final class AndroidPlaybackService extends Service {
             if (!prefetchQueueSignature.claim(queue.token,generation,mode,queue.count(),queue.upNext.length(),queue.index,queue.insertedPlaying)) return;
             cancelPrefetchWork();
             JSONObject selected = queue.peekNext(mode,true,0);
-            if (selected == null || PluginMedia.isPlugin(selected) || !LocalLibraryIds.uri(selected).isEmpty() || selected.optBoolean("cached") || selected.optLong("id") == trackId) return;
+            if (selected == null || PluginMedia.isPlugin(selected) || NeteaseRadioLibrary.isProgram(selected) || !LocalLibraryIds.uri(selected).isEmpty() || selected.optBoolean("cached") || selected.optLong("id") == trackId) return;
             String key = NextTrackPrefetch.key(selected), queueToken = queue.token;
             String attempt = queueToken + ":" + generation + ":" + key;
             prefetchAttempt = attempt;

@@ -18,8 +18,8 @@ const load = (id, api = {}) => {
   return exports
 }
 
-test('all original metadata and method defaults satisfy the shared contract', () => {
-  assert.equal(manifest.length, 7)
+test('all bundled metadata and method defaults satisfy the shared contract', () => {
+  assert.deepEqual(manifest.map(item => item.id).sort(), ['bilibili', 'demo', 'emby', 'jellyfin', 'kugou', 'local', 'navidrome', 'netease'])
   for (const item of manifest) {
     assert.equal(validateMeta(item).name, item.name)
     for (const method of item.methods) assert.ok(PluginResultSchema[method], item.id + '.' + method)

@@ -12,10 +12,12 @@ import { useSheetDrag } from '../composables/sheetDrag'
 import CollapsibleSettingsCard from './CollapsibleSettingsCard.vue'
 import OriginalIcon from './OriginalIcon.vue'
 import SheetDragHandle from './SheetDragHandle.vue'
+import { useAndroidShellStore } from '../stores/androidShell'
 
 const props = defineProps<{ localOnly: boolean; accountTarget?: string }>()
 const emit = defineEmits<{ open: [id: string]; back: []; consumeAccountTarget: [] }>()
 const { t } = useI18n()
+const store = useAndroidShellStore()
 const plugins = ref<MusicPlugin[]>([]), loading = ref(false), busy = ref(false), error = ref('')
 const noticeToken=ref(''),notice=computed(()=>noticeToken.value?t('mobile.plugins.'+noticeToken.value):'')
 const confirming=ref(false)
@@ -34,7 +36,8 @@ const checked=ref<Record<string,{scope:string;state:SourceState}>>({}),nextId=re
 const nextSource=computed(()=>plugins.value.find(row=>row.id===nextId.value))
 const isNetease=(plugin:MusicPlugin)=>plugin.baseId==='netease'||plugin.id==='netease'
 const isKugou=(plugin:MusicPlugin)=>(plugin.baseId||plugin.id)==='kugou'
-const hasDefaultApi=(plugin:MusicPlugin)=>isNetease(plugin)||isKugou(plugin)
+const isBilibili=(plugin:MusicPlugin)=>(plugin.baseId||plugin.id)==='bilibili'
+const hasDefaultApi=(plugin:MusicPlugin)=>isNetease(plugin)||isKugou(plugin)||isBilibili(plugin)
 const dialogCaption=computed(()=>t('mobile.plugins.'+(mode.value==='account'&&selected.value&&isKugou(selected.value)?'kugouAccountTitle':mode.value==='account'?'account':mode.value==='instance'?'newInstance':'logs')))
 const connectionChanged=computed(()=>customKugouApi.value!==Boolean(selected.value?.baseUrl?.trim())||customKugouApi.value&&baseUrl.value.trim().replace(/\/$/,'')!==(selected.value?.baseUrl||'').trim().replace(/\/$/,''))
 const canLogOut=computed(()=>selected.value&&declaresPluginMethod(selected.value,'doLogout')&&(!isKugou(selected.value)||selected.value.status==='login'||['savedLogin','ready'].includes(sourceState(selected.value))))
@@ -55,6 +58,7 @@ const hintKeys:Record<SourceState,string>={localReady:'localSourceHint',needsCon
 function sourceHint(plugin:MusicPlugin){
   if(isNetease(plugin)&&sourceState(plugin)==='savedLogin')return 'neteaseSavedLoginHint'
   if(isKugou(plugin)&&!plugin.baseUrl?.trim()&&sourceState(plugin)==='needsLogin')return 'kugouBuiltInHint'
+  if(isBilibili(plugin)&&sourceState(plugin)==='needsLogin')return 'bilibiliBuiltInHint'
   return hintKeys[sourceState(plugin)]
 }
 function mark(plugin:MusicPlugin,state:SourceState){checked.value={...checked.value,[plugin.id]:{scope:plugin.accountScope||'',state}}}
@@ -89,7 +93,11 @@ async function importPlugin() {
 async function toggle(plugin: MusicPlugin) {
   if (busy.value || confirming.value || loading.value) return
   busy.value = true; error.value = ''
-  try { await bridge.manageMusicPlugin({ action: plugin.enabled ? 'disable' : 'enable', id: plugin.id }); await refresh() }
+  try {
+    await bridge.manageMusicPlugin({ action: plugin.enabled ? 'disable' : 'enable', id: plugin.id })
+    await refresh()
+    if (isBilibili(plugin)) void store.refreshBilibiliSession?.().catch(() => {})
+  }
   catch (cause) { error.value = message(cause) }
   finally { busy.value = false }
 }
@@ -102,7 +110,7 @@ async function remove(plugin: MusicPlugin) {
   finally{confirming.value=false}
   if(answer!=='confirm'||!alive)return
   busy.value = true; error.value = ''
-  try { const result=await bridge.manageMusicPlugin({ action: plugin.builtIn?'reset':'remove', id: plugin.id });if(alive&&result.plugins){plugins.value=result.plugins;notifyMusicSourcesChanged(result.plugins)}else await refresh();if(alive){const next={...checked.value};delete next[plugin.id];checked.value=next;noticeToken.value=plugin.builtIn?'dataCleared':'removed';if(!plugin.builtIn){await nextTick();(document.querySelector<HTMLElement>('.plugin-group-main .plugin-manager-list > details > summary')||document.querySelector<HTMLElement>('.plugin-manager-toolbar button'))?.focus({preventScroll:true})}} }
+  try { const result=await bridge.manageMusicPlugin({ action: plugin.builtIn?'reset':'remove', id: plugin.id });if(alive&&result.plugins){plugins.value=result.plugins;notifyMusicSourcesChanged(result.plugins)}else await refresh();if (isBilibili(plugin)) void store.refreshBilibiliSession?.().catch(() => {});if(alive){const next={...checked.value};delete next[plugin.id];checked.value=next;noticeToken.value=plugin.builtIn?'dataCleared':'removed';if(!plugin.builtIn){await nextTick();(document.querySelector<HTMLElement>('.plugin-group-main .plugin-manager-list > details > summary')||document.querySelector<HTMLElement>('.plugin-manager-toolbar button'))?.focus({preventScroll:true})}} }
   catch (cause) { error.value = message(cause) }
   finally { busy.value = false }
 }
@@ -131,6 +139,7 @@ async function checkSource(plugin:MusicPlugin){
     else if(response.status==='logout'){mark(plugin,'needsLogin');noticeToken.value='needLoginHint'}
     else if(response.status==='offline'){mark(plugin,'unavailable');classified=true;throw resultFailure(response,'sourceCheckFailed')}
     else{mark(plugin,'unverified');noticeToken.value='checkUnknownHint'}
+    if (isBilibili(plugin)) void store.refreshBilibiliSession?.().catch(() => {})
     await refresh()
   }catch(cause){if(alive){if(!classified)mark(plugin,'unavailable');error.value=message(cause)}}
   finally{if(alive)busy.value=false}
@@ -157,6 +166,7 @@ async function openDialog(plugin: MusicPlugin, nextMode: 'account' | 'instance' 
 async function saveAddress() {
   if (!selected.value) return
   const plugin = selected.value,previous=(plugin.baseUrl||'').trim().replace(/\/$/,'')
+  if (isBilibili(plugin)) return selected.value
   if(isKugou(plugin)) {
     const next = customKugouApi.value ? baseUrl.value.trim().replace(/\/$/,'') : ''
     if(customKugouApi.value&&!next)throw new Error(t('mobile.plugins.credentialsRequired'))
@@ -219,13 +229,13 @@ async function logout() {
   busy.value = true; error.value = ''
   const token=generation
   const plugin=selected.value
-  try { const response=await bridge.callMusicPlugin({ pluginId: plugin.id, accountScope:plugin.accountScope,method: 'doLogout', params: {} });if(token!==generation)return;if(response.code!==200){if([301,401,403].includes(response.code))mark(plugin,'needsLogin');throw resultFailure(response,'logoutFailed')}await refresh();if(token===generation){const current=plugins.value.find(row=>row.id===plugin.id)||plugin;mark(current,'needsLogin');noticeToken.value='status_logout';close()} }
+  try { const response=await bridge.callMusicPlugin({ pluginId: plugin.id, accountScope:plugin.accountScope,method: 'doLogout', params: {} });if(token!==generation)return;if(response.code!==200){if([301,401,403].includes(response.code))mark(plugin,'needsLogin');throw resultFailure(response,'logoutFailed')}await refresh();if(isBilibili(plugin))void store.refreshBilibiliSession?.().catch(()=>{});if(token===generation){const current=plugins.value.find(row=>row.id===plugin.id)||plugin;mark(current,'needsLogin');noticeToken.value='status_logout';close()} }
   catch (cause) { if(token===generation)error.value = message(cause) }
   finally { if(token===generation)busy.value = false }
 }
 async function createQr() {
   if (!selected.value || busy.value || !canExecute.value) return
-  stopQr(); const token = generation, pluginId = selected.value.id
+  stopQr(); const token = generation, pluginId = selected.value.id, activePlugin = selected.value
   busy.value = true; error.value = ''; qrImage.value = ''; qrStatus.value = ''
   try {
     const updated=await saveAddress(),accountScope=updated?.accountScope
@@ -246,7 +256,7 @@ async function createQr() {
         const check = await bridge.callMusicPlugin({ pluginId, accountScope,method: 'loginQrCodeCheck', params: { key: data.qrcode, qrcode: data.qrcode } })
         if (token !== generation) return
         qrStatus.value = String(check.message || t('mobile.plugins.qrWaiting'))
-        if (check.code === 803) { await refresh();if(token!==generation||!alive)return;const current=plugins.value.find(row=>row.id===pluginId)||updated;if(current)mark(current,'ready');noticeToken.value='loggedIn'; close(); return }
+        if (check.code === 803) { await refresh();if(isBilibili(activePlugin))void store.refreshBilibiliSession?.().catch(()=>{});if(token!==generation||!alive)return;const current=plugins.value.find(row=>row.id===pluginId)||updated;if(current)mark(current,'ready');noticeToken.value='loggedIn'; close(); return }
         if (check.code === 800) { qrStatus.value = t('mobile.plugins.qrExpired'); return }
         if(check.code!==801&&check.code!==802){if(updated)mark(updated,[301,401,403].includes(check.code)?'needsLogin':'unverified');throw resultFailure(check,'loginFailed')}
         timer = setTimeout(poll, 2000)
@@ -285,7 +295,7 @@ onUnmounted(() => { alive = false; stopQr(); password.value = ''; cookie.value =
           <template #heading><span class="settings-icon violet"><OriginalIcon name="explore" /></span><div><h3>{{ plugin.name }}</h3><p>{{ $t('mobile.plugins.' + plugin.type) }} · {{ $t(plugin.builtIn ? 'mobile.plugins.provided' : 'mobile.plugins.importedType') }}</p><p class="plugin-source-state" :data-source-state="sourceState(plugin)">{{ $t('mobile.plugins.'+stateKeys[sourceState(plugin)]) }}</p><p v-if="plugin.baseUrl">{{ plugin.baseUrl }}</p></div></template>
           <p class="setting-note">{{ $t('mobile.plugins.'+sourceHint(plugin)) }}</p>
           <div class="settings-detail"><span>{{ $t('mobile.plugins.enabled') }}</span><button class="switch" type="button" role="switch" :aria-label="$t('mobile.plugins.enableName', { name: plugin.name })" :aria-checked="plugin.enabled" :class="{ on: plugin.enabled }" :disabled="busy||confirming||loading" @click="toggle(plugin)"><i /></button></div>
-          <div class="plugin-actions"><button type="button" class="secondary-button plugin-open" :disabled="!plugin.enabled || busy || confirming || localOnly && plugin.type !== 'local'" @click="emit('open', plugin.id)"><OriginalIcon name="library" />{{ $t('mobile.plugins.open') }}</button><div class="plugin-secondary-actions"><button v-if="canConfigure(plugin)" type="button" class="text-button plugin-configure" :disabled="busy || confirming" @click="openDialog(plugin, 'account')"><OriginalIcon name="settings" />{{ $t('mobile.plugins.account') }}</button><button type="button" class="text-button" :disabled="busy||confirming" @click="openDialog(plugin, 'instance')"><OriginalIcon name="plus" />{{ $t('mobile.plugins.newInstance') }}</button><button type="button" class="text-button" :disabled="busy||confirming" @click="openDialog(plugin, 'logs')"><OriginalIcon name="list" />{{ $t('mobile.plugins.logs') }}</button><button type="button" class="text-button danger-text" :disabled="busy||confirming||!plugin.builtIn&&Boolean(dependencies(plugin).length)" @click="remove(plugin)">{{ $t(plugin.builtIn?'mobile.plugins.clearData':'mobile.plugins.remove') }}</button></div></div>
+          <div class="plugin-actions"><button type="button" class="secondary-button plugin-open" :disabled="!plugin.enabled || busy || confirming || localOnly && plugin.type !== 'local'" @click="emit('open', plugin.id)"><OriginalIcon name="library" />{{ $t('mobile.plugins.open') }}</button><div class="plugin-secondary-actions"><button v-if="canConfigure(plugin)" type="button" class="text-button plugin-configure" :disabled="busy || confirming" @click="openDialog(plugin, 'account')"><OriginalIcon name="settings" />{{ $t('mobile.plugins.account') }}</button><button v-if="!isBilibili(plugin)" type="button" class="text-button" :disabled="busy||confirming" @click="openDialog(plugin, 'instance')"><OriginalIcon name="plus" />{{ $t('mobile.plugins.newInstance') }}</button><button type="button" class="text-button" :disabled="busy||confirming" @click="openDialog(plugin, 'logs')"><OriginalIcon name="list" />{{ $t('mobile.plugins.logs') }}</button><button type="button" class="text-button danger-text" :disabled="busy||confirming||!plugin.builtIn&&Boolean(dependencies(plugin).length)" @click="remove(plugin)">{{ $t(plugin.builtIn?'mobile.plugins.clearData':'mobile.plugins.remove') }}</button></div></div>
           <button v-if="declaresPluginMethod(plugin,'systemPing')" type="button" class="text-button plugin-check-status" :disabled="!plugin.enabled||busy||loading||confirming||localOnly||sourceState(plugin)==='needsConfig'" @click="checkSource(plugin)"><OriginalIcon name="refresh" />{{ $t('mobile.plugins.checkSource') }}</button>
           <p v-if="!plugin.builtIn&&dependencies(plugin).length" class="setting-note plugin-dependency-note">{{ $t('mobile.plugins.removeInstancesFirst') }}</p>
           <p class="setting-note">{{ $t('mobile.plugins.methodCount', { count: plugin.methods.filter(method=>declaresPluginMethod(plugin,method)).length }) }}</p>
@@ -305,6 +315,7 @@ onUnmounted(() => { alive = false; stopQr(); password.value = ''; cookie.value =
           <template v-if="selected&&isKugou(selected)">
             <p class="plugin-connection-intro">{{ $t(customKugouApi ? 'mobile.plugins.kugouCustomHint' : 'mobile.plugins.kugouBuiltInHint') }}</p>
           </template>
+          <p v-else-if="selected&&isBilibili(selected)" class="setting-note">{{ $t('mobile.plugins.bilibiliBuiltInHint') }}</p>
           <template v-else><FloatingField :label="$t('mobile.plugins.server')" :value="baseUrl"><input v-model="baseUrl" type="url" inputmode="url" autocomplete="url" placeholder="https://" :disabled="busy" /></FloatingField><p class="setting-note">{{ $t('mobile.plugins.serverHint') }}</p></template>
           <template v-if="selected&&!isNetease(selected)&&!isKugou(selected)&&declaresPluginMethod(selected,'doLogin')"><FloatingField :label="$t('mobile.plugins.username')" :value="userName"><input v-model="userName" autocomplete="username" :disabled="busy || !canExecute" /></FloatingField><FloatingField :label="$t('mobile.plugins.password')" :value="password"><input v-model="password" type="password" autocomplete="current-password" :disabled="busy || !canExecute" /></FloatingField></template>
           <details v-if="selected?.type === 'library'&&!isKugou(selected)&&declaresPluginMethod(selected,'doLogin')" class="plugin-cookie"><summary>{{ $t('mobile.plugins.cookie') }}</summary><textarea v-model="cookie" rows="3" autocomplete="off" spellcheck="false" :aria-label="$t('mobile.plugins.cookie')" :disabled="busy || !canExecute" /></details>
@@ -315,7 +326,7 @@ onUnmounted(() => { alive = false; stopQr(); password.value = ''; cookie.value =
             <template v-if="customKugouApi"><FloatingField :label="$t('mobile.plugins.server')" :value="baseUrl"><input v-model="baseUrl" type="url" inputmode="url" autocomplete="url" placeholder="https://" :disabled="busy" /></FloatingField><p class="setting-note">{{ $t('mobile.plugins.kugouApiHint') }}</p></template>
           </CollapsibleSettingsCard>
         </template>
-        <div class="plugin-actions"><button v-if="mode==='instance'||selected&&!isKugou(selected)&&declaresPluginMethod(selected,'doLogin')" type="submit" class="secondary-button" :disabled="busy || mode === 'account' && !canExecute">{{ $t(mode === 'account' ? 'mobile.plugins.login' : 'mobile.plugins.create') }}</button><button v-if="mode === 'account'&&(!selected||!isKugou(selected)||connectionChanged)" type="button" class="text-button" :disabled="busy" @click="submit(false)">{{ $t(selected&&isKugou(selected)?'mobile.plugins.saveConnection':'mobile.plugins.saveAddress') }}</button><button v-if="mode === 'account' && canLogOut" type="button" class="text-button" :disabled="busy || !canExecute" @click="logout">{{ $t('mobile.plugins.logout') }}</button></div>
+        <div class="plugin-actions"><button v-if="mode==='instance'||selected&&!isKugou(selected)&&declaresPluginMethod(selected,'doLogin')" type="submit" class="secondary-button" :disabled="busy || mode === 'account' && !canExecute">{{ $t(mode === 'account' ? 'mobile.plugins.login' : 'mobile.plugins.create') }}</button><button v-if="mode === 'account'&&(!selected||!isBilibili(selected)&&(!isKugou(selected)||connectionChanged))" type="button" class="text-button" :disabled="busy" @click="submit(false)">{{ $t(selected&&isKugou(selected)?'mobile.plugins.saveConnection':'mobile.plugins.saveAddress') }}</button><button v-if="mode === 'account' && canLogOut" type="button" class="text-button" :disabled="busy || !canExecute" @click="logout">{{ $t('mobile.plugins.logout') }}</button></div>
       </form>
     </section></div></Teleport>
   </section>

@@ -96,6 +96,10 @@ function fixture({ nativeMode = false, preference = false, sessionProfile, conne
   function load(filename) {
     if (filename === path.join(appRoot, 'src/platform/i18n.ts')) return mobileI18n
     if (filename === path.join(appRoot, 'src/platform/vutronPlugin.ts')) return { vutronPlugin: native }
+    if (filename === path.join(appRoot, 'src/plugins/bridge.ts')) return { musicPluginBridge: {
+      listMusicPlugins: method('listMusicPlugins', () => ({ plugins: [] })),
+      callMusicPlugin: method('callMusicPlugin', () => { throw new Error('Unexpected plugin execution') })
+    } }
     if (filename === path.join(appRoot, 'src/platform/motion.ts')) return motionStub
     if (modules.has(filename)) return modules.get(filename).exports
     const module = { exports: {} }

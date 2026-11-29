@@ -358,6 +358,50 @@ public final class NeteaseApi {
     }
 
     /** Desktop-style recommendation snapshot used by the Android landing page. */
+    /** DJ radio/podcast endpoints, independent of the personalised music FM queue. */
+    public JSONObject radioList(String kind, String keywords, int offset, int limit) throws IOException {
+        if (offset < 0 || offset > 100000 || limit < 1 || limit > 100) throw new IOException("RADIO_INVALID_PAGE");
+        JSONObject response;
+        if ("subscribed".equals(kind)) response = request("/api/djradio/get/subed", json("offset", offset, "limit", limit, "total", true), true);
+        else if ("recommended".equals(kind)) response = request("/api/djradio/recommend/v1", json(), true);
+        else if ("search".equals(kind)) {
+            if (keywords == null || keywords.trim().isEmpty() || keywords.length() > 200) throw new IOException("RADIO_INVALID_SEARCH");
+            response = request("/api/search/get", json("s", keywords.trim(), "type", 1009, "offset", offset, "limit", limit), false);
+        } else throw new IOException("RADIO_INVALID_KIND");
+        requireSuccess(response, "读取电台列表");
+        return response;
+    }
+
+    public JSONObject radioDetail(long radioId) throws IOException {
+        if (radioId <= 0) throw new IOException("RADIO_INVALID_ID");
+        JSONObject response = request("/api/djradio/v2/get", json("id", radioId), true);
+        requireSuccess(response, "读取电台详情");
+        JSONObject radio = response.optJSONObject("djRadio");
+        if (radio == null) throw new IOException("RADIO_INVALID_RESPONSE");
+        return radio;
+    }
+
+    public JSONObject radioPrograms(long radioId, int offset, int limit, boolean ascending) throws IOException {
+        if (radioId <= 0 || offset < 0 || offset > 100000 || limit < 1 || limit > 100) throw new IOException("RADIO_INVALID_PAGE");
+        JSONObject response = request("/api/dj/program/byradio", json("radioId", radioId, "offset", offset, "limit", limit, "asc", ascending), true);
+        requireSuccess(response, "读取电台节目");
+        return response;
+    }
+
+    public JSONObject radioProgram(long programId) throws IOException {
+        if (programId <= 0) throw new IOException("RADIO_INVALID_PROGRAM");
+        JSONObject response = request("/api/dj/program/detail", json("id", programId), true);
+        requireSuccess(response, "读取节目详情");
+        JSONObject program = response.optJSONObject("program");
+        if (program == null) throw new IOException("RADIO_INVALID_RESPONSE");
+        return program;
+    }
+
+    public void subscribeRadio(long radioId, boolean subscribed) throws IOException {
+        if (radioId <= 0) throw new IOException("RADIO_INVALID_ID");
+        requireSuccess(request("/api/djradio/" + (subscribed ? "sub" : "unsub"), json("id", radioId), true), "更新电台订阅");
+    }
+
     public JSONObject homeData(boolean loggedIn) throws IOException {
         JSONObject result = json();
         JSONArray banners = new JSONArray();

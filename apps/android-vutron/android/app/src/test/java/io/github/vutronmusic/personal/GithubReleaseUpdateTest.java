@@ -29,6 +29,19 @@ public class GithubReleaseUpdateTest {
         return release.getJSONArray("assets").getJSONObject(0);
     }
 
+    @Test public void previewOptInKeepsStableChecksStableAndOrdersNumericPreviewBuilds() throws Exception {
+        JSONArray feed = new JSONArray().put(release("1.4.1"))
+                .put(release("1.4.2-preview.2").put("prerelease", true))
+                .put(release("1.4.2-preview.10").put("prerelease", true));
+        assertEquals("1.4.1", GithubReleaseUpdate.selectLatest(feed, "stable").version);
+        assertEquals("1.4.2-preview.10", GithubReleaseUpdate.selectLatest(feed, "preview").version);
+        feed.put(release("1.4.2"));
+        assertEquals("1.4.2", GithubReleaseUpdate.selectLatest(feed, "preview").version);
+        assertTrue(GithubReleaseUpdate.isNewer("1.4.2", "1.4.2-preview.10"));
+        assertFalse(GithubReleaseUpdate.isNewer("1.4.2-preview.10", "1.4.2"));
+        assertNull(GithubReleaseUpdate.selectLatest(new JSONArray().put(release("1.4.3-preview.1")), "preview"));
+    }
+
     private void assertRejected(JSONObject release) {
         assertNull(GithubReleaseUpdate.selectLatest(new JSONArray().put(release)));
     }

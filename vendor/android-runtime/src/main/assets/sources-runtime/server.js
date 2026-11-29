@@ -339,7 +339,10 @@ const server = http.createServer((request, response) => {
           if (!configured) throw Object.assign(new Error('Plugin is disabled or not installed'), { code:'PLUGIN_DISABLED' });
           const media = input.media || {};
           const remote = new URL(media.url), base = configured.baseUrl ? new URL(configured.baseUrl) : null;
-          const registered = base && remote.origin === base.origin
+          const bili = configured.baseId === 'bilibili' && remote.protocol === 'https:'
+            && ['bilivideo.com', 'bilivideo.cn', 'bilivideo.net', 'akamaized.net'].some(host => remote.hostname === host || remote.hostname.endsWith('.' + host));
+          // Keep private-favourite streams tied to the provider lifecycle; disable/logout revokes them.
+          const registered = bili ? pluginMedia.register(input.id, remote.origin, media) : base && remote.origin === base.origin
             ? pluginMedia.register(input.id, configured.baseUrl, media)
             : mediaGateway.register(media, configured.baseId === 'kugou' && !base ? configured.id : '');
           json(response, 200, { code: 200, path: registered,

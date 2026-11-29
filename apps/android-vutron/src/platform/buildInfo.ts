@@ -2,6 +2,10 @@ import { version } from '../../package.json'
 
 export interface MobileBuildInfo {
   edition: 'mobile' | 'personal'
+  releaseChannel?: 'stable' | 'preview'
+  dataSchema?: number
+  minReadableSchema?: number
+  maxReadableSchema?: number
   displayName: string
   version: string
   versionCode: number
