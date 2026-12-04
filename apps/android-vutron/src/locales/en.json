@@ -861,7 +861,10 @@
     "availability_source_unavailable": "Source plugin missing or off",
     "availability_account_changed": "Plugin account changed",
     "availability_needs_relink": "Needs re-adding from original source after backup restore (keeps position)",
-    "availability_cached_only": "Offline snapshot (cached audio only)"
+    "availability_cached_only": "Offline snapshot (cached audio only)",
+    "quickSubtitle": "Mix sources",
+    "paneSubtitle": "Combine tracks from NetEase, local folders, Bilibili, and other sources in one playlist.",
+    "playAll": "Play all"
   },
   "mixedErrors": {
     "MIXED_CONFLICT": "The mixed playlist changed since it was opened. Reload and try again.",
@@ -926,7 +929,16 @@
     "playNext": "Play next",
     "appendQueue": "Append to queue",
     "openMixed": "Mixed playlists",
-    "searchUnsupported": "Bilibili currently supports your favorite folders and public folders by UID; keyword search is not provided here."
+    "searchUnsupported": "Bilibili currently supports your favorite folders and public folders by UID; keyword search is not provided here.",
+    "quickReady": "Audio favorites",
+    "quickEnable": "Tap to enable",
+    "accountToggle": "Account options",
+    "lookupToggle": "Browse by UP UID",
+    "viewingOwner": "Viewing public favorites of UID {id}",
+    "playAll": "Play all",
+    "playNow": "Play now",
+    "goFavorites": "Open favorites",
+    "partsBadge": "Parts"
   },
   "bilibiliErrors": {
     "loginRequired": "Sign in to Bilibili first, or enter a creator UID for public folders",
@@ -976,7 +988,13 @@
     "addToMixed": "Add to mixed playlist",
     "playNext": "Play next",
     "appendQueue": "Append to queue",
-    "retry": "Retry"
+    "retry": "Retry",
+    "quickSubtitle": "Podcasts & shows",
+    "backToList": "All radio shows",
+    "playFirst": "Play episodes",
+    "playNow": "Play now",
+    "showDesc": "Show description",
+    "hideDesc": "Hide description"
   },
   "radioErrors": {
     "loginRequired": "Sign in to your NetEase account first",
@@ -1009,7 +1027,15 @@
     "reinstallNotice": "This target cannot overwrite the current install while keeping app data, and the updater will not wipe your data automatically. Export a backup above first, export the APK, then uninstall and install it manually.",
     "backupReminder": "Switching channels or returning to an older line may not preserve all newer data. Make a fresh backup in Backup & restore before continuing.",
     "compatibility_LOWER_OR_EQUAL_VERSION_CODE": "The target build versionCode is lower than or equal to the installed app, so Android forbids overwriting it.",
-    "compatibility_DATA_COMPATIBILITY_UNKNOWN": "Data compatibility with this target cannot be verified. Back up, uninstall, and reinstall."
+    "compatibility_DATA_COMPATIBILITY_UNKNOWN": "Data compatibility with this target cannot be verified. Back up, uninstall, and reinstall.",
+    "openSettings": "Open update settings",
+    "goBackup": "Back up first",
+    "channelHint_stable": "Follows official stable releases for everyday listening.",
+    "channelHint_preview": "Try upcoming preview builds early; switching channels or returning may require backup and reinstall.",
+    "reinstallStepsTitle": "Reinstall steps",
+    "reinstallStep1": "Export a backup in Backup & Restore above first.",
+    "reinstallStep2": "Download, verify, and export the APK to device storage.",
+    "reinstallStep3": "Uninstall the current build, install the exported APK, then restore."
   },
   "updateWarnings": {
     "PREVIEW_UNSTABLE": "Preview releases contain in-progress changes and may be less stable than Stable builds.",

@@ -722,6 +722,10 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
   const mixedLibrary = createMixedLibrary(async () => { await Promise.all([refreshPlaybackState(), loadPlaybackQueue()]) })
   const neteaseRadio = createNeteaseRadio(profile, onlineAvailable, async () => { await Promise.all([refreshPlaybackState(), loadPlaybackQueue()]) })
   const bilibiliLibrary = createBilibiliLibrary(manualLocalOnly, networkConnected, async () => { await Promise.all([refreshPlaybackState(), loadPlaybackQueue()]) })
+  watch([activeTab, activeMusicSourceId], () => {
+    bilibiliLibrary.suspendBilibiliRequests()
+    neteaseRadio.suspendNeteaseRadioRequests()
+  }, { flush: 'sync' })
   return {
     ...onlineLibrary, ...mixedLibrary, ...neteaseRadio, ...bilibiliLibrary,
     profile, playlists, playlistsLoading, cachedPlaylists, cachedPlaylistsLoading, removeCachedPlaylistView, tracks, playlistLoadIncomplete, playlistLoadError, selectedPlaylist, selectedEntity, localTracks, cachedTracks, folderName, cacheStatus, cacheCapacityMb,

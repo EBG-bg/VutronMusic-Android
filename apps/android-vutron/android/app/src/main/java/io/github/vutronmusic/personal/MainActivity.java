@@ -5,10 +5,30 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     private static final int NOTIFICATION_PERMISSION_REQUEST = 7001;
     private static final String APPEARANCE_PREFERENCES = "vutron_system_appearance";
+    private boolean activityResumed, rendererGone, recreationScheduled;
 
     @Override protected void onCreate(android.os.Bundle state) {
         registerPlugin(VutronMusicPlugin.class);
         super.onCreate(state);
+        if (bridge != null) bridge.addWebViewListener(new com.getcapacitor.WebViewListener() {
+            @android.annotation.TargetApi(26)
+            @Override public boolean onRenderProcessGone(android.webkit.WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                // A background renderer may be reclaimed while native audio is healthy.
+                // Returning false lets WebView terminate this process and the playback service with it.
+                rendererGone = true;
+                getSharedPreferences("vutron_process_diagnostics", MODE_PRIVATE).edit()
+                        .putLong("rendererExitAt", System.currentTimeMillis()).putBoolean("rendererCrashed", detail.didCrash())
+                        .putInt("rendererPriority", detail.rendererPriorityAtExit()).apply();
+                android.util.Log.w("VutronWebView", "Renderer exited; preserving native playback, crashed=" + detail.didCrash());
+                com.getcapacitor.Bridge expired = bridge;
+                bridge = null;
+                if (expired != null) expired.onDestroy();
+                if (view.getParent() instanceof android.view.ViewGroup parent) parent.removeView(view);
+                view.destroy();
+                if (activityResumed) recreateRenderer();
+                return true;
+            }
+        });
         restoreSystemAppearance();
         if (android.os.Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -19,6 +39,8 @@ public class MainActivity extends BridgeActivity {
 
     @Override public void onResume() {
         super.onResume();
+        activityResumed = true;
+        if (rendererGone) { recreateRenderer(); return; }
         restoreSystemAppearance();
         if (!android.provider.Settings.canDrawOverlays(this)) return;
         android.content.SharedPreferences preferences = getSharedPreferences("lyric_overlay", MODE_PRIVATE);
@@ -29,6 +51,20 @@ public class MainActivity extends BridgeActivity {
         androidx.core.content.ContextCompat.startForegroundService(this,
                 new android.content.Intent(this, AndroidLyricOverlayService.class)
                         .setAction(AndroidLyricOverlayService.ACTION_SHOW));
+    }
+
+    @Override public void onPause() {
+        activityResumed = false;
+        super.onPause();
+    }
+
+    private void recreateRenderer() {
+        if (recreationScheduled || isFinishing() || isDestroyed()) return;
+        recreationScheduled = true;
+        getWindow().getDecorView().post(() -> {
+            recreationScheduled = false;
+            if (activityResumed && rendererGone && !isFinishing() && !isDestroyed()) recreate();
+        });
     }
 
     /** Called on the UI thread with the resolved Vue theme. */

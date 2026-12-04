@@ -304,7 +304,7 @@ function createPluginHost({ root, builtins = path.join(__dirname, 'plugins'), wo
     }
     if (baseId === 'kugou' && !stored.store?.baseUrl && target.origin === 'http://localhost:41830'
         && target.pathname.startsWith('/kugou/')) return kugouRequest(live, target, message);
-    const headers = { 'User-Agent': 'VutronMusic-Mobile/1.0', ...(message.method !== 'GET' ? { 'Content-Type': 'application/json' } : {}) };
+    const headers = { 'User-Agent': 'VutronMusic-Mobile/1.0', 'Accept-Encoding': 'identity', ...(message.method !== 'GET' ? { 'Content-Type': 'application/json' } : {}) };
     for (const [key, value] of Object.entries(message.headers || {})) {
       if (!/^[A-Za-z0-9-]{1,64}$/.test(key) || /^(?:host|connection|content-length)$/i.test(key) || typeof value !== 'string' || /[\r\n]/.test(value) || value.length > 16384) throw problem('Invalid plugin HTTP header', 'PLUGIN_HTTP');
       headers[key] = value;
@@ -314,9 +314,21 @@ function createPluginHost({ root, builtins = path.join(__dirname, 'plugins'), wo
     return new Promise((resolve, reject) => {
       const request = (target.protocol === 'https:' ? https : http).request(target, { method: message.method, headers }, response => {
         const chunks = []; let size = 0;
-        response.on('data', chunk => { size += chunk.length; if (size > MAX_RESULT_BYTES) request.destroy(problem('Plugin HTTP result exceeds its size limit', 'PLUGIN_HTTP_LIMIT')); else chunks.push(chunk); });
+        const encoding = String(response.headers['content-encoding'] || '').toLowerCase();
+        const zlib = require('zlib');
+        const body = encoding === 'gzip' ? response.pipe(zlib.createGunzip()) : encoding === 'deflate' ? response.pipe(zlib.createInflate())
+          : encoding === 'br' ? response.pipe(zlib.createBrotliDecompress()) : response;
+        body.on('data', chunk => {
+          size += chunk.length;
+          if (size > MAX_RESULT_BYTES) {
+            const error = problem('Plugin HTTP result exceeds its size limit', 'PLUGIN_HTTP_LIMIT');
+            reject(error); body.destroy(); request.destroy(error);
+          } else chunks.push(chunk);
+        });
         response.on('error', reject);
-        response.on('end', () => {
+        if (body !== response) body.on('error', () => { request.destroy(); reject(problem('Plugin HTTP compression is invalid', 'PLUGIN_HTTP_RESPONSE')); });
+        response.once('aborted', () => reject(problem('Plugin HTTP response was interrupted', 'PLUGIN_HTTP_RESPONSE')));
+        body.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8'); let result = text;
           if ((response.headers['content-type'] || '').includes('json') || /^\s*[\[{]/.test(text)) try { result = JSON.parse(text); } catch { }
           if (response.statusCode >= 300 && response.statusCode < 400) reject(problem('Plugin HTTP redirects are blocked', 'PLUGIN_REDIRECT'));
@@ -326,7 +338,7 @@ function createPluginHost({ root, builtins = path.join(__dirname, 'plugins'), wo
       });
       live.requests.add(request);
       const timeout = setTimeout(() => request.destroy(problem('Plugin network request timed out', 'PLUGIN_HTTP_TIMEOUT')), 12000);
-      const connectTimeout = bili ? setTimeout(() => request.destroy(problem('Plugin connection timed out', 'PLUGIN_HTTP_TIMEOUT')), 5000) : null;
+      const connectTimeout = setTimeout(() => request.destroy(problem('Plugin connection timed out', 'ETIMEDOUT')), 5000);
       if (connectTimeout) request.once('socket', socket => {
         if (!socket.connecting) clearTimeout(connectTimeout);
         else socket.once(target.protocol === 'https:' ? 'secureConnect' : 'connect', () => clearTimeout(connectTimeout));

@@ -376,8 +376,10 @@ public final class NeteaseApi {
         if (radioId <= 0) throw new IOException("RADIO_INVALID_ID");
         JSONObject response = request("/api/djradio/v2/get", json("id", radioId), true);
         requireSuccess(response, "读取电台详情");
-        JSONObject radio = response.optJSONObject("djRadio");
-        if (radio == null) throw new IOException("RADIO_INVALID_RESPONSE");
+        // v2/get returns data; older servers used djRadio. Both contain the radio itself.
+        JSONObject radio = response.optJSONObject("data");
+        if (radio == null) radio = response.optJSONObject("djRadio");
+        if (radio == null || radio.optLong("id") != radioId) throw new IOException("RADIO_RESPONSE_INVALID");
         return radio;
     }
 

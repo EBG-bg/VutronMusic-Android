@@ -356,7 +356,7 @@ final class LibraryBackup {
         java.util.Iterator<String> scopes = raw.keys();
         while (scopes.hasNext() && count < 250) {
             String scope = scopes.next(); JSONObject order = raw.optJSONObject(scope);
-            if (!scope.matches("(?:netease:[0-9]+|local:device)") || order == null) continue;
+            if (!scope.matches("(?:netease:[0-9]+|local:device|mixed:device)") || order == null) continue;
             String mode = order.optString("mode", "");
             if (!mode.matches("original|name|created|recent|custom")) continue;
             JSONArray keys = new JSONArray(); java.util.Set<String> seen = new java.util.HashSet<>();

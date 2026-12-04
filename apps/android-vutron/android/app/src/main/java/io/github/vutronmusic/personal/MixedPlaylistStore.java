@@ -46,6 +46,7 @@ final class MixedPlaylistStore {
         return new JSONObject().put("id", list.getString("id")).put("name", list.getString("name"))
                 .put("description", list.optString("description")).put("revision", list.getLong("revision"))
                 .put("createTime", list.getLong("createTime")).put("updatedAt", list.getLong("updatedAt"))
+                .put("sortMode", list.optString("sortMode", "custom")).put("sortDescending", list.optBoolean("sortDescending"))
                 .put("trackCount", list.getJSONArray("entries").length());
     }
     static JSONArray list(Context c) throws Exception {
@@ -59,7 +60,7 @@ final class MixedPlaylistStore {
         final JSONObject list;
         synchronized (LOCK) { list = find(load(c), id); }
         if (revision > 0 && revision != list.getLong("revision")) throw new Failure("MIXED_CONFLICT");
-        JSONArray entries = list.getJSONArray("entries"), tracks = new JSONArray();
+        JSONArray entries = orderedEntries(list), tracks = new JSONArray();
         offset = Math.max(0, Math.min(offset, entries.length())); limit = Math.max(1, Math.min(limit, 200));
         Map<String, JSONObject> local = localIndexIfNeeded(c, entries);
         Map<String, String> accounts = new HashMap<>();
@@ -67,6 +68,36 @@ final class MixedPlaylistStore {
         for (int i = offset; i < end; i++) tracks.put(decorate(c, list, entries.getJSONObject(i), local, accounts));
         return new JSONObject().put("playlist", header(list)).put("tracks", tracks).put("offset", offset)
                 .put("nextOffset", end).put("hasMore", end < entries.length());
+    }
+    private static final Set<String> SORT_MODES = Set.of("custom", "title", "artist", "album", "duration", "added", "source");
+
+    /** Sort the whole collection before paging; the saved drag order remains intact. */
+    private static JSONArray orderedEntries(JSONObject list) throws Exception {
+        JSONArray entries = list.getJSONArray("entries");
+        String mode = list.optString("sortMode", "custom");
+        if ("custom".equals(mode)) return entries;
+        if (!SORT_MODES.contains(mode)) throw new Failure("MIXED_INVALID_ORDER");
+        List<JSONObject> ordered = new ArrayList<>();
+        for (int i = 0; i < entries.length(); i++) ordered.add(entries.getJSONObject(i));
+        java.text.Collator collator = java.text.Collator.getInstance(Locale.CHINA);
+        collator.setStrength(java.text.Collator.SECONDARY);
+        Comparator<JSONObject> compare = (a, b) -> {
+            if ("added".equals(mode)) return Long.compare(a.optLong("addedAt"), b.optLong("addedAt"));
+            JSONObject ta = a.optJSONObject("track"), tb = b.optJSONObject("track");
+            if ("duration".equals(mode)) return Long.compare(ta.optLong("duration"), tb.optLong("duration"));
+            return collator.compare(sortText(ta, mode), sortText(tb, mode));
+        };
+        ordered.sort(list.optBoolean("sortDescending") ? compare.reversed() : compare);
+        return new JSONArray(ordered);
+    }
+    private static String sortText(JSONObject track, String mode) {
+        return switch (mode) {
+            case "title" -> track.optString("name");
+            case "artist" -> String.valueOf(track.optJSONArray("artists"));
+            case "album" -> track.optString("album");
+            case "source" -> track.optString("pluginId", track.optString("mixedSourceKind"));
+            default -> "";
+        };
     }
     /** Normalize outside LOCK: plugin registry locks must never be nested below the library lock. */
     static JSONArray inputs(Context c, JSONArray input) throws Exception {
@@ -175,6 +206,12 @@ final class MixedPlaylistStore {
             } else if ("edit".equals(action)) {
                 if (args.has("name")) target.put("name", name(args.getString("name")));
                 if (args.has("description")) target.put("description", description(args.getString("description")));
+            } else if ("sort".equals(action)) {
+                String mode = args.getString("sortMode");
+                if (!SORT_MODES.contains(mode)) throw new Failure("MIXED_INVALID_ORDER");
+                boolean descending = !"custom".equals(mode) && args.optBoolean("descending");
+                if (!mode.equals(target.optString("sortMode", "custom")) || descending != target.optBoolean("sortDescending"))
+                    target.put("sortMode", mode).put("sortDescending", descending);
             } else if ("remove".equals(action) || "reorder".equals(action)) {
                 JSONArray requested = args.getJSONArray("entryIds"), ordered = new JSONArray();
                 Set<String> keys = new LinkedHashSet<>(); Map<String, JSONObject> known = new LinkedHashMap<>();
@@ -186,6 +223,8 @@ final class MixedPlaylistStore {
                 if ("reorder".equals(action)) {
                     if (keys.size() != known.size()) throw new Failure("MIXED_INVALID_ORDER");
                     for (String key : keys) ordered.put(known.get(key));
+                    if (!"custom".equals(target.optString("sortMode", "custom")) || target.optBoolean("sortDescending"))
+                        target.put("sortMode", "custom").put("sortDescending", false);
                 } else for (Map.Entry<String, JSONObject> row : known.entrySet()) if (!keys.contains(row.getKey())) ordered.put(row.getValue());
                 target.put("entries", ordered);
             } else if ("delete".equals(action)) {
@@ -261,7 +300,7 @@ final class MixedPlaylistStore {
         final JSONObject list;
         synchronized (LOCK) { list = find(load(c), id); }
         if (revision != list.getLong("revision")) throw new Failure("MIXED_CONFLICT");
-        JSONArray entries = list.getJSONArray("entries"), out = new JSONArray();
+        JSONArray entries = orderedEntries(list), out = new JSONArray();
         Map<String, JSONObject> local = localIndexIfNeeded(c, entries); Map<String, String> accounts = new HashMap<>();
         for (int i = 0; i < entries.length(); i++) out.put(decorate(c, list, entries.getJSONObject(i), local, accounts));
         return out;
@@ -310,6 +349,8 @@ final class MixedPlaylistStore {
         for (int i = 0; i < input.length(); i++) {
             JSONObject row = input.getJSONObject(i); String id = row.getString("id");
             if (!id.matches("mixed:[a-f0-9-]{36}") || !ids.add(id)) throw new Failure("MIXED_FORMAT");
+            String sortMode = row.optString("sortMode", "custom");
+            if (!SORT_MODES.contains(sortMode)) throw new Failure("MIXED_FORMAT");
             JSONArray incoming = row.getJSONArray("entries"), entries = new JSONArray(); Set<String> seen = new HashSet<>();
             if ((total += incoming.length()) > MAX_TRACKS) throw new Failure("MIXED_LIMIT");
             for (int j = 0; j < incoming.length(); j++) {
@@ -324,6 +365,7 @@ final class MixedPlaylistStore {
             }
             out.put(new JSONObject().put("id", id).put("name", name(row.getString("name"))).put("description", description(row.optString("description")))
                     .put("revision", 1).put("createTime", Math.max(0, row.optLong("createTime")))
+                    .put("sortMode", sortMode).put("sortDescending", !"custom".equals(sortMode) && row.optBoolean("sortDescending"))
                     .put("updatedAt", Math.max(0, row.optLong("updatedAt"))).put("entries", entries));
         }
         return out;

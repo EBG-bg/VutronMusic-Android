@@ -12,8 +12,24 @@ import OriginalIcon from './OriginalIcon.vue'
 import OnlinePlaylistCard from './OnlinePlaylistCard.vue'
 import TrackMenuButton from './TrackMenuButton.vue'
 
-const props = defineProps<{ heroIndex: number; shelfPositions: HomeShelfPositions }>()
-const emit = defineEmits<{ navigate: [tab: 'home' | 'search' | 'library']; refresh: []; hero: [index: number]; heroSelect: [index: number]; heroMove: [direction: -1 | 1]; menu: [track: VutronTrack] }>()
+const props = defineProps<{
+  heroIndex: number
+  shelfPositions: HomeShelfPositions
+  mixedSupported?: boolean
+  bilibiliAvailable?: boolean
+  bilibiliEnabled?: boolean
+}>()
+const emit = defineEmits<{
+  navigate: [tab: 'home' | 'search' | 'library']
+  refresh: []
+  hero: [index: number]
+  heroSelect: [index: number]
+  heroMove: [direction: -1 | 1]
+  menu: [track: VutronTrack]
+  openMixed: []
+  openRadio: []
+  openBilibili: []
+}>()
 const { t } = useI18n()
 const store = useAndroidShellStore()
 const preview = inject(navigationPreviewKey, false)
@@ -25,6 +41,13 @@ function previewItems<T>(items: T[], shelf: string) {
 }
 const recommendations = computed(() => previewItems(store.homeData.playlists, 'playlists'))
 const charts = computed(() => previewItems(store.homeData.charts, 'charts'))
+const showQuickHub = computed(() => Boolean(props.mixedSupported || store.onlineAvailable || props.bilibiliAvailable))
+const bilibiliSubtitle = computed(() => {
+  if (!props.bilibiliEnabled) return t('mobile.bilibili.quickEnable')
+  return store.bilibiliLoggedIn && store.bilibiliProfile?.nickname
+    ? store.bilibiliProfile.nickname
+    : t('mobile.bilibili.quickReady')
+})
 onMounted(() => {
   for (const shelf of shelves()) {
     const position = props.shelfPositions.get(shelf.dataset.homeShelf!)
@@ -71,6 +94,30 @@ function endHeroSwipe(event: TouchEvent) {
     </div>
     <div v-else class="hero-placeholder"><span class="eyebrow">YOUR MUSIC, YOUR WAY</span><b>{{ $t('mobile.home.discover') }}</b><button class="text-button" type="button" :disabled="store.homeLoading" @click="emit('refresh')">{{ store.homeLoading ? t('mobile.shellUi.loading') : t('mobile.shellUi.refreshRecommendations') }}</button></div>
 
+    <div v-if="showQuickHub" class="home-quick-hub" role="navigation" :aria-label="$t('nav.library')">
+      <button v-if="mixedSupported" type="button" class="home-quick-card" @click="emit('openMixed')">
+        <span class="home-quick-icon accent"><OriginalIcon name="library" /></span>
+        <span class="home-quick-copy">
+          <b>{{ $t('mobile.mixed.title') }}</b>
+          <small>{{ store.mixedPlaylists.length ? $t('mobile.shellUi.playlists', { count: store.mixedPlaylists.length }) : $t('mobile.mixed.quickSubtitle') }}</small>
+        </span>
+      </button>
+      <button v-if="store.onlineAvailable" type="button" class="home-quick-card" @click="emit('openRadio')">
+        <span class="home-quick-icon violet"><OriginalIcon name="explore" /></span>
+        <span class="home-quick-copy">
+          <b>{{ $t('mobile.radio.entry') }}</b>
+          <small>{{ $t('mobile.radio.quickSubtitle') }}</small>
+        </span>
+      </button>
+      <button v-if="bilibiliAvailable" type="button" class="home-quick-card" @click="emit('openBilibili')">
+        <span class="home-quick-icon coral"><OriginalIcon name="play" /></span>
+        <span class="home-quick-copy">
+          <b>{{ $t('mobile.bilibili.title') }}</b>
+          <small>{{ bilibiliSubtitle }}</small>
+        </span>
+      </button>
+    </div>
+
     <section v-if="store.homeData.playlists.length" class="home-section">
       <div class="home-section-title"><div><h3>{{ $t('home.recommendPlaylist') }}</h3></div><button class="text-button" type="button" @click="emit('navigate', 'library')">{{ $t('mobile.common.more') }}</button></div>
       <div class="horizontal-cards" data-home-shelf="playlists"><OnlinePlaylistCard v-for="item in recommendations" :key="item.id" :playlist="item" :subtitle="item.copywriter || t('mobile.shellUi.songs', { count: item.trackCount ?? 0 })" shelf /></div>
@@ -85,3 +132,58 @@ function endHeroSwipe(event: TouchEvent) {
     <div v-if="store.homeLoading" class="home-loading"><i></i><i></i><i></i><span>{{ $t('mobile.home.updating') }}</span></div>
   </section>
 </template>
+
+<style scoped>
+.home-quick-hub {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  gap: 8px;
+  margin-top: 16px;
+}
+.home-quick-card {
+  min-width: 0;
+  min-height: 62px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface-card);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  text-align: left;
+  transition: transform .16s ease, border-color .18s ease, background-color .18s ease;
+}
+.home-quick-card:active { transform: scale(.975); }
+.home-quick-icon {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+}
+.home-quick-icon.violet {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+.home-quick-icon.coral {
+  color: var(--accent-ink);
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+}
+.home-quick-copy { min-width: 0; flex: 1 1 0; }
+.home-quick-copy b, .home-quick-copy small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-quick-copy b { font-size: calc(12.5px * var(--ui-font-scale, 1)); font-weight: 680; line-height: 1.28; }
+.home-quick-copy small { margin-top: 2px; color: var(--muted); font-size: calc(10.5px * var(--ui-font-scale, 1)); font-variant-numeric: tabular-nums; }
+@media (max-width: 360px) {
+  .home-quick-hub { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (hover: hover) {
+  .home-quick-card:hover { border-color: var(--accent-border, var(--accent)); background: var(--accent-soft); }
+}
+html[data-motion='reduced'] .home-quick-card { transition: none; }
+html[data-motion='reduced'] .home-quick-card:active { transform: none; }
+</style>

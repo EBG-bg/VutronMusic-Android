@@ -110,6 +110,13 @@ public final class VutronMusicPlugin extends Plugin {
         });
     }
 
+    @PluginMethod public void getProcessExitDiagnostics(PluginCall call) {
+        worker.execute(() -> {
+            try { call.resolve(JSObject.fromJSONObject(ProcessExitDiagnostics.read(getContext(), (int) longArg(call, "limit", 5)))); }
+            catch (Exception failure) { call.reject("Cannot read local process exit records", "PROCESS_EXIT_UNAVAILABLE"); }
+        });
+    }
+
     @PluginMethod public void getMixedPlaylistTracks(PluginCall call) {
         worker.execute(() -> {
             try { call.resolve(JSObject.fromJSONObject(MixedPlaylistStore.page(getContext(), call.getString("playlistId", ""),
@@ -1070,7 +1077,11 @@ public final class VutronMusicPlugin extends Plugin {
                 Object result = AndroidPluginManager.invoke(getContext(), id, call.getString("method", ""), call.getObject("params", new JSObject()),call.getString("accountScope",accountBefore));
                 if (!accountBefore.equals(AndroidPluginManager.accountScope(getContext(),id))) AndroidPlaybackService.invalidatePluginSource(id);
                 call.resolve(JSObject.fromJSONObject(result instanceof JSONObject ? (JSONObject) result : new JSONObject().put("result", result)));
-            } catch (Exception failure) { call.reject(message(failure, "插件调用失败")); }
+            } catch (Exception failure) {
+                // Preserve structured provider errors; bracketed messages alone bypass frontend localization.
+                call.reject(message(failure, "插件调用失败"), failure instanceof AndroidPluginManager.PluginFailure
+                        ? ((AndroidPluginManager.PluginFailure) failure).code : "PLUGIN_ERROR");
+            }
         });
     }
 

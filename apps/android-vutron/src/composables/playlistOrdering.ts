@@ -8,7 +8,7 @@ export function sanitizePlaylistOrders(raw: unknown): Record<string, PlaylistOrd
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
   return Object.fromEntries(Object.entries(raw).slice(0, 250).flatMap(([scope, value]) => {
     const item = value as PlaylistOrder
-    if (!/^(netease:[0-9]+|local:device)$/.test(scope) || !item || !modes.includes(item.mode)) return []
+    if (!/^(netease:[0-9]+|local:device|mixed:device)$/.test(scope) || !item || !modes.includes(item.mode)) return []
     const validKey = (key: unknown): key is string => typeof key === 'string' && /^[a-zA-Z0-9:_-]{1,200}$/.test(key)
     const keys = Array.isArray(item.keys) ? [...new Set(item.keys.filter(validKey))].slice(0, 3000) : []
     const recent = item.recent && typeof item.recent === 'object' ? Object.fromEntries(Object.entries(item.recent).filter(([key, time]) => validKey(key) && Number.isFinite(time) && time > 0).slice(0, 3000)) : {}
@@ -24,7 +24,7 @@ function save(scope: string, order: PlaylistOrder) {
   localStorage.setItem(PLAYLIST_ORDER_KEY, JSON.stringify(next)); records.value = next
 }
 export function recordPlaylistPlayback(scope: string, key: string, time = Date.now()) {
-  if (!/^(netease:[1-9][0-9]*|local:device)$/.test(scope)) return
+  if (!/^(netease:[1-9][0-9]*|local:device|mixed:device)$/.test(scope)) return
   const order = read()[scope] || defaultOrder()
   if (order.recent[key] === time) return
   save(scope, { ...order, recent: { ...order.recent, [key]: time } })

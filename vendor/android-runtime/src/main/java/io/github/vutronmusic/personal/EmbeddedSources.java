@@ -42,7 +42,7 @@ public final class EmbeddedSources {
     private static final long REQUEST_TIMEOUT_MS = 40000;
     private static final java.util.Set<String> RELAY_PHASES = java.util.Set.of("registered", "connecting", "headers", "streaming", "complete", "failed");
     private static final java.util.Set<String> RELAY_REASONS = java.util.Set.of("headers_timeout", "first_byte_timeout", "idle_timeout",
-            "address", "address_recovery", "dns", "connection", "redirect", "http", "range", "truncated", "empty", "not_audio");
+            "address", "address_recovery", "dns", "connection", "connection_timeout", "network_unreachable", "revoked", "redirect", "http", "range", "truncated", "empty", "not_audio");
     private static final Object LOG_LOCK = new Object();
     private static final ScheduledExecutorService DEADLINES = Executors.newSingleThreadScheduledExecutor(task -> {
         Thread thread = new Thread(task, "Vutron-source-deadlines");

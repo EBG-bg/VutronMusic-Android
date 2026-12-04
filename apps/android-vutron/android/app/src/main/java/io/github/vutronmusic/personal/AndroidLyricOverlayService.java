@@ -189,15 +189,8 @@ public final class AndroidLyricOverlayService extends Service {
     private final Runnable windowCheck = new Runnable() {
         @Override public void run() {
             if (destroyed) return;
-            updateText();
-            if (root != null && root.isAttachedToWindow() && shouldDisplay()
-                    && SystemClock.elapsedRealtime() >= nextWindowRetryAt) {
-                try {
-                    windows.updateViewLayout(root, windowParams);
-                    root.requestLayout(); root.invalidate();
-                    windowFailures = 0; nextWindowRetryAt = 0;
-                } catch (RuntimeException unavailable) { retryWindow(unavailable); }
-            }
+            // Secure/payment windows may hide overlays. Do not keep resubmitting its layout
+            // to fight system visibility; the normal ticker restores text when visible again.
             updateNotification();
             handler.postDelayed(this, WINDOW_CHECK_MS);
         }
@@ -299,7 +292,7 @@ public final class AndroidLyricOverlayService extends Service {
         if (root == null) { createWindow(); return; }
         try {
             if (!root.isAttachedToWindow()) windows.addView(root, windowParams);
-            root.setVisibility(View.VISIBLE);
+            windowFailures = 0; nextWindowRetryAt = 0;
         } catch (RuntimeException unavailable) {
             retryWindow(unavailable);
         }
@@ -399,6 +392,7 @@ public final class AndroidLyricOverlayService extends Service {
         if (!shouldDisplay()) { detachWindow(); return; }
         ensureWindow();
         if (root == null || !root.isAttachedToWindow()) return;
+        if (root.getWindowVisibility() != View.VISIBLE) { stopFrames(); return; }
         applyOverlayStyle(false);
         android.content.SharedPreferences state = getSharedPreferences("vutron_playback", MODE_PRIVATE);
         boolean playing = state.getBoolean("playing", false) && !state.getBoolean("buffering", false);
@@ -418,7 +412,6 @@ public final class AndroidLyricOverlayService extends Service {
                 Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled());
         if (!lineTransition.enabled() || !playing || !interactive) finishLineTransition();
 
-        root.setVisibility(View.VISIBLE);
 
         JSONObject song = currentSong(state);
         lyricTitle = state.getString("title", "");
@@ -688,6 +681,11 @@ public final class AndroidLyricOverlayService extends Service {
             setClipChildren(false);
             setClipToPadding(false);
             edgeMask.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+        }
+
+        @Override protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            if (visibility != View.VISIBLE) stopFrames();
         }
 
         void setFadeSpace(int pixels) {

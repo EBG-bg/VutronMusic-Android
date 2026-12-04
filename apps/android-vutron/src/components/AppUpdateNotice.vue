@@ -2,6 +2,8 @@
 import { computed } from 'vue'
 import { appUpdateState as update, appUpdateBusy, appUpdateInstallAllowed, showAppUpdateNotice, dismissAppUpdateNotice, updateApp } from '../platform/appUpdates'
 import { appUpdateActionLabel, appUpdateSummary } from '../platform/appUpdatePresentation'
+
+const emit = defineEmits<{ openSettings: [] }>()
 const summary = computed(() => appUpdateSummary(update))
 const actionLabel = computed(() => appUpdateActionLabel(update))
 const requiresReviewInSettings = computed(() => Boolean(update.acknowledgementRequired || update.deliveryMode === 'reinstallRequired'))
@@ -15,7 +17,11 @@ const requiresReviewInSettings = computed(() => Boolean(update.acknowledgementRe
       <p v-if="!appUpdateInstallAllowed">{{ $t('mobile.updates.informationOnly') }}</p>
       <p v-else-if="update.acknowledgementRequired">{{ $t('mobile.updatePreview.acknowledgementNotice') }}</p>
       <p v-else-if="update.deliveryMode === 'reinstallRequired'">{{ $t('mobile.updatePreview.reinstallNotice') }}</p>
-      <div class="app-update-notice-actions"><button class="text-button" type="button" @click="dismissAppUpdateNotice()">{{ $t('mobile.updates.later') }}</button><button v-if="appUpdateInstallAllowed && !requiresReviewInSettings" class="secondary-button" type="button" :disabled="appUpdateBusy" @click="updateApp()">{{ actionLabel }}</button></div>
+      <div class="app-update-notice-actions">
+        <button class="text-button" type="button" @click="dismissAppUpdateNotice()">{{ $t('mobile.updates.later') }}</button>
+        <button v-if="appUpdateInstallAllowed && requiresReviewInSettings" class="secondary-button" type="button" @click="dismissAppUpdateNotice(); emit('openSettings')">{{ $t('mobile.updatePreview.openSettings') }}</button>
+        <button v-else-if="appUpdateInstallAllowed" class="secondary-button" type="button" :disabled="appUpdateBusy" @click="updateApp()">{{ actionLabel }}</button>
+      </div>
     </aside>
   </Transition>
 </template>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import OriginalIcon from './OriginalIcon.vue'
 import { settingsMotionDuration } from '../platform/motion'
 
@@ -69,7 +69,18 @@ function onToggle(event: Event) {
   if (!animation && nativeOpen !== renderedOpen.value) void setExpanded(nativeOpen)
 }
 function close() { if (expanded.value) void setExpanded(false) }
-onBeforeUnmount(() => { ++revision; animation?.cancel(); cardAnimation?.cancel() })
+function onOpenSection(event: Event) {
+  const targetId = (event as CustomEvent<string>).detail
+  if (targetId !== props.sectionId) return
+  void setExpanded(true).then(() => {
+    card.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  })
+}
+onMounted(() => { window.addEventListener('vutron-open-settings-section', onOpenSection) })
+onBeforeUnmount(() => {
+  window.removeEventListener('vutron-open-settings-section', onOpenSection)
+  ++revision; animation?.cancel(); cardAnimation?.cancel()
+})
 </script>
 
 <template>

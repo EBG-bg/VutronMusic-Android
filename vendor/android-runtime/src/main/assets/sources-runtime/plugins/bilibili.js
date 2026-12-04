@@ -1,7 +1,7 @@
 /** Bilibili's web account and favourites, read-only. No alternate providers or video downloads. */
 const API = 'https://api.bilibili.com'
 const PASSPORT = 'https://passport.bilibili.com'
-const UA = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const COOKIE_NAMES = new Set(['SESSDATA', 'bili_jct', 'DedeUserID', 'DedeUserID__ckMd5', 'sid'])
 const MIXIN = [46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,39,12,38,41,13,37,48,7,16,24,55,40,61,26,17,0,1,60,51,30,4,22,25,54,21,56,59,6,63,57,62,11,36,20,34,44,52]
 let wbi = { key: '', expires: 0 }
@@ -71,15 +71,19 @@ exports.loginQrCodeCheck = async (params = {}) => {
   if (result?.code === 86038) { await api.store.set('bilibiliPendingQr', null); return { code: 800, message: 'BILIBILI_QR_EXPIRED' } }
   if (result?.code !== 0) fail('BILIBILI_QR_FAILED')
   const cookies = {}
-  for (const line of response.headers?.['set-cookie'] || []) {
+  const setCookie = response.headers?.['set-cookie'] || []
+  for (const line of Array.isArray(setCookie) ? setCookie : [setCookie]) {
     const pair = line.split(';', 1)[0], split = pair.indexOf('=')
     const name = pair.slice(0, split), value = pair.slice(split + 1)
     if (COOKIE_NAMES.has(name) && !/[\r\n;]/.test(value)) cookies[name] = value
   }
   // Web QR may supply the session only on its completion redirect. Never expose that URL.
-  if (result.url) {
+  if ((!cookies.SESSDATA || !cookies.bili_jct || !cookies.DedeUserID) && result.url) {
     const url = new URL(result.url)
-    if (url.protocol !== 'https:' || !(url.hostname === 'bilibili.com' || url.hostname.endsWith('.bilibili.com'))) fail('BILIBILI_INVALID_RESPONSE')
+    // The HTTPS passport response can carry an http crossDomain URL (also biligame.com).
+    // Read its query locally; never follow this URL or send credentials to it.
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password
+      || !['bilibili.com', 'biligame.com'].some(host => url.hostname === host || url.hostname.endsWith('.' + host))) fail('BILIBILI_INVALID_RESPONSE')
     for (const pair of url.search.slice(1).split('&')) {
       const split = pair.indexOf('='), name = pair.slice(0, split), value = pair.slice(split + 1)
       if (COOKIE_NAMES.has(name) && !cookies[name] && !/[\r\n;]/.test(value)) cookies[name] = value
@@ -154,6 +158,7 @@ async function favouritePage(params) {
 exports.getPlaylistDetail = async (params = {}) => {
   const value = await favouritePage({ ...context(params), pn: 1 }), session = await account()
   const item = folder(value.result.info, value.result.info.upper?.mid, session.userId)
+  if (!item.picUrl) item.picUrl = value.rows.find(row => row.picUrl)?.picUrl || ''
   return { code: 200, data: { ...item, subscribed: false, trackIds: value.rows.map(row => row.id), tracks: value.rows,
     updateTime: Number(value.result.info.mtime || 0) * 1000, description: String(value.result.info.intro || ''),
     updateFrequency: null, specialPlaylistInfo: null, tags: [], sourceContext: { ...item.sourceContext, ...value.next } } }
@@ -187,8 +192,13 @@ exports.songUrl = async (params = {}) => {
   const audio = (result?.dash?.audio || []).filter(row => String(row.codecs || '').startsWith('mp4a') && String(row.mimeType || row.mime_type || 'audio/mp4') === 'audio/mp4')
     .sort((a, b) => Number(b.bandwidth || 0) - Number(a.bandwidth || 0))[0]
   if (!audio) fail('BILIBILI_AUDIO_UNAVAILABLE')
-  const urls = [...new Set([audio.baseUrl || audio.base_url, ...(audio.backupUrl || audio.backup_url || [])].filter(Boolean).map(audioUrl))].slice(0, 3)
+  // Prefer conventional CDNs over peer-delivered mcdn/PCDN endpoints, which often stall outside the web player.
+  const urls = [...new Set([audio.baseUrl || audio.base_url, ...(audio.backupUrl || audio.backup_url || [])].filter(Boolean).map(audioUrl))]
+    .sort((a, b) => Number(new URL(a).hostname.endsWith('.mcdn.bilivideo.cn')) - Number(new URL(b).hostname.endsWith('.mcdn.bilivideo.cn'))).slice(0, 3)
   if (!urls.length) fail('BILIBILI_AUDIO_UNAVAILABLE')
-  return { code: 200, data: { url: urls.map(url => 'vutron://get-plugin-asset?type=stream&url=' + encodeURIComponent(url)), replayGain: -14, peak: 1 } }
+  return { code: 200, data: { url: urls.map(url => 'vutron://get-plugin-asset?type=stream&bvid=' + bvid + '&url=' + encodeURIComponent(url)), replayGain: -14, peak: 1 } }
 }
-exports.getStream = async (params = {}) => ({ url: audioUrl(context(params).url), headers: headers() })
+exports.getStream = async (params = {}) => {
+  const data = context(params)
+  return { url: audioUrl(data.url), headers: { ...headers(), ...(data.bvid ? { Referer: 'https://www.bilibili.com/video/' + bv(data.bvid) + '/' } : {}) } }
+}

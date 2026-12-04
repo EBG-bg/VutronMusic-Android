@@ -861,7 +861,10 @@
     "availability_source_unavailable": "来源未安装或已停用",
     "availability_account_changed": "来源账号已切换，需切回原账号或重新添加",
     "availability_needs_relink": "从备份恢复后缺少播放上下文，去原来源再添加一次即可补全（会保留现在位置）",
-    "availability_cached_only": "来自离线歌单快照，仅可播已缓存音频"
+    "availability_cached_only": "来自离线歌单快照，仅可播已缓存音频",
+    "quickSubtitle": "跨源混排",
+    "paneSubtitle": "把网易云、本机音乐、Bilibili 和各音源的歌曲收进同一份歌单。",
+    "playAll": "播放全部"
   },
   "mixedErrors": {
     "MIXED_CONFLICT": "歌单已被其他改动更新，请重新载入后再试",
@@ -926,7 +929,16 @@
     "playNext": "下一首播放",
     "appendQueue": "添加到队列末尾",
     "openMixed": "整合歌单",
-    "searchUnsupported": "Bilibili 来源目前支持查看自己或按 UID 查看公开收藏夹音频，暂不提供站内搜索。"
+    "searchUnsupported": "Bilibili 来源目前支持查看自己或按 UID 查看公开收藏夹音频，暂不提供站内搜索。",
+    "quickReady": "收藏夹音频",
+    "quickEnable": "点击开启",
+    "accountToggle": "账号选项",
+    "lookupToggle": "按 UID 查公开收藏",
+    "viewingOwner": "正在查看 UID {id} 的公开收藏",
+    "playAll": "播放全部",
+    "playNow": "立即播放",
+    "goFavorites": "前往收藏夹",
+    "partsBadge": "分 P"
   },
   "bilibiliErrors": {
     "loginRequired": "请先扫码登录 Bilibili（公开收藏也可以直接输入 UP 主 UID 查看）",
@@ -976,7 +988,13 @@
     "addToMixed": "添加到整合歌单",
     "playNext": "下一首播放",
     "appendQueue": "添加到队列末尾",
-    "retry": "重试"
+    "retry": "重试",
+    "quickSubtitle": "订阅与播客",
+    "backToList": "返回电台列表",
+    "playFirst": "开始收听",
+    "playNow": "立即播放",
+    "showDesc": "展开简介",
+    "hideDesc": "收起简介"
   },
   "radioErrors": {
     "loginRequired": "请先登录网易云账号",
@@ -1009,7 +1027,15 @@
     "reinstallNotice": "这个版本无法在保留数据下直接覆盖安装，也不会自动删数据。请先在上方「备份与恢复」导出资料，再把安装包导出到手机目录，卸载当前版本后手动安装。",
     "backupReminder": "跨通道或降级操作不能保证数据无损保留，操作前强烈建议先去上方「备份与恢复」导出一份最新备份。",
     "compatibility_LOWER_OR_EQUAL_VERSION_CODE": "目标构建号低于或等于当前手机安装版本，Android 系统不允许直接覆盖安装。",
-    "compatibility_DATA_COMPATIBILITY_UNKNOWN": "当前无法确认旧版本能否安全读取现有新数据结构，必须先备份再卸载重装。"
+    "compatibility_DATA_COMPATIBILITY_UNKNOWN": "当前无法确认旧版本能否安全读取现有新数据结构，必须先备份再卸载重装。",
+    "openSettings": "前往更新设置",
+    "goBackup": "先去备份数据",
+    "channelHint_stable": "跟随正式发布版本，适合日常稳定使用。",
+    "channelHint_preview": "提前体验新功能测试版；跨通道切换或回退时可能需要先备份再卸载重装。",
+    "reinstallStepsTitle": "卸载重装步骤",
+    "reinstallStep1": "先在上方「备份与恢复」导出当前歌单与设置。",
+    "reinstallStep2": "下载校验完成后，将安装包导出到手机目录。",
+    "reinstallStep3": "卸载当前版本，再手动安装导出的 APK 并导入备份。"
   },
   "updateWarnings": {
     "PREVIEW_UNSTABLE": "预览版包含还在测试的新改动，稳定性不如正式版。",

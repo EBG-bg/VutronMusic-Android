@@ -53,6 +53,8 @@ let alive = true
 
 const displayedTracks = computed(() => reordering.value ? reorderDraft.value : store.mixedTracks)
 const currentEntryId = computed(() => store.playback.track?.mixedPlaylistId === playlist.value?.id ? store.playback.track?.mixedEntryId : undefined)
+const firstPlayableTrack = computed(() => store.mixedTracks.find(track => Boolean(track.mixedEntryId) && isPlayable(track)))
+const heroCoverTrack = computed(() => store.mixedTracks.find(track => Boolean(track.picLocalUri || track.picUrl)))
 
 const batchActions = computed<TrackBatchAction[]>(() => [
   { id: 'next', label: t('mobile.trackActions.next') },
@@ -121,6 +123,12 @@ async function resumeSaved() {
     }
   } catch { /* mixedError exposed */ }
   finally { continueBusy.value = false }
+}
+
+async function playAll() {
+  const first = firstPlayableTrack.value
+  if (!first) return
+  await playEntry(first)
 }
 
 async function playEntry(track: VutronTrack) {
@@ -281,19 +289,29 @@ defineExpose({ handleBack })
 <template>
   <section v-if="playlist" class="page playlist-detail-page mixed-playlist-page">
     <div class="playlist-hero mixed-hero">
-      <span class="cover-fallback"><OriginalIcon name="library" /></span>
+      <span class="mixed-hero-cover">
+        <PluginArtwork v-if="heroCoverTrack?.pluginId && heroCoverTrack?.picUrl" :plugin-id="heroCoverTrack.pluginId" :uri="heroCoverTrack.picUrl" :source-context="heroCoverTrack.pluginSourceContext" eager />
+        <CoverImage v-else-if="heroCoverTrack && coverFor(heroCoverTrack)" :src="coverFor(heroCoverTrack)" :remote-src="heroCoverTrack.picUrl" loading="eager" alt="" />
+        <span v-else class="mixed-cover-fallback"><OriginalIcon name="list" /></span>
+      </span>
       <div class="mixed-hero-copy">
         <div class="eyebrow">{{ $t('mobile.mixed.title') }}</div>
         <h2>{{ playlist.name }}</h2>
         <p>{{ $t('mobile.shellUi.songs', { count: playlist.trackCount }) }}</p>
       </div>
-      <div class="mixed-hero-actions">
-        <button type="button" class="text-button" :disabled="store.mixedMutationBusy" @click="openEditMixedPlaylist(playlist)">{{ $t('mobile.mixed.edit') }}</button>
-        <button type="button" class="text-button danger-text" :disabled="store.mixedMutationBusy" @click="deleteThisPlaylist">{{ $t('mobile.mixed.delete') }}</button>
-      </div>
     </div>
 
     <p v-if="playlist.description" class="setting-note mixed-description">{{ playlist.description }}</p>
+
+    <div class="mixed-primary-bar" v-if="!reordering">
+      <button v-if="firstPlayableTrack" type="button" class="primary-button mixed-play-all" :disabled="store.mixedPlaybackBusy" @click="playAll">
+        <OriginalIcon name="play" /><span>{{ $t('mobile.mixed.playAll') }}</span>
+      </button>
+      <div class="mixed-hero-actions">
+        <button type="button" class="secondary-button" :disabled="store.mixedMutationBusy" @click="openEditMixedPlaylist(playlist)">{{ $t('mobile.mixed.edit') }}</button>
+        <button type="button" class="text-button danger-text" :disabled="store.mixedMutationBusy" @click="deleteThisPlaylist">{{ $t('mobile.mixed.delete') }}</button>
+      </div>
+    </div>
 
     <div v-if="localizedError" class="inline-error mixed-error-banner" role="alert">
       <span>{{ isConflict ? $t('mobile.mixed.conflictHint') : localizedError }}</span>
@@ -319,7 +337,6 @@ defineExpose({ handleBack })
       <template v-else>
         <button v-if="!selecting" type="button" class="text-button" :disabled="store.mixedTracksLoading || store.mixedMutationBusy" @click="selecting = true">{{ $t('mobile.batch.select') }}</button>
         <button v-if="!selecting && store.mixedTracks.length > 1" type="button" class="text-button" :disabled="store.mixedTracksLoading || store.mixedMutationBusy || reorderPreparing" @click="enterReorderMode"><OriginalIcon name="sort" />{{ $t('mobile.mixed.reorder') }}</button>
-        <button type="button" class="text-button" :disabled="store.mixedTracksLoading" @click="reloadPlaylist"><OriginalIcon name="refresh" />{{ $t('mobile.mixed.reload') }}</button>
       </template>
     </div>
 
@@ -352,8 +369,8 @@ defineExpose({ handleBack })
             </span>
             <span class="track-copy">
               <b>{{ track.name }}</b>
-              <small>
-                {{ track.artists?.join(' / ') || track.album }}
+              <small class="mixed-meta-line">
+                <span class="mixed-artist">{{ track.artists?.join(' / ') || track.album }}</span>
                 <span v-if="sourceLabel(track)" class="mixed-source-tag">{{ sourceLabel(track) }}</span>
               </small>
               <small v-if="availabilityLabel(track)" class="mixed-status-tag">
@@ -374,21 +391,27 @@ defineExpose({ handleBack })
 </template>
 
 <style scoped>
-.mixed-hero { flex-wrap: wrap; }
-.mixed-hero-copy { min-width: 0; flex: 1 1 160px; }
-.mixed-hero-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.mixed-hero-cover { width: 72px; height: 72px; flex: 0 0 72px; border-radius: 14px; overflow: hidden; display: grid; place-items: center; background: var(--accent-soft); box-shadow: 0 4px 12px rgb(0 0 0 / 10%); }
+.mixed-hero-cover :deep(img), .mixed-hero-cover > .plugin-artwork { width: 100%; height: 100%; object-fit: cover; }
+.mixed-cover-fallback { width: 100%; height: 100%; display: grid; place-items: center; color: var(--accent-ink); font-size: 26px; background: linear-gradient(135deg, var(--accent-soft), color-mix(in srgb, var(--accent) 18%, var(--surface))); }
+.mixed-hero-copy { min-width: 0; flex: 1 1 0; }
 .mixed-description { margin: 8px 2px 10px; }
+.mixed-primary-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin: 10px 0 12px; }
+.mixed-play-all { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding-inline: 18px; }
+.mixed-hero-actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .mixed-error-banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
-.mixed-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
+.mixed-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 10px; }
 .mixed-toolbar .text-button { display: inline-flex; align-items: center; gap: 6px; }
-.playlist-continue-button { display: flex; align-items: center; gap: 10px; max-width: 100%; min-height: 44px; margin: 8px 0 12px; text-align: left; }
+.playlist-continue-button { display: flex; align-items: center; gap: 10px; max-width: 100%; min-height: 44px; margin: 6px 0 12px; text-align: left; }
 .playlist-continue-button span { min-width: 0; }
 .playlist-continue-button b, .playlist-continue-button small { display: block; overflow-wrap: anywhere; }
 .playlist-continue-button small { font-size: calc(11px * var(--ui-font-scale, 1)); color: var(--muted); margin-top: 3px; }
 .mixed-track-row.unavailable { opacity: .68; }
 .mixed-row-cover { width: 42px; height: 42px; flex: 0 0 42px; border-radius: 9px; overflow: hidden; display: grid; place-items: center; background: var(--surface); }
 .mixed-row-cover :deep(img), .mixed-row-cover > .plugin-artwork { width: 100%; height: 100%; object-fit: cover; }
-.mixed-source-tag { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 6px; background: var(--surface); border: 1px solid var(--line); font-size: calc(10px * var(--ui-font-scale, 1)); }
+.mixed-meta-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mixed-artist { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.mixed-source-tag { flex: 0 0 auto; display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 6px; background: var(--surface); border: 1px solid var(--line); font-size: calc(10px * var(--ui-font-scale, 1)); line-height: 1.4; }
 .mixed-status-tag { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--accent); margin-top: 2px; }
 .mixed-drag-handle { touch-action: none; cursor: grab; flex-shrink: 0; }
 .mixed-reorder-arrows { display: inline-flex; gap: 2px; flex-shrink: 0; }

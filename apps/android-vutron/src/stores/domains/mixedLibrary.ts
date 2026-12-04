@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { vutronPlugin, type VutronTrack } from '../../platform/vutronPlugin'
-import type { VutronMixedPlaylist, VutronMixedMutation, VutronMixedMutationResult } from '../../platform/mixedPlaylistTypes'
+import type { VutronMixedPlaylist, VutronMixedMutation, VutronMixedMutationResult, VutronMixedTrackSort } from '../../platform/mixedPlaylistTypes'
+import { recordPlaylistPlayback } from '../../composables/playlistOrdering'
 
 /** No platform login gate: ownership is local; playback checks each track's source/account. */
 export function createMixedLibrary(afterPlay: () => Promise<unknown>) {
@@ -84,6 +85,7 @@ export function createMixedLibrary(afterPlay: () => Promise<unknown>) {
     mixedPlaybackBusy.value = true; mixedError.value = ''
     try {
       await vutronPlugin.playMixedPlaylist({ playlistId: current.id, expectedRevision: current.revision, entryId, position })
+      recordPlaylistPlayback('mixed:device', current.id)
       await afterPlay()
     } catch (cause) { failure(cause); throw cause }
     finally { mixedPlaybackBusy.value = false }
@@ -92,7 +94,14 @@ export function createMixedLibrary(afterPlay: () => Promise<unknown>) {
     ++pageGeneration; selectedMixedPlaylist.value = undefined; mixedTracks.value = []
     mixedHasMore.value = false; mixedTracksLoading.value = false; nextOffset = 0
   }
+  async function setMixedTrackSort(sortMode: VutronMixedTrackSort, descending = false) {
+    const current = selectedMixedPlaylist.value
+    if (!current) throw new Error('MIXED_NOT_FOUND')
+    const reverse = sortMode !== 'custom' && descending
+    if ((current.sortMode || 'custom') === sortMode && Boolean(current.sortDescending) === reverse) return { changed: false }
+    return manageMixedPlaylist({ action: 'sort', playlistId: current.id, expectedRevision: current.revision, sortMode, descending: reverse })
+  }
   return { mixedPlaylists, selectedMixedPlaylist, mixedTracks, mixedPlaylistsLoading, mixedTracksLoading,
     mixedMutationBusy, mixedPlaybackBusy, mixedHasMore, mixedError, loadMixedPlaylists,
-    openMixedPlaylist, loadMoreMixedTracks, manageMixedPlaylist, playMixedEntry, closeMixedPlaylist }
+    openMixedPlaylist, loadMoreMixedTracks, manageMixedPlaylist, playMixedEntry, closeMixedPlaylist, setMixedTrackSort }
 }

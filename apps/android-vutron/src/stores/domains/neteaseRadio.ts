@@ -7,9 +7,14 @@ export function createNeteaseRadio(profile: Ref<VutronProfile | undefined>, onli
   const radiosLoading = ref(false), radioProgramsLoading = ref(false), radioMutationBusy = ref(false), radioPlaybackBusy = ref(false)
   const radiosHasMore = ref(false), radioProgramsHasMore = ref(false), radioError = ref(''), radioRefreshRequired = ref(false)
   const radioTotal = ref(0), radioProgramsTotal = ref(0)
+  const radioListKind = ref<VutronRadioListKind>('subscribed'), radioKeywords = ref(''), radioAscending = ref(false)
   let listToken = 0, programToken = 0, operationToken = 0, listOffset = 0, programOffset = 0
   let query: { kind: VutronRadioListKind; keywords: string } = { kind: 'subscribed', keywords: '' }, ascending = false
-  function owner() { if (!profile.value?.userId) throw new Error('RADIO_LOGIN_REQUIRED'); if (!online.value) throw new Error('RADIO_OFFLINE'); return profile.value.userId }
+  function owner() {
+    const code = !profile.value?.userId ? 'RADIO_LOGIN_REQUIRED' : !online.value ? 'RADIO_OFFLINE' : ''
+    if (code) { radioError.value = code; throw new Error(code) }
+    return profile.value!.userId
+  }
   function valid(id: number) { return id === profile.value?.userId && online.value }
   function failed(error: unknown) { const value = error as { code?: string; message?: string }; radioError.value = value?.code || value?.message || 'RADIO_REQUEST_FAILED' }
   function clearNeteaseRadio() {
@@ -17,28 +22,36 @@ export function createNeteaseRadio(profile: Ref<VutronProfile | undefined>, onli
     radiosLoading.value = radioProgramsLoading.value = false; radiosHasMore.value = radioProgramsHasMore.value = false
     radioTotal.value = radioProgramsTotal.value = 0; radioError.value = ''; radioRefreshRequired.value = false
     listOffset = programOffset = 0
+    query = { kind: 'subscribed', keywords: '' }; ascending = false
+    radioListKind.value = 'subscribed'; radioKeywords.value = ''; radioAscending.value = false
   }
+  function closeNeteaseRadio() {
+    ++programToken; selectedRadio.value = undefined; radioPrograms.value = []
+    radioProgramsLoading.value = radioProgramsHasMore.value = false; radioProgramsTotal.value = programOffset = 0
+  }
+  function suspendNeteaseRadioRequests() { ++listToken; ++programToken; radiosLoading.value = radioProgramsLoading.value = false }
   watch(() => profile.value?.userId, clearNeteaseRadio, { flush: 'sync' })
   watch(online, enabled => { if (!enabled) { ++listToken; ++programToken; ++operationToken; radiosLoading.value = radioProgramsLoading.value = false } }, { flush: 'sync' })
   async function loadNeteaseRadios(kind: VutronRadioListKind = 'subscribed', keywords = '', append = false) {
     if (append && (!radiosHasMore.value || radiosLoading.value)) return
     const userId = owner(), token = ++listToken
     if (!vutronPlugin.getNeteaseRadios) throw new Error('RADIO_UNSUPPORTED')
-    if (!append) query = { kind, keywords }
+    const requestedQuery = append ? query : { kind, keywords }
     radiosLoading.value = true; radioError.value = ''
     try {
-      const page = await vutronPlugin.getNeteaseRadios({ userId, ...query, offset: append ? listOffset : 0, limit: 30 })
+      const page = await vutronPlugin.getNeteaseRadios({ userId, ...requestedQuery, offset: append ? listOffset : 0, limit: 30 })
       if (token !== listToken || !valid(userId) || page.userId !== userId) return
       const seen = new Set(append ? radios.value.map(row => row.id) : [])
       radios.value = [...(append ? radios.value : []), ...page.radios.filter(row => !seen.has(row.id) && Boolean(seen.add(row.id)))]
       listOffset = page.nextOffset; radiosHasMore.value = page.hasMore; radioTotal.value = page.total
+      query = requestedQuery; radioListKind.value = query.kind; radioKeywords.value = query.keywords
     } catch (error) { if (token === listToken && valid(userId)) failed(error); throw error }
     finally { if (token === listToken) radiosLoading.value = false }
   }
   async function loadPrograms(radioId: number, append: boolean, token: number, userId: number) {
     if (!vutronPlugin.getNeteaseRadioPrograms) throw new Error('RADIO_UNSUPPORTED')
     const page = await vutronPlugin.getNeteaseRadioPrograms({ userId, radioId, offset: append ? programOffset : 0, limit: 30, ascending })
-    if (token !== programToken || !valid(userId) || page.userId !== userId) return
+    if (token !== programToken || !valid(userId) || page.userId !== userId || page.radioId !== radioId) return
     const seen = new Set(append ? radioPrograms.value.map(row => row.id) : [])
     radioPrograms.value = [...(append ? radioPrograms.value : []), ...page.programs.filter(row => !seen.has(row.id) && Boolean(seen.add(row.id)))]
     programOffset = page.nextOffset; radioProgramsHasMore.value = page.hasMore; radioProgramsTotal.value = page.total
@@ -53,6 +66,7 @@ export function createNeteaseRadio(profile: Ref<VutronProfile | undefined>, onli
       if (token !== programToken || !valid(userId) || result.userId !== userId) return
       selectedRadio.value = result.radio
       await loadPrograms(radioId, false, token, userId)
+      if (token === programToken && valid(userId)) radioAscending.value = oldestFirst
     } catch (error) { if (token === programToken && valid(userId)) failed(error); throw error }
     finally { if (token === programToken) radioProgramsLoading.value = false }
   }
@@ -97,6 +111,7 @@ export function createNeteaseRadio(profile: Ref<VutronProfile | undefined>, onli
     finally { radioPlaybackBusy.value = false }
   }
   return { radios, radioPrograms, selectedRadio, radiosLoading, radioProgramsLoading, radioMutationBusy, radioPlaybackBusy,
+    radioListKind, radioKeywords, radioAscending, closeNeteaseRadio, suspendNeteaseRadioRequests,
     radiosHasMore, radioProgramsHasMore, radioTotal, radioProgramsTotal, radioError, radioRefreshRequired,
     loadNeteaseRadios, loadMoreNeteaseRadios: () => loadNeteaseRadios(query.kind, query.keywords, true),
     openNeteaseRadio, loadMoreNeteasePrograms, setNeteaseRadioSubscription, playNeteaseProgram, clearNeteaseRadio }

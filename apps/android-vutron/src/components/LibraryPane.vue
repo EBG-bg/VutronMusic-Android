@@ -52,6 +52,7 @@ const mixedPlaylistEntries = computed(() => store.mixedPlaylists.map(p => ({
   key: p.id,
   name: p.name,
   count: p.trackCount,
+  subtitle: p.description ? `${t('mobile.common.tracks', { count: p.trackCount })} · ${p.description}` : undefined,
   createTime: p.createTime,
 })))
 const onlinePlaylistsByKey = computed(() => new Map(store.playlists.map(p => [String(store.profile?.userId || 0) + ':' + p.id, p])))
@@ -68,6 +69,12 @@ const currentRecording = computed(() => store.playback.track)
 const currentCachedIndex = computed(() => orderedCachedTracks.value.findIndex(track => isCurrentTrack(track, currentRecording.value, 'netease:' + playlistOwner.value)))
 const cacheSelection = useTrackSelection(orderedCachedTracks,trackKey,computed(() => `${props.libraryMode}:${store.profile?.userId || 0}`))
 const {active:cacheSelecting,keys:cacheSelectedKeys,selected:cacheSelected,selectedCount:cacheSelectedCount,allSelected:cacheAll,busy:cacheBatchBusy}=cacheSelection
+const modeDescriptionKey = computed(() =>
+  props.libraryMode === 'mixed' ? 'mobile.mixed.paneSubtitle'
+    : props.libraryMode === 'local' ? 'mobile.offline.deviceHint'
+    : props.libraryMode === 'offline' ? 'mobile.offline.cacheHint'
+    : ''
+)
 function closeSelection() {
   if (!cacheSelecting.value) return false
   cacheSelection.close()
@@ -78,27 +85,36 @@ defineExpose({ closeSelection })
 
 <template>
   <div class="library-pane">
-    <p v-if="libraryMode !== 'playlists'" class="library-mode-description">{{ $t(libraryMode === 'local' ? 'mobile.offline.deviceHint' : 'mobile.offline.cacheHint') }}</p>
-    <label class="search-box"><span><OriginalIcon name="search" /></span><input v-model="query" type="search" :placeholder="libraryMode === 'playlists' ? t('mobile.shellUi.searchPlaylists') : t('mobile.shellUi.searchTracks')" /></label>
+    <p v-if="modeDescriptionKey" class="library-mode-description">{{ $t(modeDescriptionKey) }}</p>
+    <label class="search-box"><span><OriginalIcon name="search" /></span><input v-model="query" type="search" :placeholder="libraryMode === 'playlists' || libraryMode === 'mixed' ? t('mobile.shellUi.searchPlaylists') : t('mobile.shellUi.searchTracks')" /></label>
     <p v-if="store.localScanLoading" class="setting-note" role="status">{{ $t('mobile.shellUi.backgroundScan') }}</p>
-    <template v-if="libraryMode === 'playlists'">
-    <PlaylistLibrary :entries="onlinePlaylistEntries" :scope="'netease:' + (store.profile?.userId || 0)" :query="libraryQuery" :loading="store.playlistsLoading" @open="openOnlinePlaylistKey">
-      <template #row-actions="{ item, placement }"><PlaylistMenuButton :playlist="onlinePlaylistsByKey.get(item.key)" :placement="placement" /></template>
-      <template #actions><button v-if="store.onlineAvailable" class="secondary-button create-playlist-button" type="button" :disabled="store.onlineMutationBusy" @click="store.openCreateOnlinePlaylist"><OriginalIcon name="plus" />{{ $t('mobile.netease.create') }}</button><button v-if="store.onlineNeedsRefresh" class="text-button" type="button" :disabled="store.onlineMutationBusy" @click="store.refreshOnlineLibrary"><OriginalIcon name="refresh" />{{ $t('mobile.netease.refresh') }}</button></template>
-    </PlaylistLibrary>
-    </template>
-    <div v-else-if="libraryMode === 'offline'" class="offline-content">
-      <template v-if="vutronPlugin.manageMixedPlaylist || store.mixedPlaylists.length">
-        <h3 class="offline-track-heading">{{ $t('mobile.mixed.title') }}</h3>
-        <PlaylistLibrary :entries="mixedPlaylistEntries" scope="mixed:device" :query="libraryQuery" :loading="store.mixedPlaylistsLoading && !mixedPlaylistEntries.length" @open="openMixedPlaylistKey">
-          <template #actions>
-            <button v-if="vutronPlugin.manageMixedPlaylist" class="secondary-button create-playlist-button" type="button" @click="openCreateMixedPlaylist()">
-              <OriginalIcon name="plus" />{{ $t('mobile.mixed.create') }}
-            </button>
-          </template>
-        </PlaylistLibrary>
-      </template>
 
+    <template v-if="libraryMode === 'playlists'">
+      <PlaylistLibrary :entries="onlinePlaylistEntries" :scope="'netease:' + (store.profile?.userId || 0)" :query="libraryQuery" :loading="store.playlistsLoading" @open="openOnlinePlaylistKey">
+        <template #row-actions="{ item, placement }"><PlaylistMenuButton :playlist="onlinePlaylistsByKey.get(item.key)" :placement="placement" /></template>
+        <template #actions><button v-if="store.onlineAvailable" class="secondary-button create-playlist-button" type="button" :disabled="store.onlineMutationBusy" @click="store.openCreateOnlinePlaylist"><OriginalIcon name="plus" />{{ $t('mobile.netease.create') }}</button><button v-if="store.onlineNeedsRefresh" class="text-button" type="button" :disabled="store.onlineMutationBusy" @click="store.refreshOnlineLibrary"><OriginalIcon name="refresh" />{{ $t('mobile.netease.refresh') }}</button></template>
+      </PlaylistLibrary>
+    </template>
+
+    <div v-else-if="libraryMode === 'mixed'" class="mixed-library-content">
+      <PlaylistLibrary v-if="mixedPlaylistEntries.length || store.mixedPlaylistsLoading" :entries="mixedPlaylistEntries" scope="mixed:device" :query="libraryQuery" :loading="store.mixedPlaylistsLoading && !mixedPlaylistEntries.length" @open="openMixedPlaylistKey">
+        <template #actions>
+          <button v-if="vutronPlugin.manageMixedPlaylist" class="secondary-button create-playlist-button" type="button" @click="openCreateMixedPlaylist()">
+            <OriginalIcon name="plus" />{{ $t('mobile.mixed.create') }}
+          </button>
+        </template>
+      </PlaylistLibrary>
+      <section v-else class="settings-card mixed-empty-card">
+        <span class="mixed-empty-icon"><OriginalIcon name="list" /></span>
+        <h3>{{ $t('mobile.mixed.empty') }}</h3>
+        <p class="setting-note">{{ $t('mobile.mixed.emptyHint') }}</p>
+        <button v-if="vutronPlugin.manageMixedPlaylist" type="button" class="primary-button" @click="openCreateMixedPlaylist()">
+          <OriginalIcon name="plus" />{{ $t('mobile.mixed.create') }}
+        </button>
+      </section>
+    </div>
+
+    <div v-else-if="libraryMode === 'offline'" class="offline-content">
       <PlaylistLibrary :entries="offlinePlaylistEntries" :scope="'netease:' + playlistOwner" :query="libraryQuery" :loading="store.cachedPlaylistsLoading && !offlinePlaylistEntries.length" removable @open="openOfflinePlaylistKey" @remove="removeOfflinePlaylistKey" />
       <h3 class="offline-track-heading">{{ $t('mobile.shellUi.cachedTracks', { count: store.cachedTracks.length }) }}</h3>
       <LocalLibrarySort v-model="libraryOrder" />
@@ -126,4 +142,25 @@ defineExpose({ closeSelection })
 
 <style scoped>
 .library-pane { display: flow-root; }
+.mixed-empty-card {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 28px 18px;
+  margin-top: 10px;
+}
+.mixed-empty-icon {
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  font-size: 22px;
+}
+.mixed-empty-card h3 { margin: 0; font-size: calc(15px * var(--ui-font-scale, 1)); font-weight: 700; }
+.mixed-empty-card .setting-note { margin: 0; max-width: 320px; }
+.mixed-empty-card .primary-button { display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; }
 </style>

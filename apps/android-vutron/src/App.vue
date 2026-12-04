@@ -94,6 +94,16 @@ const radioSurface = ref<{ handleBack(): boolean; refresh(): Promise<void> }>()
 const radioOpen = ref(false)
 const isBilibiliSource = computed(() => store.activeMusicSourceId === 'bilibili')
 const isStandaloneBilibili = computed(() => store.activeTab === 'plugins' && store.activePluginId === 'bilibili')
+const mixedSupported = computed(() => Boolean(vutronPlugin.manageMixedPlaylist || store.mixedPlaylists.length))
+const bilibiliPluginAvailable = computed(() => Boolean(store.bilibiliPlugin || musicSources.plugins.value.some(plugin => plugin.id === 'bilibili')))
+const bilibiliEnabled = computed(() => Boolean(store.bilibiliPlugin?.enabled || musicSources.sources.value.some(source => source.id === 'bilibili')))
+const libraryModes = computed<LibraryMode[]>(() => {
+  const list: LibraryMode[] = []
+  if (store.onlineAvailable) list.push('playlists')
+  if (mixedSupported.value) list.push('mixed')
+  list.push('local', 'offline')
+  return list
+})
 const pluginSurface = ref<{ handleBack(): boolean; refresh?(): Promise<void>; goRoot?(): void }>()
 const pluginViewState = ref({ isDetail: false, canGoBack: false, caption: '', loading: false })
 const pageTransitioning = ref(false)
@@ -151,13 +161,17 @@ function selectMainSource(value: string) {
   appNavigation.run(() => {
     store.closeMixedPlaylist()
     radioOpen.value = false
-    if (value.startsWith('plugin:')) {
+    if (value === 'discover:bilibili') {
+      if (bilibiliEnabled.value && musicSources.hasSource('bilibili')) store.selectMusicSource('bilibili')
+      else store.openPlugins('bilibili')
+    } else if (value.startsWith('plugin:')) {
       const id = value.slice(7)
       if (musicSources.hasSource(id)) store.selectMusicSource(id)
     } else if (value.startsWith('native:')) {
       const section = value.slice(7)
       if (section === 'netease' && !store.onlineAvailable) return
-      setLibraryMode(section === 'local' || section === 'offline' ? section : 'playlists')
+      if (section === 'mixed' && !mixedSupported.value) return
+      setLibraryMode(section === 'mixed' || section === 'local' || section === 'offline' ? section : 'playlists')
       store.selectMusicSource('', 'library')
     }
   })
@@ -220,7 +234,7 @@ const localSwipeFrame = ref<HTMLElement>()
 const localTransition = ref<'next' | 'previous'>('next')
 const navigationEnabled = () => !sidebarOpen.value && !commentTrack.value && !trackAction.value && !store.queueOpen && !tuningOpen.value && !abLoopOpen.value && !actionDialog.value && !activeAppSelect.value && !store.onlinePlaylistDialog && !mixedDialogState.value && !store.loginVisible && !appNavigation.pending.value
 const swipeContext = computed(() => !integratedSourceVisible.value && store.activeTab === 'library' && !store.selectedPlaylist && !store.selectedMixedPlaylist && !radioOpen.value ? 'library' : !integratedSourceVisible.value && store.activeTab === 'search' ? 'search' : store.activeTab === 'player' ? 'player' : 'main')
-const localTabs = computed<readonly string[]>(() => swipeContext.value === 'library' ? store.onlineAvailable ? ['playlists', 'local', 'offline'] : ['local', 'offline'] : swipeContext.value === 'search' ? nativeSearchCategories : swipeContext.value === 'player' ? playerVisual.value?.wide ? [] : ['cover', 'lyrics'] : mainTabs.value)
+const localTabs = computed<readonly string[]>(() => swipeContext.value === 'library' ? libraryModes.value : swipeContext.value === 'search' ? nativeSearchCategories : swipeContext.value === 'player' ? playerVisual.value?.wide ? [] : ['cover', 'lyrics'] : mainTabs.value)
 const swipeCurrent = computed(() => swipeContext.value === 'library' ? libraryMode.value : swipeContext.value === 'search' ? store.searchCategory : swipeContext.value === 'player' ? playerLyrics.value ? 'lyrics' : 'cover' : store.activeTab)
 type SubPageEntry = { tab: 'library'; value: LibraryMode } | { tab: 'search'; value: VutronSearchCategory } | { tab: 'player'; value: boolean }
 const subPageHistory = ref<SubPageEntry[]>([])
@@ -261,8 +275,8 @@ function navigateByPrimarySwipe(tab: Parameters<typeof store.navigateTo>[0]) {
     } else {
       pluginEntryEdge.value = undefined
       if (tab === 'library') {
-        const modes: LibraryMode[] = store.onlineAvailable ? ['playlists', 'local', 'offline'] : ['local', 'offline']
-        const target = edge === 'end' ? modes[modes.length - 1] : modes[0]
+        const modes = libraryModes.value
+        const target = edge === 'end' ? modes[modes.length - 1]! : modes[0]!
         withSuppressedSubHistory(() => { libraryMode.value = target })
       } else if (tab === 'search') {
         const target = edge === 'end' ? nativeSearchCategories[nativeSearchCategories.length - 1] : nativeSearchCategories[0]
@@ -314,7 +328,7 @@ const primaryPeekEdge = computed<'start' | 'end' | undefined>(() => {
   const from = mainTabs.value.indexOf(store.activeTab as never), to = mainTabs.value.indexOf(neighbor as never)
   return from >= 0 && to >= 0 && from !== to ? (to < from ? 'end' : 'start') : undefined
 })
-const peekLibraryMode = computed<LibraryMode>(() => primaryPeekEdge.value === 'end' ? 'offline' : primaryPeekEdge.value === 'start' ? (store.onlineAvailable ? 'playlists' : 'local') : libraryMode.value)
+const peekLibraryMode = computed<LibraryMode>(() => primaryPeekEdge.value === 'end' ? libraryModes.value[libraryModes.value.length - 1]! : primaryPeekEdge.value === 'start' ? libraryModes.value[0]! : libraryMode.value)
 const peekSearchCategory = computed<VutronSearchCategory>(() => primaryPeekEdge.value === 'end' ? nativeSearchCategories[nativeSearchCategories.length - 1] : primaryPeekEdge.value === 'start' ? nativeSearchCategories[0] : store.searchCategory)
 const peekPlayerLyrics = computed(() => primaryPeekEdge.value === 'end' ? true : primaryPeekEdge.value === 'start' ? false : playerLyrics.value)
 function startContentSwipe(event: TouchEvent) { navigationSwipe.start(event); primarySwipe.start(event) }
@@ -540,8 +554,13 @@ watch(() => store.onlineAvailable, online => {
   if (!online) radioOpen.value = false
 })
 watch(() => store.localOnly, enabled => {
-  if (enabled) { setLibraryMode(store.manualLocalOnly && (store.localTracks.length || store.localLibrary.playlists.length) ? 'local' : 'offline'); stopHeroRotation() }
-  else setLibraryMode('playlists')
+  if (enabled) {
+    stopHeroRotation()
+    if (libraryMode.value === 'mixed' && mixedSupported.value) return
+    setLibraryMode(store.manualLocalOnly && (store.localTracks.length || store.localLibrary.playlists.length) ? 'local' : 'offline')
+  } else if (libraryMode.value !== 'mixed') {
+    setLibraryMode('playlists')
+  }
 })
 watch(() => store.queueNotice, text => {
   if (noticeTimer !== undefined) clearTimeout(noticeTimer)
@@ -773,8 +792,9 @@ function handleBack(): boolean {
   if (appNavigation.intercept(() => store.navigateBack())) return true
   return store.navigateBack()
 }
-function openLibrarySection(section: 'playlists' | 'local' | 'offline') {
+function openLibrarySection(section: LibraryMode) {
   if (store.localOnly && section === 'playlists') return
+  if (section === 'mixed' && !mixedSupported.value) return
   sidebarOpen.value = false
   appNavigation.run(() => {
     store.closeMixedPlaylist()
@@ -791,6 +811,21 @@ function openRadioFromSidebar() {
     radioOpen.value = true
     store.selectMusicSource('', 'library')
   })
+}
+function openBilibiliEntry() {
+  sidebarOpen.value = false
+  appNavigation.run(() => {
+    store.closeMixedPlaylist()
+    radioOpen.value = false
+    if (bilibiliEnabled.value && musicSources.hasSource('bilibili')) store.selectMusicSource('bilibili')
+    else store.openPlugins('bilibili')
+  })
+}
+function openUpdateSettings() {
+  navigateTo('settings')
+  setTimeout(() => {
+    window.dispatchEvent(new CustomEvent('vutron-open-settings-section', { detail: 'app-update' }))
+  }, 160)
 }
 function openMixedFromSidebar(playlistId: string) {
   sidebarOpen.value = false
@@ -873,7 +908,7 @@ function previewSeek(event: Event) {
       <div v-if="!store.hasAccess" class="brand-mark original-brand"><img :src="originalBrandLogo" :alt="buildInfo.displayName" /></div>
       <div class="brand-copy">
         <h1>{{ buildInfo.displayName }}</h1>
-        <p>{{ musicSources.selected.value ? musicSources.selected.value.name : store.localOnly ? $t(networkStatusKey) : store.profile?.nickname || $t('mobile.common.mobilePlayer') }}</p>
+        <p>{{ musicSources.selected.value ? musicSources.selected.value.name : store.activeTab === 'library' && store.selectedMixedPlaylist ? $t('mobile.mixed.title') : store.activeTab === 'library' && radioOpen ? $t('mobile.radio.title') : store.localOnly ? $t(networkStatusKey) : store.profile?.nickname || $t('mobile.common.mobilePlayer') }}</p>
       </div>
       <button v-if="headerRefreshLabel" class="icon-button header-refresh" :class="{ 'is-refreshing': headerRefreshing }" type="button" :aria-label="headerRefreshing ? $t('mobile.home.refreshing') : headerRefreshLabel" :title="headerRefreshLabel" :aria-busy="headerRefreshing" :disabled="headerRefreshing" @click="refreshCurrentView"><OriginalIcon name="refresh" /></button>
     </header>
@@ -918,35 +953,37 @@ function previewSeek(event: Event) {
         <LibrarySidebarPanel v-if="sidebarOpen" :return-focus="sidebarTrigger" @close="sidebarOpen = false">
             <div class="sidebar-heading"><img :src="originalBrandLogo" alt="" /><b>{{ buildInfo.displayName }}</b><button type="button" class="icon-button" :aria-label="$t('mobile.library.closeSidebar')" @click="sidebarOpen = false"><OriginalIcon name="close" /></button></div>
             <button type="button" v-if="store.onlineAvailable" data-music-source-native="netease" @click="openLibrarySection('playlists')"><OriginalIcon name="library" />{{ $t('mobile.library.netease') }}</button>
+            <button v-if="mixedSupported" type="button" data-music-source-native="mixed" @click="openLibrarySection('mixed')"><OriginalIcon name="list" />{{ $t('mobile.mixed.title') }}</button>
             <button v-if="store.onlineAvailable" type="button" @click="openRadioFromSidebar"><OriginalIcon name="explore" />{{ $t('mobile.radio.entry') }}</button>
+            <button type="button" data-music-source-native="local" @click="openLibrarySection('local')"><OriginalIcon name="local" />{{ $t('mobile.library.allLocal') }}</button>
+            <button type="button" data-music-source-native="offline" @click="openLibrarySection('offline')"><OriginalIcon name="down" />{{ $t('mobile.offline.library') }}</button>
+            <h3 v-if="musicSources.sources.value.length || bilibiliPluginAvailable">{{ $t('mobile.plugins.sourcesSection') }}</h3>
+            <button v-for="source in musicSources.sources.value" :key="source.id" type="button" :data-music-source-id="source.id" :aria-current="store.activeMusicSourceId === source.id ? 'page' : undefined" @click="selectMainSource('plugin:' + source.id)"><OriginalIcon name="library" /><span>{{ source.name }}</span></button>
+            <button v-if="bilibiliPluginAvailable && !bilibiliEnabled" type="button" @click="openBilibiliEntry"><OriginalIcon name="play" /><span>{{ $t('mobile.bilibili.title') }}<small>{{ $t('mobile.bilibili.quickEnable') }}</small></span></button>
+            <button type="button" @click="enterPlugins"><OriginalIcon name="settings" />{{ $t('mobile.plugins.manageSources') }}</button>
+            <template v-if="mixedSupported">
+              <h3>{{ $t('mobile.mixed.title') }}</h3>
+              <button v-if="vutronPlugin.manageMixedPlaylist" type="button" @click="createMixedFromSidebar"><OriginalIcon name="plus" />{{ $t('mobile.mixed.create') }}</button>
+              <button v-for="mixed in store.mixedPlaylists" :key="mixed.id" type="button" @click="openMixedFromSidebar(mixed.id)"><OriginalIcon name="list" /><span>{{ mixed.name }}<small>{{ $t('mobile.common.tracks', { count: mixed.trackCount }) }}</small></span></button>
+            </template>
             <button v-if="store.onlineAvailable" type="button" :disabled="store.onlineMutationBusy" @click="sidebarOpen = false; store.openCreateOnlinePlaylist()"><OriginalIcon name="plus" />{{ $t('mobile.netease.create') }}</button>
             <button type="button" @click="pickFolderFromSidebar"><OriginalIcon name="folder" />{{ $t('mobile.library.chooseLocalFolder') }}</button>
             <button type="button" :disabled="store.libraryLoading" @click="importFromSidebar"><OriginalIcon name="down" />{{ $t('mobile.library.importDesktop') }}</button>
-            <button type="button" data-music-source-native="local" @click="openLibrarySection('local')"><OriginalIcon name="local" />{{ $t('mobile.library.allLocal') }}</button>
-            <button type="button" data-music-source-native="offline" @click="openLibrarySection('offline')"><OriginalIcon name="down" />{{ $t('mobile.offline.library') }}</button>
-            <h3 v-if="musicSources.sources.value.length">{{ $t('mobile.plugins.sourcesSection') }}</h3>
-            <button v-for="source in musicSources.sources.value" :key="source.id" type="button" :data-music-source-id="source.id" :aria-current="store.activeMusicSourceId === source.id ? 'page' : undefined" @click="selectMainSource('plugin:' + source.id)"><OriginalIcon name="library" /><span>{{ source.name }}</span></button>
-            <button type="button" @click="enterPlugins"><OriginalIcon name="settings" />{{ $t('mobile.plugins.manageSources') }}</button>
             <button type="button" :disabled="store.localScanLoading" @click="store.loadLocalMusic(true)"><OriginalIcon name="refresh" />{{ $t('mobile.library.scan') }}</button>
             <h3 v-if="store.localLibrary.folders.length">{{ $t('mobile.library.myLocal') }}</h3>
             <div v-for="folder in store.localLibrary.folders" :key="folder.id" class="sidebar-managed-row"><button type="button" @click="openSidebarCollection(folder)"><OriginalIcon name="folder" /><span>{{ folder.name }}<small>{{ folder.permissionGranted === false ? $t('mobile.library.reauthorize') : $t('mobile.common.tracks', { count: folder.trackCount }) }}</small></span></button><button class="icon-button collection-delete" type="button" :aria-label="$t('mobile.management.forgetFolder') + ' ' + folder.name" @click="libraryManagement.removeCollection(folder, 'forgetFolder')"><OriginalIcon name="close" /></button></div>
             <h3 v-if="store.localLibrary.playlists.length">{{ $t('mobile.library.imported') }}</h3>
             <div v-for="playlist in store.localLibrary.playlists" :key="playlist.id" class="sidebar-managed-row"><button type="button" @click="openSidebarCollection(playlist)"><OriginalIcon name="library" /><span>{{ playlist.name }}<small>{{ $t('mobile.common.tracks', { count: playlist.trackCount }) }}</small></span></button><button class="icon-button collection-delete" type="button" :aria-label="$t('mobile.management.deletePlaylist') + ' ' + playlist.name" @click="libraryManagement.removeCollection(playlist, 'deletePlaylist')"><OriginalIcon name="close" /></button></div>
-            <template v-if="vutronPlugin.manageMixedPlaylist || store.mixedPlaylists.length">
-              <h3>{{ $t('mobile.mixed.title') }}</h3>
-              <button v-if="vutronPlugin.manageMixedPlaylist" type="button" @click="createMixedFromSidebar"><OriginalIcon name="plus" />{{ $t('mobile.mixed.create') }}</button>
-              <button v-for="mixed in store.mixedPlaylists" :key="mixed.id" type="button" @click="openMixedFromSidebar(mixed.id)"><OriginalIcon name="library" /><span>{{ mixed.name }}<small>{{ $t('mobile.common.tracks', { count: mixed.trackCount }) }}</small></span></button>
-            </template>
         </LibrarySidebarPanel>
       </Transition></Teleport>
       <div ref="pageFrame" class="page-frame swipe-deck" :style="{ minHeight: transitionHeight === undefined ? undefined : transitionHeight + 'px' }" @pointerdown="startContentPointer" @touchstart.passive="startContentSwipe" @touchmove="moveContentSwipe" @touchend="endContentSwipe" @touchcancel="cancelContentSwipe" @click.capture="clickContentSwipe" @dragstart.capture="dragContentSwipe">
       <Transition name="swipe-peek" @before-leave="primarySwipe.hideCommittedPeek">
         <NavigationPeek v-if="primarySwipe.neighbor.value" :style="primarySwipe.peekStyle.value" :data-peek-tab="primarySwipe.neighbor.value">
-          <NativeHomeView v-if="!musicSources.selected.value && primarySwipe.neighbor.value === 'home'" :hero-index="heroIndex" :shelf-positions="homeShelfPositions" />
+          <NativeHomeView v-if="!musicSources.selected.value && primarySwipe.neighbor.value === 'home'" :hero-index="heroIndex" :shelf-positions="homeShelfPositions" :mixed-supported="mixedSupported" :bilibili-available="bilibiliPluginAvailable" :bilibili-enabled="bilibiliEnabled" />
           <template v-else-if="!musicSources.selected.value && primarySwipe.neighbor.value === 'library'">
-            <MusicSourceSwitcher v-if="musicSources.sources.value.length" :model-value="selectedMainSource" :sources="musicSources.sources.value" :online-available="store.onlineAvailable" />
+            <MusicSourceSwitcher v-if="musicSources.sources.value.length || bilibiliPluginAvailable" :model-value="selectedMainSource" :sources="musicSources.sources.value" :online-available="store.onlineAvailable" :show-mixed="mixedSupported" :discover-bilibili="bilibiliPluginAvailable && !bilibiliEnabled" />
             <section class="page library-page">
-              <LibraryHeader :library-mode="peekLibraryMode" />
+              <LibraryHeader :library-mode="peekLibraryMode" :mixed-supported="mixedSupported" />
               <LibraryPane :library-mode="peekLibraryMode" :query="query" :filter="libraryQuery" :local-batch-actions="localBatchActions" :cache-batch-actions="cacheBatchActions" />
             </section>
           </template>
@@ -958,13 +995,13 @@ function previewSeek(event: Event) {
       </Transition>
       <Transition :name="transitionName" @before-leave="preserveTransitionSpace" @before-enter="primarySwipe.prepareEnter" @enter="preparePageEnter" @after-enter="finishPageTransition">
       <div :key="pageKey" class="page-stage" data-slide-active :data-page-key="pageKey" :data-swiping="primarySwipe.holding.value ? '' : undefined" :style="pageSwipeStyle">
-      <MusicSourceSwitcher v-if="store.activeTab === 'library' && musicSources.sources.value.length && !store.selectedMixedPlaylist && !radioOpen && (!integratedSourceVisible || !pluginViewState.isDetail)" :model-value="selectedMainSource" :sources="musicSources.sources.value" :online-available="store.onlineAvailable" @select="selectMainSource" @manage="enterPlugins" />
-      <BilibiliLibraryView v-if="integratedSourceVisible && isBilibiliSource" :key="'bili:' + store.activeTab" ref="pluginSurface" integrated :section="integratedSection" :local-only="store.manualLocalOnly || !store.networkConnected" @view-state="pluginViewState = $event" @back="handleBack" @manage="enterPlugins" />
+      <MusicSourceSwitcher v-if="store.activeTab === 'library' && (musicSources.sources.value.length || bilibiliPluginAvailable) && !store.selectedMixedPlaylist && !radioOpen && (!integratedSourceVisible || !pluginViewState.isDetail)" :model-value="selectedMainSource" :sources="musicSources.sources.value" :online-available="store.onlineAvailable" :show-mixed="mixedSupported" :discover-bilibili="bilibiliPluginAvailable && !bilibiliEnabled" @select="selectMainSource" @manage="enterPlugins" />
+      <BilibiliLibraryView v-if="integratedSourceVisible && isBilibiliSource" :key="'bili:' + store.activeTab" ref="pluginSurface" integrated :section="integratedSection" :local-only="store.manualLocalOnly || !store.networkConnected" @view-state="pluginViewState = $event" @back="handleBack" @manage="enterPlugins" @open-favorites="navigateTo('library')" />
       <PluginLibraryView v-else-if="integratedSourceVisible" :key="musicSources.selectionKey.value + ':' + store.activeTab" ref="pluginSurface" :plugin-id="store.activeMusicSourceId" integrated :section="integratedSection" :entry-edge="pluginEntryEdge?.tab === store.activeTab ? pluginEntryEdge.edge : undefined" :local-only="store.manualLocalOnly || !store.networkConnected" @consume-entry-edge="pluginEntryEdge = undefined" @view-state="pluginViewState = $event" @back="handleBack" @manage="enterPlugins" @open-source="openPluginSource" @play="playFromPlugin" @next="store.queuePlugin($event, 'next')" @append="store.queuePlugin($event, 'append')" @radio-trash="store.pluginRadioTrash" />
       <PluginManagerView v-else-if="store.activeTab === 'plugins' && !store.activePluginId" ref="pluginSurface" :local-only="store.manualLocalOnly || !store.networkConnected" :account-target="playbackAccountTarget" @consume-account-target="playbackAccountTarget = undefined" @open="openManagedLibrary" @back="store.navigateBack" />
       <BilibiliLibraryView v-else-if="isStandaloneBilibili" ref="pluginSurface" :local-only="store.manualLocalOnly || !store.networkConnected" @back="store.navigateBack" @manage="store.openPlugins()" />
       <PluginLibraryView v-else-if="store.activeTab === 'plugins'" :key="store.activePluginId" ref="pluginSurface" :plugin-id="store.activePluginId" :local-only="store.manualLocalOnly || !store.networkConnected" @back="store.navigateBack" @manage="store.openPlugins()" @open-source="openPluginSource" @play="playFromPlugin" @next="store.queuePlugin($event, 'next')" @append="store.queuePlugin($event, 'append')" @radio-trash="store.pluginRadioTrash" />
-      <NativeHomeView v-else-if="store.activeTab === 'home'" :hero-index="heroIndex" :shelf-positions="homeShelfPositions" @navigate="navigateTo" @refresh="refreshCurrentView" @hero="clickHero" @hero-select="selectHero" @hero-move="moveHero($event); startHeroRotation()" @menu="openTrackMenu($event)" />
+      <NativeHomeView v-else-if="store.activeTab === 'home'" :hero-index="heroIndex" :shelf-positions="homeShelfPositions" :mixed-supported="mixedSupported" :bilibili-available="bilibiliPluginAvailable" :bilibili-enabled="bilibiliEnabled" @navigate="navigateTo" @refresh="refreshCurrentView" @hero="clickHero" @hero-select="selectHero" @hero-move="moveHero($event); startHeroRotation()" @menu="openTrackMenu($event)" @open-mixed="openLibrarySection('mixed')" @open-radio="openRadioFromSidebar" @open-bilibili="openBilibiliEntry" />
 
       <section v-else-if="store.activeTab === 'search'" class="page search-page">
         <NativeSearchHeader :swipe-position="navigationSwipe.position.value" :swiping="navigationSwipe.holding.value" @submit="submitSearch" @category="navigateSurface" />
@@ -1006,7 +1043,7 @@ function previewSeek(event: Event) {
         <MixedPlaylistView v-if="store.selectedMixedPlaylist" ref="mixedSurface" @back="handleBack" @menu="openTrackMenu" @open-sources="enterPlugins" />
         <NeteaseRadioView v-else-if="radioOpen" ref="radioSurface" @back="handleBack" />
         <template v-else>
-          <LibraryHeader :library-mode="libraryMode" :position="navigationSwipe.position.value" :swiping="navigationSwipe.holding.value" @navigate="navigateSurface" />
+          <LibraryHeader :library-mode="libraryMode" :position="navigationSwipe.position.value" :swiping="navigationSwipe.holding.value" :mixed-supported="mixedSupported" @navigate="navigateSurface" @open-radio="openRadioFromSidebar" />
           <div ref="localSwipeFrame" class="swipe-deck library-swipe-deck">
             <Transition name="swipe-peek" @before-leave="navigationSwipe.hideCommittedPeek">
               <NavigationPeek v-if="libraryNeighbor" :style="navigationSwipe.peekStyle.value" :data-peek-tab="libraryNeighbor">
@@ -1110,7 +1147,7 @@ function previewSeek(event: Event) {
         <SideNavItem variant="mobile" type="button" :active="store.activeTab === 'settings' || store.activeTab === 'about'" @click="navigateTo('settings')"><span><OriginalIcon name="settings" /></span><small class="bottom-nav-full-label">{{ $t('nav.settings') }}</small><small class="bottom-nav-compact-label">{{ $t('mobile.shellUi.navCompactSettings') }}</small></SideNavItem>
       </nav>
     </template>
-    <AppUpdateNotice />
+    <AppUpdateNotice @open-settings="openUpdateSettings" />
     <Teleport to="body"><Transition name="tuning-sheet" :duration="reducedMotion ? 0 : { enter: 320, leave: 240 }"><PlaybackTuningSheet v-if="tuningOpen" :return-focus="tuningTrigger" @close="tuningOpen = false" /></Transition></Teleport>
     <Teleport to="body"><Transition name="tuning-sheet" :duration="reducedMotion ? 0 : { enter: 320, leave: 240 }"><AbLoopSheet v-if="abLoopOpen" :return-focus="abLoopTrigger" @close="abLoopOpen = false" @changed="abLoopEnabled = $event" /></Transition></Teleport>
     <ActionDialog />

@@ -1064,7 +1064,7 @@ public final class AndroidPlaybackService extends Service {
 
     private void failPlayer(Intent failedRequest, int token, PlaybackFailure failure, boolean sourceFailure, String observedRelay) {
         if (destroyed || token != generation || failedRequest != playerRequest) return;
-        if (remotePlayback && (failure.networkUnreachable || "timeout".equals(failure.code))) {
+        if (remotePlayback && failure.networkUnreachable && !isPluginMediaAttempt(failedRequest)) {
             MusicConnectivity.reportUnreachable(this, playerNetwork);
             publishError(failure);
             return;
@@ -1075,6 +1075,11 @@ public final class AndroidPlaybackService extends Service {
         } else if (failedRequest == null || !retryFailedSource(failedRequest, token, failure, sourceFailure)) publishError(failure);
     }
 
+    private static boolean relayNetworkUnreachable(String status) {
+        return status.startsWith("relay=failed, ") && (status.endsWith(", dns")
+                || status.endsWith(", connection_timeout") || status.endsWith(", network_unreachable"));
+    }
+
     private void diagnosePluginFailure(Intent failed, PlaybackFailure failure, boolean sourceFailure, String observedRelay) {
         final int attempt = failed.getIntExtra("pluginMediaAttempt", 1);
         final int total = Math.max(attempt, failed.getIntExtra("pluginMediaTotal", attempt));
@@ -1083,7 +1088,13 @@ public final class AndroidPlaybackService extends Service {
                 && attempt < total && MusicConnectivity.available(this) && PluginMedia.networkAllowed(this, trackMetadata);
         final String history = failed.getStringExtra("pluginMediaHistory");
         final PlaybackFailure fallback = failure.withRelayReason(observedRelay).atAttempt(attempt, total, observedRelay).afterAttempts(history);
+        if (relayNetworkUnreachable(observedRelay)) {
+            MusicConnectivity.reportUnreachable(this, playerNetwork);
+            publishError(PlaybackFailure.of("network").afterAttempts(fallback.diagnostic));
+            return;
+        }
         if (!retry && !observedRelay.isEmpty()) { publishError(fallback); return; }
+        final MusicConnectivity.Request failedNetwork = playerNetwork;
         final JSONObject selected = trackMetadata; // PlaybackRequest takes its own copy before resolving.
         final boolean autoPlay = desiredPlayback;
         persistPosition();
@@ -1095,9 +1106,20 @@ public final class AndroidPlaybackService extends Service {
         publish();
         urlTask = urlWorker.submit(() -> {
             PlaybackFailure detailed = fallback;
+            String relay = observedRelay;
             if (observedRelay.isEmpty()) {
-                String relay = EmbeddedSources.mediaStatus(failed.getStringExtra("url"));
+                relay = EmbeddedSources.mediaStatus(failed.getStringExtra("url"));
                 detailed = failure.withRelayReason(relay).atAttempt(attempt, total, relay).afterAttempts(history);
+            }
+            if (relayNetworkUnreachable(relay)) {
+                PlaybackFailure unreachable = PlaybackFailure.of("network").afterAttempts(detailed.diagnostic);
+                progressHandler.post(() -> {
+                    if (finishUrlLookup(recoveryToken)) {
+                        MusicConnectivity.reportUnreachable(this, failedNetwork);
+                        publishError(unreachable);
+                    }
+                });
+                return;
             }
             if (retry && !Thread.currentThread().isInterrupted()) try {
                 PluginMedia.requireOnline(this, selected);
@@ -1119,7 +1141,7 @@ public final class AndroidPlaybackService extends Service {
     }
 
     private boolean retryFailedSource(Intent failedRequest, int failedToken, PlaybackFailure failure, boolean sourceFailure) {
-        if (remotePlayback && (failure.networkUnreachable || "timeout".equals(failure.code))) {
+        if (remotePlayback && failure.networkUnreachable) {
             MusicConnectivity.reportUnreachable(this, playerNetwork);
             return false;
         }

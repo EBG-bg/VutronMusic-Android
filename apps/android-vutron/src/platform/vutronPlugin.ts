@@ -225,6 +225,10 @@ export interface VutronMusicPlugin extends Plugin {
   getNeteaseRadioProgram?(options: { userId: number; programId: number }): Promise<{ userId: number; program: VutronRadioProgram }>
   setNeteaseRadioSubscription?(options: { userId: number; radioId: number; subscribed: boolean }): Promise<VutronRadioSubscription>
   getMixedPlaylists?(): Promise<{ playlists: VutronMixedPlaylist[] }>
+  getProcessExitDiagnostics?(options?: { limit?: number }): Promise<{ supported: boolean; lastRendererExit?: { timestamp: number; crashed: boolean; priority: number }; entries: Array<{
+    timestamp: number; reasonCode: number; reason: 'crash' | 'native_crash' | 'anr' | 'low_memory' | 'signal' | 'user_requested' | 'permission_change' | 'other'
+    status: number; importance: number; pssKb: number; rssKb: number; mainProcess: boolean
+  }> }>
   getMixedPlaylistTracks?(options: { playlistId: string; offset?: number; limit?: number; expectedRevision?: number }): Promise<VutronMixedPlaylistPage>
   manageMixedPlaylist?(options: VutronMixedMutation): Promise<VutronMixedMutationResult>
   playMixedPlaylist?(options: { playlistId: string; expectedRevision: number; entryId: string; position?: number }): Promise<void>

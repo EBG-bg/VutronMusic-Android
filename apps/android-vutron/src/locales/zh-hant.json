@@ -861,7 +861,10 @@
     "availability_source_unavailable": "來源未安裝或已停用",
     "availability_account_changed": "來源帳號已切換，需切回原帳號或重新加入",
     "availability_needs_relink": "從備份還原後缺少播放資訊，去原來源再加入一次即可補齊（會保留目前位置）",
-    "availability_cached_only": "來自離線歌單快照，僅可播已快取音訊"
+    "availability_cached_only": "來自離線歌單快照，僅可播已快取音訊",
+    "quickSubtitle": "跨源混排",
+    "paneSubtitle": "把網易雲、本機音樂、Bilibili 和各音源的歌曲收進同一份歌單。",
+    "playAll": "播放全部"
   },
   "mixedErrors": {
     "MIXED_CONFLICT": "歌單已被其他改動更新，請重新載入後再試",
@@ -926,7 +929,16 @@
     "playNext": "下一首播放",
     "appendQueue": "加到佇列末尾",
     "openMixed": "整合歌單",
-    "searchUnsupported": "Bilibili 來源目前支援查看自己或依 UID 查看公開收藏夾音訊，暫不提供站內搜尋。"
+    "searchUnsupported": "Bilibili 來源目前支援查看自己或依 UID 查看公開收藏夾音訊，暫不提供站內搜尋。",
+    "quickReady": "收藏夾音訊",
+    "quickEnable": "點擊開啟",
+    "accountToggle": "帳號選項",
+    "lookupToggle": "按 UID 查公開收藏",
+    "viewingOwner": "正在查看 UID {id} 的公開收藏",
+    "playAll": "播放全部",
+    "playNow": "立即播放",
+    "goFavorites": "前往收藏夾",
+    "partsBadge": "分 P"
   },
   "bilibiliErrors": {
     "loginRequired": "請先掃碼登入 Bilibili（公開收藏也可以直接輸入 UP 主 UID 查看）",
@@ -976,7 +988,13 @@
     "addToMixed": "加入整合歌單",
     "playNext": "下一首播放",
     "appendQueue": "加到佇列末尾",
-    "retry": "重試"
+    "retry": "重試",
+    "quickSubtitle": "訂閱與播客",
+    "backToList": "返回電台列表",
+    "playFirst": "開始收聽",
+    "playNow": "立即播放",
+    "showDesc": "展開簡介",
+    "hideDesc": "收起簡介"
   },
   "radioErrors": {
     "loginRequired": "請先登入網易雲帳號",
@@ -1009,7 +1027,15 @@
     "reinstallNotice": "這個版本無法在保留資料下直接覆蓋安裝，也不會自動刪資料。請先到上方「備份與還原」匯出資料，再把安裝包匯出到手機目錄，解除安裝目前版本後手動安裝。",
     "backupReminder": "跨通道或降級操作無法保證資料無損保留，操作前強烈建議先到上方「備份與還原」匯出一份最新備份。",
     "compatibility_LOWER_OR_EQUAL_VERSION_CODE": "目標建置號低於或等於目前手機安裝版本，Android 系統不允許直接覆蓋安裝。",
-    "compatibility_DATA_COMPATIBILITY_UNKNOWN": "目前無法確認舊版本能否安全讀取現有新資料結構，必須先備份再解除安裝重裝。"
+    "compatibility_DATA_COMPATIBILITY_UNKNOWN": "目前無法確認舊版本能否安全讀取現有新資料結構，必須先備份再解除安裝重裝。",
+    "openSettings": "前往更新設定",
+    "goBackup": "先去備份資料",
+    "channelHint_stable": "跟隨正式發布版本，適合日常穩定使用。",
+    "channelHint_preview": "提前體驗新功能測試版；跨通道切換或回退時可能需要先備份再解除安裝重裝。",
+    "reinstallStepsTitle": "解除安裝重裝步驟",
+    "reinstallStep1": "先在上方「備份與還原」匯出目前歌單與設定。",
+    "reinstallStep2": "下載校驗完成後，將安裝包匯出到手機目錄。",
+    "reinstallStep3": "解除安裝目前版本，再手動安裝匯出的 APK 並匯入備份。"
   },
   "updateWarnings": {
     "PREVIEW_UNSTABLE": "預覽版包含還在測試的新改動，穩定性不如正式版。",
