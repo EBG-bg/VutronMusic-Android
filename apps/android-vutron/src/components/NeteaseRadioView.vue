@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAndroidShellStore } from '../stores/androidShell'
 import type { VutronRadio, VutronRadioListKind, VutronRadioProgram } from '../platform/radioTypes'
@@ -19,10 +19,12 @@ const emit = defineEmits<{ back: [] }>()
 const store = useAndroidShellStore()
 const { t } = useI18n()
 
-const activeKind = ref<VutronRadioListKind>('subscribed')
+const searchPanelOpen = ref(false)
 const searchKeywords = ref('')
-const submittedKeywords = ref('')
-const oldestFirst = ref(false)
+const activeKind = computed<VutronRadioListKind>(() => searchPanelOpen.value ? 'search' : store.radioListKind)
+const oldestFirst = computed(() => store.radioAscending)
+const visibleRadios = computed(() => searchPanelOpen.value && store.radioListKind !== 'search' ? [] : store.radios)
+const visibleHasMore = computed(() => searchPanelOpen.value && store.radioListKind !== 'search' ? false : store.radiosHasMore)
 const descExpanded = ref(false)
 const menuProgram = ref<VutronRadioProgram>()
 const menuPanel = ref<HTMLElement>()
@@ -40,33 +42,35 @@ useSheetDrag(menuPanel, { close: closeMenu, enabled: () => menuOpen() && !action
 function closeMenu() { menuProgram.value = undefined }
 
 async function loadDirectory(kind: VutronRadioListKind = activeKind.value) {
-  activeKind.value = kind
-  if (!store.onlineAvailable) return
   if (kind === 'search') {
-    const q = submittedKeywords.value.trim()
-    if (!q) { store.radios = []; store.radiosHasMore = false; store.radioTotal = 0; return }
+    searchPanelOpen.value = true
+    const q = searchKeywords.value.trim() || store.radioKeywords.trim()
+    if (!q || !store.onlineAvailable) return
+    searchKeywords.value = q
     try { await store.loadNeteaseRadios('search', q) } catch { /* radioError exposed */ }
     return
   }
+  searchPanelOpen.value = false
+  if (!store.onlineAvailable) return
   try { await store.loadNeteaseRadios(kind) } catch { /* radioError exposed */ }
 }
 
 async function submitSearch() {
-  submittedKeywords.value = searchKeywords.value.trim()
-  if (!submittedKeywords.value) return
-  await loadDirectory('search')
+  const q = searchKeywords.value.trim()
+  if (!q || !store.onlineAvailable) return
+  searchPanelOpen.value = true
+  try { await store.loadNeteaseRadios('search', q) } catch { /* radioError exposed */ }
 }
 
 async function openRadio(radio: VutronRadio) {
   descExpanded.value = false
-  try { await store.openNeteaseRadio(radio.id, oldestFirst.value) } catch { /* radioError exposed */ }
+  try { await store.openNeteaseRadio(radio.id, store.radioAscending) } catch { /* radioError exposed */ }
 }
 
 async function toggleOrder() {
   const radio = store.selectedRadio
   if (!radio || store.radioProgramsLoading) return
-  oldestFirst.value = !oldestFirst.value
-  try { await store.openNeteaseRadio(radio.id, oldestFirst.value) } catch { /* radioError exposed */ }
+  try { await store.openNeteaseRadio(radio.id, !store.radioAscending) } catch { /* radioError exposed */ }
 }
 
 async function toggleSubscription(radio: VutronRadio) {
@@ -74,7 +78,7 @@ async function toggleSubscription(radio: VutronRadio) {
 }
 
 async function refreshListAfterSync() {
-  try { await store.loadNeteaseRadios(activeKind.value, submittedKeywords.value) } catch { /* radioError exposed */ }
+  try { await store.loadNeteaseRadios(store.radioListKind, store.radioKeywords) } catch { /* radioError exposed */ }
 }
 
 async function playProgram(program: VutronRadioProgram) {
@@ -98,12 +102,13 @@ function addProgramToMixed(program: VutronRadioProgram) {
 function handleBack(): boolean {
   if (menuProgram.value) { closeMenu(); return true }
   if (store.selectedRadio) {
-    store.selectedRadio = undefined
-    store.radioPrograms = []
-    store.radioProgramsHasMore = false
-    store.radioProgramsTotal = 0
+    store.closeNeteaseRadio()
     store.radioError = ''
     descExpanded.value = false
+    return true
+  }
+  if (searchPanelOpen.value && store.radioListKind !== 'search') {
+    searchPanelOpen.value = false
     return true
   }
   return false
@@ -111,7 +116,9 @@ function handleBack(): boolean {
 
 async function refresh() {
   if (store.selectedRadio) {
-    try { await store.openNeteaseRadio(store.selectedRadio.id, oldestFirst.value) } catch { /* radioError exposed */ }
+    try { await store.openNeteaseRadio(store.selectedRadio.id, store.radioAscending) } catch { /* radioError exposed */ }
+  } else if (activeKind.value === 'search') {
+    await submitSearch()
   } else {
     await loadDirectory(activeKind.value)
   }
@@ -120,15 +127,21 @@ async function refresh() {
 defineExpose({ handleBack, refresh })
 
 watch(() => store.onlineAvailable, online => {
-  if (online && !store.radios.length && !store.radiosLoading) {
+  if (online && !store.radios.length && !store.radiosLoading && activeKind.value !== 'search') {
     void loadDirectory(activeKind.value)
   }
 })
 
 onMounted(() => {
-  if (store.onlineAvailable && !store.selectedRadio && !store.radios.length) {
-    void loadDirectory(activeKind.value)
+  searchKeywords.value = store.radioKeywords
+  if (store.radioListKind === 'search') searchPanelOpen.value = true
+  if (store.onlineAvailable && !store.selectedRadio && !store.radios.length && store.radioListKind !== 'search') {
+    void loadDirectory(store.radioListKind)
   }
+})
+
+onUnmounted(() => {
+  store.suspendNeteaseRadioRequests()
 })
 
 const emptyMessage = computed(() => {
@@ -236,9 +249,9 @@ const emptyMessage = computed(() => {
         <button type="submit" :disabled="store.radiosLoading || !searchKeywords.trim()">{{ $t('mobile.radio.searchButton') }}</button>
       </form>
 
-      <p v-if="store.radiosLoading && !store.radios.length" class="setting-note" role="status">{{ $t('mobile.plugins.loading') }}</p>
-      <div v-if="store.radios.length" class="playlist-grid radio-grid">
-        <button v-for="radio in store.radios" :key="radio.id" type="button" class="playlist-card" @click="openRadio(radio)">
+      <p v-if="store.radiosLoading && !visibleRadios.length" class="setting-note" role="status">{{ $t('mobile.plugins.loading') }}</p>
+      <div v-if="visibleRadios.length" class="playlist-grid radio-grid">
+        <button v-for="radio in visibleRadios" :key="radio.id" type="button" class="playlist-card" @click="openRadio(radio)">
           <span class="cover-wrap"><CoverImage v-if="radio.picLocalUri || radio.picUrl" :src="radio.picLocalUri || radio.picUrl" :remote-src="radio.picUrl" alt="" /><span v-else class="cover-fallback"><OriginalIcon name="explore" /></span></span>
           <span class="playlist-copy">
             <b>{{ radio.name }}</b>
@@ -247,7 +260,7 @@ const emptyMessage = computed(() => {
         </button>
       </div>
       <div v-else-if="!store.radiosLoading && !localizedError" class="empty-state">{{ emptyMessage }}</div>
-      <button v-if="store.radiosHasMore" type="button" class="load-more-button" :disabled="store.radiosLoading" @click="store.loadMoreNeteaseRadios()">{{ store.radiosLoading ? $t('mobile.plugins.loading') : $t('mobile.radio.loadMore') }}</button>
+      <button v-if="visibleHasMore" type="button" class="load-more-button" :disabled="store.radiosLoading" @click="store.loadMoreNeteaseRadios()">{{ store.radiosLoading ? $t('mobile.plugins.loading') : $t('mobile.radio.loadMore') }}</button>
     </template>
 
     <!-- Program Action Sheet -->
@@ -298,7 +311,7 @@ const emptyMessage = computed(() => {
 .radio-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 14px; }
 .radio-play-first { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding-inline: 18px; }
 .radio-sort-btn { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
-.radio-badge { display: inline-flex; padding: 2px 6px; border-radius: 6px; background: var(--surface); border: 1px solid var(--line); font-size: calc(10px * var(--ui-font-scale, 1)); }
+.radio-badge { display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 6px; background: var(--surface); border: 1px solid var(--line); font-size: calc(10px * var(--ui-font-scale, 1)); white-space: nowrap; flex-shrink: 0; }
 .radio-program-row { display: flex; align-items: center; gap: 6px; }
 .radio-program-row.disabled { opacity: .55; }
 .radio-program-main { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 10px; border: 0; background: transparent; color: inherit; text-align: left; padding: 6px 2px; font: inherit; }

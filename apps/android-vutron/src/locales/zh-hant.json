@@ -360,7 +360,28 @@
     "notice": "第三方聲明",
     "thirdParty": "第三方完整授權文字",
     "loading": "正在讀取本機文字…",
-    "documentFailed": "本機文字讀取失敗，請返回後重試。"
+    "documentFailed": "本機文字讀取失敗，請返回後重試。",
+    "diagnosticsTitle": "最近退出原因",
+    "diagnosticsHint": "僅顯示系統記錄的程序退出原因、時間與記憶體佔用，不含帳號資訊、網址或原始日誌。",
+    "diagnosticsLoading": "正在讀取最近退出記錄…",
+    "diagnosticsUnsupported": "目前系統不支援讀取應用程式退出歷史。",
+    "diagnosticsEmpty": "暫無可讀的退出記錄（不代表未發生異常）。",
+    "diagnosticsUnavailable": "讀取退出記錄失敗，請稍後重試。",
+    "diagnosticsRefresh": "重新讀取",
+    "diagnosticsRendererTitle": "最近頁面渲染程序退出",
+    "diagnosticsRendererCrashed": "渲染程序異常崩潰",
+    "diagnosticsRendererKilled": "渲染程序被系統回收",
+    "diagnosticsMainProcess": "主程序",
+    "diagnosticsSubProcess": "子程序",
+    "diagnosticsMemory": "PSS {pss} · RSS {rss}",
+    "exitReason_crash": "應用程式異常崩潰",
+    "exitReason_native_crash": "原生層崩潰",
+    "exitReason_anr": "無回應 (ANR)",
+    "exitReason_low_memory": "記憶體不足被系統清理",
+    "exitReason_signal": "被系統訊號終止",
+    "exitReason_user_requested": "使用者主動關閉",
+    "exitReason_permission_change": "權限變更導致重啟",
+    "exitReason_other": "其他退出原因"
   },
   "netease": {
     "create": "新增歌單",
@@ -864,7 +885,19 @@
     "availability_cached_only": "來自離線歌單快照，僅可播已快取音訊",
     "quickSubtitle": "跨源混排",
     "paneSubtitle": "把網易雲、本機音樂、Bilibili 和各音源的歌曲收進同一份歌單。",
-    "playAll": "播放全部"
+    "playAll": "播放全部",
+    "sortLabel": "歌曲排序",
+    "sort_custom": "自訂順序",
+    "sort_title": "按歌名",
+    "sort_artist": "按歌手",
+    "sort_album": "按專輯",
+    "sort_duration": "按時長",
+    "sort_added": "按加入時間",
+    "sort_source": "按來源",
+    "sortAsc": "正序",
+    "sortDesc": "倒序",
+    "reorderResetCustomHint": "已切回自訂順序以調整條目位置",
+    "refreshFailedHint": "修改已儲存，但重新整理歌單內容失敗，請點重新載入取得最新列表。"
   },
   "mixedErrors": {
     "MIXED_CONFLICT": "歌單已被其他改動更新，請重新載入後再試",
@@ -884,7 +917,9 @@
     "MIXED_BUSY": "上一個整合歌單操作還沒完成，請稍候再試",
     "MIXED_UNSUPPORTED": "目前版本暫不支援整合歌單",
     "MIXED_PLAY_CANCELLED": "已取消本次播放",
-    "MIXED_OPERATION_FAILED": "整合歌單操作未能完成"
+    "MIXED_OPERATION_FAILED": "整合歌單操作未能完成",
+    "REQUEST_TIMEOUT": "請求逾時，請稍後重試",
+    "REQUEST_BUSY": "目前請求較忙，請稍後再試"
   },
   "bilibili": {
     "title": "Bilibili 收藏",
@@ -956,7 +991,9 @@
     "busy": "正在處理上一筆操作，請稍候",
     "sourceMismatch": "曲目來源或目前帳號狀態已經變了，請重新整理後重試",
     "pluginDisabled": "Bilibili 收藏來源目前是關閉狀態",
-    "unsupported": "目前原生版本暫不支援該操作"
+    "unsupported": "目前原生版本暫不支援該操作",
+    "requestTimeout": "Bilibili 請求逾時，請稍後重試",
+    "requestBusy": "Bilibili 目前請求較忙，請稍後再試"
   },
   "radio": {
     "title": "網易雲電台 / 播客",
@@ -1004,7 +1041,10 @@
     "requestFailed": "電台讀取失敗，請重試",
     "audioUnavailable": "這期節目缺少可播放音訊",
     "unsupported": "目前原生版本暫不支援網易雲電台",
-    "invalidParams": "電台請求參數不對"
+    "invalidParams": "電台請求參數不對",
+    "responseInvalid": "電台資料讀取失敗，請重試",
+    "requestTimeout": "電台請求逾時，請稍後重試",
+    "requestBusy": "電台目前請求較忙，請稍後再試"
   },
   "updatePreview": {
     "channelLabel": "更新通道",

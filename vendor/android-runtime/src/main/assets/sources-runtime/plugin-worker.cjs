@@ -7,13 +7,14 @@ const pending = new Map();
 let sequence = 0;
 let plugin;
 const timers = new Set();
+const callScope = new (require('async_hooks').AsyncLocalStorage)();
 
 function rpc(operation, values = {}) {
   const requestId = ++sequence;
   const promise = new Promise((resolve, reject) => {
     const timer = setTimeout(() => { pending.delete(requestId); reject(new Error('Plugin platform request timed out')); }, 20000);
     pending.set(requestId, { resolve, reject, timer });
-    parentPort.postMessage({ type: 'API_REQUEST', requestId, operation, ...values });
+    parentPort.postMessage({ type: 'API_REQUEST', requestId, callId: callScope.getStore(), operation, ...values });
   });
   // Top-level plugins commonly start asynchronous store/db initialization.
   // Attach a handler now; LOAD_DONE waits until those jobs and their callbacks settle.
@@ -82,7 +83,7 @@ parentPort.on('message', async message => {
   } else if (message.type === 'CALL') {
     try {
       if (!plugin || typeof plugin[message.method] !== 'function') throw new Error('Plugin method is unavailable');
-      const result = await plugin[message.method](message.params || {});
+      const result = await callScope.run(message.cancellableRead ? message.callId : undefined, () => plugin[message.method](message.params || {}));
       parentPort.postMessage({ type: 'RESULT', callId: message.callId, result });
     } catch (error) { parentPort.postMessage({ type: 'RESULT', callId: message.callId, error: { message: String(error.message || 'Plugin call failed'), code: String(error.code || '') } }); }
   }

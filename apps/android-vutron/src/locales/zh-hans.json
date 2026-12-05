@@ -360,7 +360,28 @@
     "notice": "第三方声明",
     "thirdParty": "第三方完整许可文本",
     "loading": "正在读取本地文本…",
-    "documentFailed": "本地文本读取失败，请返回后重试。"
+    "documentFailed": "本地文本读取失败，请返回后重试。",
+    "diagnosticsTitle": "最近退出原因",
+    "diagnosticsHint": "仅展示系统记录的进程退出原因、时间与内存占用，不含账号信息、网址或原始日志。",
+    "diagnosticsLoading": "正在读取最近退出记录…",
+    "diagnosticsUnsupported": "当前系统不支持读取应用退出历史。",
+    "diagnosticsEmpty": "暂无可读的退出记录（不代表未发生异常）。",
+    "diagnosticsUnavailable": "读取退出记录失败，请稍后重试。",
+    "diagnosticsRefresh": "重新读取",
+    "diagnosticsRendererTitle": "最近页面渲染进程退出",
+    "diagnosticsRendererCrashed": "渲染进程异常崩溃",
+    "diagnosticsRendererKilled": "渲染进程被系统回收",
+    "diagnosticsMainProcess": "主进程",
+    "diagnosticsSubProcess": "子进程",
+    "diagnosticsMemory": "PSS {pss} · RSS {rss}",
+    "exitReason_crash": "应用异常崩溃",
+    "exitReason_native_crash": "原生层崩溃",
+    "exitReason_anr": "无响应 (ANR)",
+    "exitReason_low_memory": "内存不足被系统清理",
+    "exitReason_signal": "被系统信号终止",
+    "exitReason_user_requested": "用户主动关闭",
+    "exitReason_permission_change": "权限变更导致重启",
+    "exitReason_other": "其他退出原因"
   },
   "netease": {
     "create": "新建歌单",
@@ -864,7 +885,19 @@
     "availability_cached_only": "来自离线歌单快照，仅可播已缓存音频",
     "quickSubtitle": "跨源混排",
     "paneSubtitle": "把网易云、本机音乐、Bilibili 和各音源的歌曲收进同一份歌单。",
-    "playAll": "播放全部"
+    "playAll": "播放全部",
+    "sortLabel": "歌曲排序",
+    "sort_custom": "自定义顺序",
+    "sort_title": "按歌名",
+    "sort_artist": "按歌手",
+    "sort_album": "按专辑",
+    "sort_duration": "按时长",
+    "sort_added": "按加入时间",
+    "sort_source": "按来源",
+    "sortAsc": "正序",
+    "sortDesc": "倒序",
+    "reorderResetCustomHint": "已切回自定义顺序以调整条目位置",
+    "refreshFailedHint": "修改已保存，但刷新歌单内容失败，请点重新加载获取最新列表。"
   },
   "mixedErrors": {
     "MIXED_CONFLICT": "歌单已被其他改动更新，请重新载入后再试",
@@ -884,7 +917,9 @@
     "MIXED_BUSY": "上一个整合歌单操作还没完成，请稍候再试",
     "MIXED_UNSUPPORTED": "当前版本暂不支持整合歌单",
     "MIXED_PLAY_CANCELLED": "已取消本次播放",
-    "MIXED_OPERATION_FAILED": "整合歌单操作未能完成"
+    "MIXED_OPERATION_FAILED": "整合歌单操作未能完成",
+    "REQUEST_TIMEOUT": "请求超时，请稍后重试",
+    "REQUEST_BUSY": "当前请求较忙，请稍后再试"
   },
   "bilibili": {
     "title": "Bilibili 收藏",
@@ -956,7 +991,9 @@
     "busy": "正在处理上一条操作，请稍等",
     "sourceMismatch": "曲目来源或当前账号状态已经变了，请刷新后重试",
     "pluginDisabled": "Bilibili 收藏来源当前是关闭状态",
-    "unsupported": "当前原生版本暂不支持该操作"
+    "unsupported": "当前原生版本暂不支持该操作",
+    "requestTimeout": "Bilibili 请求超时，请稍后重试",
+    "requestBusy": "Bilibili 当前请求较忙，请稍后再试"
   },
   "radio": {
     "title": "网易云电台 / 播客",
@@ -1004,7 +1041,10 @@
     "requestFailed": "电台读取失败，请重试",
     "audioUnavailable": "这期节目缺少可播放音频",
     "unsupported": "当前原生版本暂不支持网易云电台",
-    "invalidParams": "电台请求参数不对"
+    "invalidParams": "电台请求参数不对",
+    "responseInvalid": "电台资料读取失败，请重试",
+    "requestTimeout": "电台请求超时，请稍后重试",
+    "requestBusy": "电台当前请求较忙，请稍后再试"
   },
   "updatePreview": {
     "channelLabel": "更新通道",

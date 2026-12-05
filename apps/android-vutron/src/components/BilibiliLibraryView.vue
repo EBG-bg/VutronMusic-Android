@@ -32,9 +32,9 @@ const emit = defineEmits<{
 const store = useAndroidShellStore()
 const { t } = useI18n()
 
-const visibility = ref<BilibiliVisibility>('all')
 const customOwnerId = ref('')
-const activeOwnerId = ref('')
+const activeOwnerId = computed(() => store.bilibiliOwnerId)
+const visibility = computed<BilibiliVisibility>(() => store.bilibiliVisibility)
 const accountExpanded = ref(false)
 const uidLookupOpen = ref(false)
 const partsTrack = ref<PluginItem>()
@@ -132,40 +132,48 @@ function cancelQr() {
   store.cancelBilibiliQrLogin()
 }
 
-async function loadFavorites() {
+async function loadFavorites(options?: { ownerId?: string; visibility?: BilibiliVisibility }) {
   if (!canNetwork.value) return
-  if (!activeOwnerId.value && !store.bilibiliLoggedIn) return
+  const targetOwner = options?.ownerId !== undefined ? options.ownerId : activeOwnerId.value
+  const targetVisibility: BilibiliVisibility = targetOwner
+    ? 'public'
+    : (options?.visibility ?? visibility.value)
+  if (!targetOwner && !store.bilibiliLoggedIn) return
   try {
     await store.loadBilibiliFavorites({
-      ...(activeOwnerId.value ? { ownerId: activeOwnerId.value, visibility: 'public' } : { visibility: visibility.value }),
+      ...(targetOwner ? { ownerId: targetOwner, visibility: 'public' } : { visibility: targetVisibility }),
     })
   } catch { /* bilibiliError exposed */ }
 }
 
 async function selectVisibility(next: BilibiliVisibility) {
   if (activeOwnerId.value && next === 'private') return
-  visibility.value = next
-  if (store.bilibiliLoggedIn && canNetwork.value) await loadFavorites()
+  if (!canNetwork.value) return
+  if (activeOwnerId.value) {
+    await loadFavorites({ ownerId: activeOwnerId.value, visibility: 'public' })
+    return
+  }
+  if (store.bilibiliLoggedIn) await loadFavorites({ ownerId: '', visibility: next })
 }
 
 async function inspectOwnerFavorites() {
   const uid = customOwnerId.value.trim()
-  if (!uid) return
-  activeOwnerId.value = uid
-  visibility.value = 'public'
-  uidLookupOpen.value = false
-  store.selectedBilibiliFavorite = undefined
-  store.bilibiliTracks = []
-  await loadFavorites()
-  if (props.integrated && props.section === 'search') emit('openFavorites')
+  if (!uid || !canNetwork.value) return
+  store.closeBilibiliFavorite()
+  try {
+    await store.loadBilibiliFavorites({ ownerId: uid, visibility: 'public' })
+    uidLookupOpen.value = false
+    if (props.integrated && props.section === 'search') emit('openFavorites')
+  } catch { /* bilibiliError exposed; keep previous owner/list */ }
 }
 
 async function returnToOwnFavorites() {
-  activeOwnerId.value = ''
   customOwnerId.value = ''
-  store.selectedBilibiliFavorite = undefined
-  store.bilibiliTracks = []
-  await loadFavorites()
+  store.closeBilibiliFavorite()
+  if (!canNetwork.value || !store.bilibiliLoggedIn) return
+  try {
+    await store.loadBilibiliFavorites({ ownerId: '', visibility: 'all' })
+  } catch { /* bilibiliError exposed */ }
 }
 
 async function openFavorite(item: PluginItem) {
@@ -210,10 +218,7 @@ function handleBack(): boolean {
   if (partsTrack.value) { closeParts(); return true }
   if (menuTrack.value) { closeMenu(); return true }
   if (isDetail.value) {
-    store.selectedBilibiliFavorite = undefined
-    store.bilibiliTracks = []
-    store.bilibiliHasMore = false
-    store.bilibiliTotal = 0
+    store.closeBilibiliFavorite()
     return true
   }
   return false
@@ -228,8 +233,7 @@ async function refresh() {
 function goRoot() {
   closeParts()
   closeMenu()
-  store.selectedBilibiliFavorite = undefined
-  store.bilibiliTracks = []
+  store.closeBilibiliFavorite()
 }
 
 defineExpose({ handleBack, refresh, goRoot })
@@ -250,8 +254,9 @@ function visibilityChanged() {
 
 onMounted(async () => {
   document.addEventListener('visibilitychange', visibilityChanged)
+  if (store.bilibiliOwnerId && !customOwnerId.value) customOwnerId.value = store.bilibiliOwnerId
   try { await store.refreshBilibiliSession() } catch { /* ignore */ }
-  if (mounted && store.bilibiliLoggedIn && canNetwork.value && !store.bilibiliFavorites.length) {
+  if (mounted && store.bilibiliLoggedIn && canNetwork.value && !store.bilibiliFavorites.length && !store.bilibiliOwnerId) {
     await loadFavorites()
   }
 })
@@ -260,6 +265,7 @@ onUnmounted(() => {
   mounted = false
   document.removeEventListener('visibilitychange', visibilityChanged)
   cancelQr()
+  store.suspendBilibiliRequests()
 })
 </script>
 
@@ -356,12 +362,14 @@ onUnmounted(() => {
         <!-- Detail view of selected favorite folder -->
         <template v-if="store.selectedBilibiliFavorite">
           <section class="playlist-hero bili-folder-hero">
-            <PluginArtwork v-if="store.selectedBilibiliFavorite.picUrl" plugin-id="bilibili" :uri="store.selectedBilibiliFavorite.picUrl" :source-context="store.selectedBilibiliFavorite.sourceContext" eager />
-            <span v-else class="cover-fallback"><OriginalIcon name="library" /></span>
+            <span class="bili-folder-cover">
+              <PluginArtwork v-if="store.selectedBilibiliFavorite.picUrl" plugin-id="bilibili" :uri="store.selectedBilibiliFavorite.picUrl" :source-context="store.selectedBilibiliFavorite.sourceContext" eager />
+              <span v-else class="cover-fallback"><OriginalIcon name="library" /></span>
+            </span>
             <div class="bili-hero-copy">
               <h2>{{ store.selectedBilibiliFavorite.name }}</h2>
-              <p>
-                {{ store.bilibiliTracks.length }} / {{ store.bilibiliTotal || store.bilibiliTracks.length }}
+              <p class="bili-hero-meta">
+                <span>{{ store.bilibiliTracks.length }} / {{ store.bilibiliTotal || store.bilibiliTracks.length }}</span>
                 <span v-if="store.selectedBilibiliFavorite.isPrivate" class="bili-badge">{{ $t('mobile.bilibili.privateBadge') }}</span>
                 <span class="bili-badge">{{ $t('mobile.bilibili.readOnlyBadge') }}</span>
               </p>
@@ -539,14 +547,21 @@ onUnmounted(() => {
 .bili-qr-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
 .bili-qr-head p { margin: 4px 0 0; }
 .bili-qr-img { width: 176px; height: 176px; border-radius: 12px; border: 1px solid var(--line); background: #fff; padding: 6px; object-fit: contain; justify-self: center; }
-.bili-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 6px; background: var(--surface); border: 1px solid var(--line); font-size: calc(10px * var(--ui-font-scale, 1)); margin-left: 4px; vertical-align: middle; }
+.bili-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 6px; background: var(--surface); border: 1px solid var(--line); font-size: calc(10px * var(--ui-font-scale, 1)); line-height: 1.4; white-space: nowrap; flex-shrink: 0; vertical-align: middle; }
 .bili-owner-banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .bili-controls { display: grid; gap: 8px; margin-bottom: 10px; }
 .bili-uid-toggle { justify-self: start; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 4px 2px; font-size: calc(12px * var(--ui-font-scale, 1)); }
 .bili-uid-form { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .bili-uid-form input { flex: 1 1 160px; min-width: 0; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-card); color: var(--ink); font: inherit; }
-.bili-folder-hero { gap: 14px; }
+.bili-folder-hero { gap: 12px; align-items: center; }
+.bili-folder-cover { width: 72px; height: 72px; flex: 0 0 72px; border-radius: 14px; overflow: hidden; display: grid; place-items: center; background: var(--surface); box-shadow: 0 4px 12px rgb(0 0 0 / 10%); }
+.bili-folder-cover :deep(.plugin-artwork), .bili-folder-cover :deep(img), .bili-folder-cover > .cover-fallback { width: 100%; height: 100%; display: block; object-fit: cover; }
+.bili-folder-cover > .cover-fallback { display: grid; place-items: center; }
 .bili-hero-copy { min-width: 0; flex: 1 1 0; }
+.bili-hero-copy h2 { margin: 0 0 5px; font-size: calc(16px * var(--ui-font-scale, 1)); line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.bili-hero-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; }
+.bili-favorites-grid .cover-wrap { aspect-ratio: 1; overflow: hidden; }
+.bili-favorites-grid .cover-wrap :deep(.plugin-artwork), .bili-favorites-grid .cover-wrap :deep(img) { width: 100%; height: 100%; display: block; object-fit: cover; }
 .bili-detail-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 10px 0 12px; }
 .bili-play-all { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding-inline: 18px; }
 .bili-multipart-note { margin: 0; flex: 1 1 180px; }

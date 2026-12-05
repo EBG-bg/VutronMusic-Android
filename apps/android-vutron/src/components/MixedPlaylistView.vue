@@ -3,6 +3,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAndroidShellStore } from '../stores/androidShell'
 import { vutronPlugin, type VutronPlaylistProgress, type VutronTrack } from '../platform/vutronPlugin'
+import type { VutronMixedTrackSort } from '../platform/mixedPlaylistTypes'
 import { openEditMixedPlaylist } from '../composables/mixedPlaylistActions'
 import { extractErrorCode, localizeMixedError } from '../platform/featureErrors'
 import { useTrackSelection, type TrackBatchAction } from '../composables/trackSelection'
@@ -10,6 +11,7 @@ import { vRangeSelect } from '../composables/rangeSelect'
 import { vTrackMenu } from '../composables/trackActionMenu'
 import { askAction } from '../platform/actionDialog'
 import { formatTime } from '../utils/formatting'
+import AppSelect from './AppSelect.vue'
 import CoverImage from './CoverImage.vue'
 import OriginalIcon from './OriginalIcon.vue'
 import PluginArtwork from './PluginArtwork.vue'
@@ -22,8 +24,23 @@ const store = useAndroidShellStore()
 const { t } = useI18n()
 
 const playlist = computed(() => store.selectedMixedPlaylist)
+const refreshFailedAfterCommit = ref(false)
 const localizedError = computed(() => store.mixedError ? localizeMixedError(store.mixedError) : '')
 const isConflict = computed(() => extractErrorCode(store.mixedError) === 'MIXED_CONFLICT')
+const currentSortMode = computed<VutronMixedTrackSort>(() => playlist.value?.sortMode || 'custom')
+const currentSortDescending = computed(() => Boolean(playlist.value?.sortDescending))
+const sortOptions = computed<readonly { value: VutronMixedTrackSort; label: string }[]>(() => [
+  { value: 'custom', label: t('mobile.mixed.sort_custom') },
+  { value: 'title', label: t('mobile.mixed.sort_title') },
+  { value: 'artist', label: t('mobile.mixed.sort_artist') },
+  { value: 'album', label: t('mobile.mixed.sort_album') },
+  { value: 'duration', label: t('mobile.mixed.sort_duration') },
+  { value: 'added', label: t('mobile.mixed.sort_added') },
+  { value: 'source', label: t('mobile.mixed.sort_source') },
+])
+const trackListStateKey = computed(() =>
+  `mixed:${playlist.value?.id || ''}:${currentSortMode.value}:${currentSortDescending.value ? 'desc' : 'asc'}`
+)
 
 const savedProgress = ref<VutronPlaylistProgress>()
 const continueBusy = ref(false)
@@ -89,6 +106,7 @@ watch(() => playlist.value?.id, async id => {
   reordering.value = false
   reorderPreparing.value = false
   reorderDraft.value = []
+  refreshFailedAfterCommit.value = false
   savedProgress.value = undefined
   if (!id || !vutronPlugin.getPlaylistProgress) return
   try {
@@ -140,10 +158,29 @@ async function reloadPlaylist() {
   const current = playlist.value
   if (!current) return
   reordering.value = false
+  refreshFailedAfterCommit.value = false
   try {
     await store.loadMixedPlaylists()
     await store.openMixedPlaylist(current.id)
   } catch { /* mixedError exposed */ }
+}
+
+async function applyTrackSort(mode: VutronMixedTrackSort, descending = currentSortDescending.value) {
+  const current = playlist.value
+  if (!current || store.mixedMutationBusy || store.mixedTracksLoading) return
+  refreshFailedAfterCommit.value = false
+  const nextDesc = mode !== 'custom' && descending
+  try {
+    const result = await store.setMixedTrackSort(mode, nextDesc)
+    if (result.changed && store.mixedError) refreshFailedAfterCommit.value = true
+  } catch (cause) {
+    if (extractErrorCode(cause) === 'MIXED_CONFLICT') await reloadPlaylist()
+  }
+}
+
+async function toggleSortDirection() {
+  if (currentSortMode.value === 'custom') return
+  await applyTrackSort(currentSortMode.value, !currentSortDescending.value)
 }
 
 async function deleteThisPlaylist() {
@@ -168,15 +205,26 @@ async function enterReorderMode() {
   const current = playlist.value
   if (!current || reordering.value || reorderPreparing.value || store.mixedMutationBusy) return
   selection.close()
-  if (store.mixedHasMore) {
-    reorderPreparing.value = true
-    try {
-      while (alive && store.mixedHasMore && store.selectedMixedPlaylist?.id === current.id) {
-        const before = store.mixedTracks.length
-        await store.loadMoreMixedTracks()
-        if (store.mixedTracks.length <= before) break
+  refreshFailedAfterCommit.value = false
+  reorderPreparing.value = true
+  try {
+    if ((current.sortMode || 'custom') !== 'custom') {
+      const reset = await store.setMixedTrackSort('custom', false)
+      if (!alive || store.selectedMixedPlaylist?.id !== current.id) return
+      if (reset.changed && store.mixedError) {
+        refreshFailedAfterCommit.value = true
+        return
       }
-    } catch { reorderPreparing.value = false; return }
+      store.queueNotice = t('mobile.mixed.reorderResetCustomHint')
+    }
+    while (alive && store.mixedHasMore && store.selectedMixedPlaylist?.id === current.id) {
+      const before = store.mixedTracks.length
+      await store.loadMoreMixedTracks()
+      if (store.mixedTracks.length <= before) break
+    }
+  } catch {
+    return
+  } finally {
     reorderPreparing.value = false
   }
   if (!alive || store.selectedMixedPlaylist?.id !== current.id || store.mixedHasMore) return
@@ -238,7 +286,8 @@ async function saveReorder() {
     })
     reordering.value = false
     reorderDraft.value = []
-    if (result.changed) store.queueNotice = t('mobile.mixed.reorderSaved')
+    if (result.changed && store.mixedError) refreshFailedAfterCommit.value = true
+    else if (result.changed) store.queueNotice = t('mobile.mixed.reorderSaved')
   } catch (cause) {
     if (extractErrorCode(cause) === 'MIXED_CONFLICT') reordering.value = false
   }
@@ -314,7 +363,7 @@ defineExpose({ handleBack })
     </div>
 
     <div v-if="localizedError" class="inline-error mixed-error-banner" role="alert">
-      <span>{{ isConflict ? $t('mobile.mixed.conflictHint') : localizedError }}</span>
+      <span>{{ refreshFailedAfterCommit ? $t('mobile.mixed.refreshFailedHint') : isConflict ? $t('mobile.mixed.conflictHint') : localizedError }}</span>
       <button type="button" class="text-button" @click="reloadPlaylist">{{ $t('mobile.mixed.reload') }}</button>
     </div>
 
@@ -335,8 +384,30 @@ defineExpose({ handleBack })
         <button type="button" class="text-button" :disabled="store.mixedMutationBusy" @click="cancelReorder">{{ $t('mobile.management.cancel') }}</button>
       </template>
       <template v-else>
-        <button v-if="!selecting" type="button" class="text-button" :disabled="store.mixedTracksLoading || store.mixedMutationBusy" @click="selecting = true">{{ $t('mobile.batch.select') }}</button>
-        <button v-if="!selecting && store.mixedTracks.length > 1" type="button" class="text-button" :disabled="store.mixedTracksLoading || store.mixedMutationBusy || reorderPreparing" @click="enterReorderMode"><OriginalIcon name="sort" />{{ $t('mobile.mixed.reorder') }}</button>
+        <div v-if="!selecting" class="mixed-sort-controls">
+          <AppSelect
+            :model-value="currentSortMode"
+            :options="sortOptions"
+            :label="$t('mobile.mixed.sortLabel')"
+            :disabled="store.mixedTracksLoading || store.mixedMutationBusy || reorderPreparing"
+            @update:model-value="applyTrackSort($event)"
+          />
+          <button
+            v-if="currentSortMode !== 'custom'"
+            type="button"
+            class="secondary-button mixed-sort-dir"
+            :disabled="store.mixedTracksLoading || store.mixedMutationBusy || reorderPreparing"
+            :aria-label="$t(currentSortDescending ? 'mobile.mixed.sortDesc' : 'mobile.mixed.sortAsc')"
+            @click="toggleSortDirection"
+          >
+            <OriginalIcon :name="currentSortDescending ? 'down' : 'up'" />
+            <span>{{ $t(currentSortDescending ? 'mobile.mixed.sortDesc' : 'mobile.mixed.sortAsc') }}</span>
+          </button>
+        </div>
+        <div v-if="!selecting" class="mixed-toolbar-actions">
+          <button type="button" class="text-button" :disabled="store.mixedTracksLoading || store.mixedMutationBusy" @click="selecting = true">{{ $t('mobile.batch.select') }}</button>
+          <button v-if="store.mixedTracks.length > 1" type="button" class="text-button" :disabled="store.mixedTracksLoading || store.mixedMutationBusy || reorderPreparing" @click="enterReorderMode"><OriginalIcon name="sort" />{{ $t('mobile.mixed.reorder') }}</button>
+        </div>
       </template>
     </div>
 
@@ -357,7 +428,7 @@ defineExpose({ handleBack })
     </div>
 
     <div v-else-if="displayedTracks.length" v-range-select="batchBusy || selecting ? selection.range.value : undefined" class="track-list">
-      <WindowedTrackList :items="displayedTracks" :item-key="entryKey" :state-key="'mixed:' + playlist.id">
+      <WindowedTrackList :items="displayedTracks" :item-key="entryKey" :state-key="trackListStateKey">
         <template #default="{ item: track, index }">
           <div :data-range-key="entryKey(track)" class="track-row mixed-track-row" :class="{ 'track-current': currentEntryId === track.mixedEntryId, 'track-selected': selectedKeys.has(entryKey(track)), unavailable: !isPlayable(track) }" :aria-current="currentEntryId === track.mixedEntryId ? 'true' : undefined" :role="selecting ? 'checkbox' : 'button'" :aria-checked="selecting ? selectedKeys.has(entryKey(track)) : undefined" tabindex="0" v-track-menu="() => !selecting && emit('menu', track)" @click="selecting ? selection.toggle(track) : playEntry(track)" @keydown.enter.self.prevent="selecting ? selection.toggle(track) : playEntry(track)" @keydown.space.self.prevent="selecting ? selection.toggle(track) : playEntry(track)">
             <span v-if="selecting" class="track-selection-check" :class="{ checked: selectedKeys.has(entryKey(track)) }" aria-hidden="true"><OriginalIcon v-if="selectedKeys.has(entryKey(track))" name="check" /></span>
@@ -400,8 +471,12 @@ defineExpose({ handleBack })
 .mixed-play-all { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding-inline: 18px; }
 .mixed-hero-actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .mixed-error-banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
-.mixed-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 10px; }
-.mixed-toolbar .text-button { display: inline-flex; align-items: center; gap: 6px; }
+.mixed-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0 10px; }
+.mixed-sort-controls { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.mixed-sort-controls :deep(.app-select-trigger) { min-height: 36px; padding: 6px 10px; max-width: 150px; }
+.mixed-sort-dir { display: inline-flex; align-items: center; gap: 4px; min-height: 36px; padding: 6px 10px; font-size: calc(12px * var(--ui-font-scale, 1)); white-space: nowrap; }
+.mixed-toolbar-actions { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.mixed-toolbar .text-button { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .playlist-continue-button { display: flex; align-items: center; gap: 10px; max-width: 100%; min-height: 44px; margin: 6px 0 12px; text-align: left; }
 .playlist-continue-button span { min-width: 0; }
 .playlist-continue-button b, .playlist-continue-button small { display: block; overflow-wrap: anywhere; }

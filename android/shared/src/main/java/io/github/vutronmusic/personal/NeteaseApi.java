@@ -75,6 +75,7 @@ public final class NeteaseApi {
     }
 
     private void requireOnline() throws IOException {
+        NetworkReadScope.check();
         if(Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("音乐请求已取消");
         if (!onlineAllowed.getAsBoolean()) throw new IOException("当前为本地模式，音乐网络请求已关闭");
     }
@@ -796,6 +797,7 @@ public final class NeteaseApi {
             byte[] bytes = form.getBytes(StandardCharsets.UTF_8);
             connection.setFixedLengthStreamingMode(bytes.length);
             requireOnline();
+            NetworkReadScope.attach(connection);
             try (OutputStream output = connection.getOutputStream()) {
                 output.write(bytes);
             }
@@ -828,12 +830,13 @@ public final class NeteaseApi {
             if (status >= 400) throw new IOException(apiMessage(result, "音乐接口请求失败") + "（HTTP " + status + "）");
             return result;
         } catch (IOException failure) {
+            NetworkReadScope.check();
             if (failed != null) failed.accept(failure);
             throw failure;
         } catch (JSONException | GeneralSecurityException exception) {
             throw new IOException("音乐请求编码失败", exception);
         } finally {
-            if (connection != null) connection.disconnect();
+            if (connection != null) { NetworkReadScope.detach(connection); connection.disconnect(); }
         }
     }
 

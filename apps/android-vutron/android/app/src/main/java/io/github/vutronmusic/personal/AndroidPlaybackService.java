@@ -118,6 +118,7 @@ public final class AndroidPlaybackService extends Service {
     // Resolved URL and provider headers remain memory-only until actual playback.
     private JSONObject cacheLocation;
     private int cacheEnqueuedGeneration = -1;
+    private long stableCachePlaybackSince;
     private int pluginStartedGeneration = -1;
     private int pluginEndedGeneration = -1;
     private long lastPluginReportTime;
@@ -160,6 +161,7 @@ public final class AndroidPlaybackService extends Service {
             AndroidLyricOverlayService.recoverIfEnabled(AndroidPlaybackService.this);
             long now = SystemClock.elapsedRealtime();
             sampleRemoteProgress(now);
+            maybeCachePlayingTrack(now);
             if (publication.checkpointDue(now, playing && playerPrepared && !waitingForAudio() && !seeking)) {
                 persistPosition(); publish();
             }
@@ -428,7 +430,7 @@ public final class AndroidPlaybackService extends Service {
                 try {
                     java.util.function.BooleanSupplier allowed = () -> revision == nextPrefetch.revision() && cookie.equals(SessionStore.load(this))
                             && PlaybackTuning.prefetch(this) && !LocalOnlyMode.enabled(this) && MusicConnectivity.wifi(this);
-                    if (!allowed.getAsBoolean() || AudioCache.find(this,selected.optLong("id")) != null
+                    if (!allowed.getAsBoolean() || AudioCache.contains(this,selected.optLong("id"))
                             || LocalPlaybackResolver.match(this,selected) != null) return;
                     JSONObject location = PlaybackSourceResolver.resolve(this,selected.optLong("id"),ignored -> {},allowed);
                     if (!allowed.getAsBoolean()) return;
@@ -1204,6 +1206,7 @@ public final class AndroidPlaybackService extends Service {
     }
 
     private void requestSeek(int relative) {
+        stableCachePlaybackSince = 0;
         if (player == null || !playerPrepared) return;
         sleepStoppedAtTrackEnd=false;
         pendingSeekRelative = (int)Math.max(0, Math.min(Math.max(0, duration-1), relative));
@@ -1358,15 +1361,23 @@ public final class AndroidPlaybackService extends Service {
     /** Cache and report starts only after playback, not while resolving or waiting on a remote stream. */
     private void confirmPlaybackStart(int token, int position) {
         if (destroyed || !playing || token != generation) return;
-        if (cacheLocation != null && cacheEnqueuedGeneration != token) {
-            cacheEnqueuedGeneration = token;
-            AudioCache.enqueue(this, trackMetadata, cacheLocation);
-        }
         if (pluginStartedGeneration != token && PluginMedia.isPlugin(trackMetadata)) {
             pluginStartedGeneration = token;
             lastPluginReportTime = SystemClock.elapsedRealtime(); lastPluginPlaying = true;
             PluginPlaybackReporter.report(this, trackMetadata, "start", position, duration, true);
         }
+    }
+
+    private void maybeCachePlayingTrack(long now) {
+        if (cacheLocation == null || cacheEnqueuedGeneration == generation) return;
+        if (!playing || !playerPrepared || waitingForAudio() || seeking || !AudioCache.isEnabled(this)) {
+            stableCachePlaybackSince = 0;
+            return;
+        }
+        if (stableCachePlaybackSince == 0) stableCachePlaybackSince = now;
+        if (now - stableCachePlaybackSince < 10_000) return;
+        cacheEnqueuedGeneration = generation;
+        AudioCache.enqueue(this, trackMetadata, cacheLocation);
     }
 
     /** Keep the selected queue row's stable volume keys when its URI is resolved elsewhere. */
@@ -1431,6 +1442,7 @@ public final class AndroidPlaybackService extends Service {
     }
 
     private void pause() {
+        stableCachePlaybackSince = 0;
         pluginPreparation.cancel();
         remoteProgress.pause();
         buffering = false;
@@ -1546,6 +1558,8 @@ public final class AndroidPlaybackService extends Service {
     }
 
     private void releasePlayer() {
+        stableCachePlaybackSince = 0;
+        AudioCache.cancelAutomaticExcept(0);
         if (playerPrepared && pluginStartedGeneration==generation && pluginEndedGeneration!=generation && PluginMedia.isPlugin(trackMetadata)) {
             pluginEndedGeneration=generation;
             int position;

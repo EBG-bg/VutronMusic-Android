@@ -2,7 +2,8 @@ import { translate as t } from '../platform/i18n'
 import { createMixedLibrary } from './domains/mixedLibrary'
 import { createNeteaseRadio } from './domains/neteaseRadio'
 import { createBilibiliLibrary } from './domains/bilibiliLibrary'
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
+import { createLibraryReadScope, isLibraryReadCancelled } from '../platform/libraryReadRequests'
 import { recordPlaylistPlayback } from '../composables/playlistOrdering'
 import { appNavigation } from '../composables/navigationGuard'
 import { offerUndo } from '../platform/undo'
@@ -86,6 +87,9 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
   let confirmedPlaybackKey: string | undefined
   let queueReadKey = ''
   let trackListRequestId = 0
+  const playlistReads = createLibraryReadScope(vutronPlugin, 'netease-playlist')
+  function invalidateTrackList() { playlistReads.cancel(); return ++trackListRequestId }
+  onScopeDispose(() => { invalidateTrackList() })
   const playbackPlaylistCache = new Map<string, symbol | true>()
 
   const authSession = createAuthSession({
@@ -94,7 +98,7 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     resetToOnlineHome: () => { navigationHistory.value = []; activeMusicSourceId.value = ''; activeTab.value = 'home' },
     beforeLogout: async () => {
       await flushLiveSettings()
-      ++trackListRequestId; search.incrementSearchRequest(); clearLyrics()
+      invalidateTrackList(); search.incrementSearchRequest(); clearLyrics()
       cache.bumpCacheReadRevision(); playbackPlaylistCache.clear()
     },
     clearOnlineState: () => { playlistReadVersion++; playlistsLoading.value = false; playlists.value = [] },
@@ -109,6 +113,13 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     qrLoginKey, qrLoginImage, qrLoginStatus, qrLoginLoading,
     restore, enterLocalOnly, useAutomaticMode, refreshConnectivity, retryConnectivity, disposeNetworkMonitoring, requestLogin, login, createQrLogin, checkQrLogin, cancelQrLogin, logout
   } = authSession
+  watch([manualLocalOnly, () => profile.value?.userId], ([manual, owner], [, previousOwner]) => {
+    if (manual || owner !== previousOwner) {
+      const readingPlaylist = playlistReads.pending
+      invalidateTrackList()
+      if (readingPlaylist) loading.value = false
+    }
+  }, { flush: 'sync' })
 
   const search = createShellSearch({ onlineAvailable, error, t, formatError: errorMessage, getAccountId: () => profile.value?.userId })
   const { searchCategory, searchKeywords, submittedSearch, searchResults, searchCount,
@@ -116,7 +127,7 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
   const navigation = createShellNavigation({
     loading, searchLoading, localOnly, loginRequested, onlineAvailable,
     selectedPlaylist, selectedEntity, selectedLocalCollection, tracks,
-    incrementTrackListRequest: () => { ++trackListRequestId },
+    incrementTrackListRequest: () => { invalidateTrackList() },
     incrementSearchRequest: search.incrementSearchRequest,
   })
   const { activeTab, activePluginId, activeMusicSourceId, playlistOrigin, navigationHistory,
@@ -173,11 +184,11 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
         ? { ...entry, playlist: snapshot.playlist, tracks: snapshot.tracks ?? entry.tracks } : entry
     })
     if (deleted && selectedPlaylist.value?.id === deleted) {
-      selectedPlaylist.value = undefined; tracks.value = []; trackListRequestId++; loading.value = false
+      selectedPlaylist.value = undefined; tracks.value = []; invalidateTrackList(); loading.value = false
       if (activeTab.value === 'playlist') navigateBack()
     } else if (snapshot.playlist && selectedPlaylist.value?.id === snapshot.playlist.id) {
       selectedPlaylist.value = snapshot.playlist
-      if (snapshot.tracks) { tracks.value = snapshot.tracks; trackListRequestId++; loading.value = false }
+      if (snapshot.tracks) { tracks.value = snapshot.tracks; invalidateTrackList(); loading.value = false }
     }
     void loadOfflinePlaylists()
   }
@@ -216,7 +227,7 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     if (selectedPlaylist.value?.pluginCacheKey && tracks.value.some(track => !trackVisible(track))) tracks.value = tracks.value.filter(trackVisible)
     if (selectedPlaylist.value && !visiblePlaylistSnapshot(selectedPlaylist.value)) {
       if (activeTab.value === 'playlist') navigateBack()
-      else { selectedPlaylist.value = undefined; tracks.value = []; ++trackListRequestId }
+      else { selectedPlaylist.value = undefined; tracks.value = []; invalidateTrackList() }
     }
     if (initialized) void loadOfflinePlaylists()
   }
@@ -234,7 +245,7 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     ++homeReadVersion; homeLoading.value = false; homeData.value = emptyHomeData()
     ++playlistReadVersion; playlistsLoading.value = false; playlists.value = []
     ++offlineReadVersion; cachedPlaylistsLoading.value = false; cachedPlaylists.value = []
-    ++trackListRequestId; tracks.value = []; selectedPlaylist.value = undefined; selectedEntity.value = undefined
+    invalidateTrackList(); tracks.value = []; selectedPlaylist.value = undefined; selectedEntity.value = undefined
     search.resetSearch(); navigationHistory.value = []; playbackPlaylistCache.clear()
     loading.value = false; error.value = ''
     await authSession.restore(true)
@@ -261,20 +272,22 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     finally { if (version === homeReadVersion) homeLoading.value = false }
   }
 
-  async function openPlaylist(playlist: VutronPlaylist) {
+  async function openPlaylist(playlist: VutronPlaylist, options: { forceRefresh?: boolean } = {}) {
     if (playlist.pluginCacheKey || !onlineAvailable.value) { await openCachedPlaylist(playlist); return }
+    const currentDetail = activeTab.value === 'playlist' && selectedPlaylist.value?.id === playlist.id
+    if (currentDetail && loading.value && options.forceRefresh !== true) return
     // Retry refreshes the current detail without pushing an identical back entry.
-    if (activeTab.value !== 'playlist' || selectedPlaylist.value?.id !== playlist.id) rememberPage()
-    const requestId = ++trackListRequestId
+    if (!currentDetail) rememberPage()
+    const requestId = invalidateTrackList()
     const accountId = profile.value?.userId
     // Automatic offline fallback keeps the request; an explicit mode change cancels it.
-    const isCurrent = () => requestId === trackListRequestId && !manualLocalOnly.value && profile.value?.userId === accountId
-    const requestToken = `playlist:${accountId || 0}:${playlist.id}:${requestId}:${Date.now()}`
+    const isCurrent = () => requestId === trackListRequestId && activeTab.value === 'playlist' && !manualLocalOnly.value && profile.value?.userId === accountId
     selectedPlaylist.value = { ...playlist, offlineSnapshot: false, offlineReason: undefined, tracksIncomplete: true, tracksLoadError: '' }; selectedEntity.value = undefined; tracks.value = []
     activeTab.value = 'playlist'; loading.value = true; error.value = ''
     try {
-      const result = await loadPlaylistTrackBatches({ playlist, userId: accountId || 0, requestToken, isCurrent,
-        publish: (rows, metadata) => { if (isCurrent()) { tracks.value = rows; if (metadata) selectedPlaylist.value = { ...metadata, tracksIncomplete: true, tracksLoadError: '' } } } })
+      const result = await playlistReads.run('tracks', requestToken => loadPlaylistTrackBatches({ playlist, userId: accountId || 0, requestToken, isCurrent,
+        forceRefresh: options.forceRefresh ?? currentDetail,
+        publish: (rows, metadata) => { if (isCurrent()) { tracks.value = rows; if (metadata) selectedPlaylist.value = { ...metadata, tracksIncomplete: true, tracksLoadError: '' } } } }))
       if (!result || !isCurrent()) return
       if (result.incomplete) {
         const message = playlistLoadingText('incomplete', { count: result.tracks.length })
@@ -287,7 +300,7 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
         if (result.cacheSaved) playbackPlaylistCache.set(`${accountId}:${playlist.id}`, true)
         void loadOfflinePlaylists()
       }
-    } catch (cause) { if (isCurrent()) { const message = errorMessage(cause, t('mobile.runtimeText.tracksReadFailed')); selectedPlaylist.value = { ...selectedPlaylist.value!, tracksIncomplete: true, tracksLoadError: message }; error.value = message } }
+    } catch (cause) { if (isCurrent() && !isLibraryReadCancelled(cause)) { const message = errorMessage(cause, t('mobile.runtimeText.tracksReadFailed')); selectedPlaylist.value = { ...selectedPlaylist.value!, tracksIncomplete: true, tracksLoadError: message }; error.value = message } }
     finally { if (requestId === trackListRequestId) loading.value = false }
   }
 
@@ -313,9 +326,9 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     const collection = selectedLocalCollection.value
     if (collection) {
       const exists = [...localLibrary.value.folders, ...localLibrary.value.playlists].find(item => item.id === collection.id)
-      if (!exists) { selectedLocalCollection.value = undefined; tracks.value = []; activeTab.value = 'library'; ++trackListRequestId }
+      if (!exists) { selectedLocalCollection.value = undefined; tracks.value = []; activeTab.value = 'library'; invalidateTrackList() }
       else {
-        const requestId = ++trackListRequestId
+        const requestId = invalidateTrackList()
         const result = exists.isLocalBundle ? await vutronPlugin.getLocalPlaylistTracks?.({ playlistId: exists.id }) : await vutronPlugin.getLocalFolderTracks?.({ folderId: exists.id })
         if (requestId === trackListRequestId) { selectedLocalCollection.value = exists; tracks.value = result?.tracks ?? [] }
       }
@@ -382,7 +395,7 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     if (!visiblePlaylistSnapshot(playlist)) return
     if (activeTab.value !== 'playlist' || selectedPlaylist.value?.id !== playlist.id
       || selectedPlaylist.value?.pluginCacheKey !== playlist.pluginCacheKey) rememberPage()
-    const requestId = ++trackListRequestId
+    const requestId = invalidateTrackList()
     selectedPlaylist.value = { ...playlist, offlineSnapshot: true, tracksIncomplete: false, tracksLoadError: '' }
     selectedEntity.value = undefined
     tracks.value = []
@@ -398,7 +411,7 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
   async function openEntityTracks(category: 'albums' | 'artists', id: number, name: string, picUrl?: string) {
     if (!onlineAvailable.value || !vutronPlugin.getEntityTracks) return
     rememberPage()
-    const requestId = ++trackListRequestId
+    const requestId = invalidateTrackList()
     loading.value = true
     tracks.value = []
     activeTab.value = 'entity'
@@ -418,7 +431,7 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     cachedPlaylists.value = cachedPlaylists.value.filter(row => !same(row))
     navigationHistory.value = navigationHistory.value.filter(entry => !(entry.playlist?.offlineSnapshot && same(entry.playlist)))
     if (selectedPlaylist.value?.offlineSnapshot && same(selectedPlaylist.value)) {
-      ++trackListRequestId; selectedPlaylist.value = undefined; tracks.value = []; loading.value = false
+      invalidateTrackList(); selectedPlaylist.value = undefined; tracks.value = []; loading.value = false
       if (activeTab.value === 'playlist') navigateBack()
     }
   }
@@ -698,7 +711,7 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
   async function openLocalCollection(collection: VutronLocalCollection) {
     if (appNavigation.intercept(() => openLocalCollection(collection))) return
     rememberPage()
-    const requestId = ++trackListRequestId
+    const requestId = invalidateTrackList()
     selectedPlaylist.value = undefined; selectedEntity.value = undefined; selectedLocalCollection.value = collection
     tracks.value = []; activeTab.value = 'localCollection'; loading.value = true
     try {
@@ -722,7 +735,8 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
   const mixedLibrary = createMixedLibrary(async () => { await Promise.all([refreshPlaybackState(), loadPlaybackQueue()]) })
   const neteaseRadio = createNeteaseRadio(profile, onlineAvailable, async () => { await Promise.all([refreshPlaybackState(), loadPlaybackQueue()]) })
   const bilibiliLibrary = createBilibiliLibrary(manualLocalOnly, networkConnected, async () => { await Promise.all([refreshPlaybackState(), loadPlaybackQueue()]) })
-  watch([activeTab, activeMusicSourceId], () => {
+  watch([activeTab, activeMusicSourceId], ([tab, source], [previousTab, previousSource]) => {
+    if (playlistReads.pending && (previousTab === 'playlist' && tab !== 'playlist' || source !== previousSource)) { invalidateTrackList(); loading.value = false }
     bilibiliLibrary.suspendBilibiliRequests()
     neteaseRadio.suspendNeteaseRadioRequests()
   }, { flush: 'sync' })

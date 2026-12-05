@@ -1,5 +1,6 @@
-import { computed, nextTick, onScopeDispose, ref, shallowRef, toRaw, type Ref } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, shallowRef, toRaw, watch, type Ref } from 'vue'
 import { musicPluginBridge, type MusicPluginBridge } from './bridge'
+import { createLibraryReadScope, isLibraryReadCancelled } from '../platform/libraryReadRequests'
 import { pluginFeatures, pluginItems, pluginParams, mergePluginItems, hasPluginMethod,
   type MusicPlugin, type PluginContext, type PluginEntityKind, type PluginItem, type PluginResult } from './protocol'
 
@@ -10,6 +11,11 @@ const snapshots = new Map<string, LibrarySnapshot>()
 const MAX_SNAPSHOTS = 6
 export const libraryCacheBudget = { items: 8_000, estimatedBytes: 12 * 1024 * 1024 } as const
 const itemCosts = new WeakMap<PluginItem, number>()
+const libraryReadMethods = new Set(['systemPing', 'getAccount', 'userPlaylist', 'getPlaylistDetail', 'getPlaylistTracks',
+  'getTrackDetail', 'search', 'albumDetail', 'artistDetail', 'mvDetail', 'getRecommendPlaylist', 'getRecommendTracks',
+  'getAllTracks', 'likelist', 'userLikedArtists', 'userLikedMVs', 'cloudDisk', 'userRecord', 'rankList', 'topSong',
+  'topArtists', 'topAlbums', 'newAlbums', 'getBanner', 'artistsList', 'personalFM', 'intelligencePlaylist',
+  'catlist', 'getTrackCatlist', 'getAlbumCatlist', 'getArtistCatlist', 'getCategoryPlaylist', 'artistAlbums', 'artistMVs', 'simiArtists', 'rankTop'])
 /** Newest first. Shared arrays/items count once; the visible page may exceed the budget. */
 export function trimLibraryPageCache(pages: LibraryPage[], limits: { items: number; estimatedBytes: number } = libraryCacheBudget) {
   const arrays = new Set<PluginItem[]>(), items = new Set<PluginItem>()
@@ -41,6 +47,8 @@ export function trimLibraryPageCache(pages: LibraryPage[], limits: { items: numb
 }
 
 export function usePluginLibrary(pluginId: Ref<string>, localOnly: Ref<boolean>, api: MusicPluginBridge = musicPluginBridge, viewKey:Ref<string> = ref('standalone')) {
+  const reads = createLibraryReadScope(api, 'plugin-library')
+  let auxiliaryRead = 0
   const plugins = ref<MusicPlugin[]>([]), plugin = computed(() => plugins.value.find(row => row.id === pluginId.value))
   const busy = ref(false), loading = ref(false), error = ref(''), status = ref(''), profile = ref<PluginContext>()
   const kind = ref<PluginEntityKind>('tracks'), rows = ref<PluginItem[]>([]), count = ref(0), more = ref(false)
@@ -63,13 +71,20 @@ export function usePluginLibrary(pluginId: Ref<string>, localOnly: Ref<boolean>,
       if (!current?.enabled || current.accountScope !== snapshot.accountScope) snapshots.delete(key)
     }
   }
-  async function call(name: string, params: PluginContext = {}): Promise<PluginResult> {
+  async function call(name: string, params: PluginContext = {}, readSlot?: string): Promise<PluginResult> {
     if (!allowed.value) throw new Error(localOnly.value ? 'PLUGIN_OFFLINE' : 'PLUGIN_DISABLED')
-    const result = await api.callMusicPlugin({ pluginId: pluginId.value, accountScope:plugin.value?.accountScope,method: name, params })
+    const owner = pluginId.value, accountScope = plugin.value?.accountScope
+    const invoke = (requestToken?: string) => api.callMusicPlugin({ pluginId: owner, accountScope, method: name, params, requestToken })
+    const result = await (libraryReadMethods.has(name) ? reads.run(readSlot || `aux:${++auxiliaryRead}`, invoke) : invoke())
     if (result.code !== 200 && result.code !== 803) throw new Error(result.message || (result.code === 404 ? 'PLUGIN_UNSUPPORTED' : 'PLUGIN_REQUEST_' + result.code))
     return result
   }
-  function cancelReads() { generation++; hydration++; loading.value = false }
+  function cancelReads() { generation++; hydration++; reads.cancel(); loading.value = false }
+  watch([allowed, () => plugin.value?.accountScope, pluginId, viewKey], ([enabled, account, owner, view], [, previousAccount, previousOwner, previousView]) => {
+    // initialize has already cancelled the previous owner before hydrating new
+    // metadata. Do not invalidate that very initialization when its account loads.
+    if (stateOwner && (!enabled || previousAccount && account !== previousAccount) || owner !== previousOwner || view !== previousView) cancelReads()
+  }, { flush: 'sync' })
   function restoreScroll(scrollY: number) {
     const token = generation, owner = pluginId.value, view = viewKey.value
     void nextTick(() => {
@@ -110,12 +125,9 @@ export function usePluginLibrary(pluginId: Ref<string>, localOnly: Ref<boolean>,
       ? open(page.detail, page.method === 'getPlaylistTracks' ? 'playlists' : page.method === 'artistDetail' ? 'artists' : page.method === 'mvDetail' ? 'mvs' : 'albums', false, token)
       : list(page.method, page.kind, page.params, false, false, token)
     if (!await pending || !valid()) return
-    // Replay only the pages previously loaded, retaining provider-owned cursors.
-    while (valid() && more.value && rows.value.length < (page.cachedRowCount ?? 0)) {
-      const before = rows.value.length
-      if (!await list(method.value, kind.value, requestParams.value, true, false, token) || !valid() || rows.value.length <= before) break
-    }
-    if (valid() && !error.value) { pendingRestore = undefined; restoreScroll(page.scrollY); trimCache() }
+    // An evicted page restores its first response only. Further pages use the
+    // existing load-more path; an old scroll offset cannot address unloaded rows.
+    if (valid() && !error.value) { pendingRestore = undefined; restoreScroll(0); trimCache() }
   }
   function back(): boolean {
     const previous = history.value.at(-1)
@@ -142,7 +154,7 @@ export function usePluginLibrary(pluginId: Ref<string>, localOnly: Ref<boolean>,
     const token = ++generation, owner = pluginId.value,account=plugin.value?.accountScope,view=viewKey.value
     loading.value = true; error.value = ''
     try {
-      const response = await call(name, append ? { ...requestParams.value, ...pluginParams(context.value, { reset: false }) } : params)
+      const response = await call(name, append ? { ...requestParams.value, ...pluginParams(context.value, { reset: false }) } : params, 'page')
       if (disposed || token !== generation || pluginId.value !== owner || plugin.value?.accountScope!==account || viewKey.value!==view) return
       if(rememberCurrent)pushHistory()
       let incoming = pluginItems(response.data ?? response.albums ?? response.songs)
@@ -157,7 +169,7 @@ export function usePluginLibrary(pluginId: Ref<string>, localOnly: Ref<boolean>,
       if (restoreToken === undefined) pendingRestore = undefined
       trimCache()
       return response
-    } catch (cause) { if (token === generation) error.value = fail(cause) }
+    } catch (cause) { if (token === generation && !isLibraryReadCancelled(cause)) error.value = fail(cause) }
     finally { if (token === generation) loading.value = false }
   }
   async function open(item: PluginItem, itemKind: PluginEntityKind, remember=true, restoreToken?: number) {
@@ -168,7 +180,7 @@ export function usePluginLibrary(pluginId: Ref<string>, localOnly: Ref<boolean>,
     loading.value = true; error.value = ''
     try {
       const name = itemKind === 'playlists' ? 'getPlaylistDetail' : itemKind === 'albums' ? 'albumDetail' : itemKind === 'artists' ? 'artistDetail' : 'mvDetail'
-      const response = await call(name, pluginParams(item.sourceContext, { id: item.id }))
+      const response = await call(name, pluginParams(item.sourceContext, { id: item.id }), 'page')
       if (disposed || token !== generation || pluginId.value !== owner || plugin.value?.accountScope!==account || viewKey.value!==view) return
       if(remember && method.value)pushHistory()
       const value = (response.data || response.artist) as PluginItem | undefined
@@ -192,7 +204,7 @@ export function usePluginLibrary(pluginId: Ref<string>, localOnly: Ref<boolean>,
       if (restoreToken === undefined) pendingRestore = undefined
       trimCache()
       return true
-    } catch (cause) { if (token === generation) error.value = fail(cause) }
+    } catch (cause) { if (token === generation && !isLibraryReadCancelled(cause)) error.value = fail(cause) }
     finally { if (token === generation) loading.value = false }
   }
   async function mutate(name: string, params: PluginContext, refresh = true) {

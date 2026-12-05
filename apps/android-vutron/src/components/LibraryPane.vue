@@ -70,8 +70,7 @@ const currentCachedIndex = computed(() => orderedCachedTracks.value.findIndex(tr
 const cacheSelection = useTrackSelection(orderedCachedTracks,trackKey,computed(() => `${props.libraryMode}:${store.profile?.userId || 0}`))
 const {active:cacheSelecting,keys:cacheSelectedKeys,selected:cacheSelected,selectedCount:cacheSelectedCount,allSelected:cacheAll,busy:cacheBatchBusy}=cacheSelection
 const modeDescriptionKey = computed(() =>
-  props.libraryMode === 'mixed' ? 'mobile.mixed.paneSubtitle'
-    : props.libraryMode === 'local' ? 'mobile.offline.deviceHint'
+  props.libraryMode === 'local' ? 'mobile.offline.deviceHint'
     : props.libraryMode === 'offline' ? 'mobile.offline.cacheHint'
     : ''
 )
@@ -85,7 +84,7 @@ defineExpose({ closeSelection })
 
 <template>
   <div class="library-pane">
-    <p v-if="modeDescriptionKey" class="library-mode-description">{{ $t(modeDescriptionKey) }}</p>
+    <p v-if="modeDescriptionKey" class="library-mode-description compact-mode-note">{{ $t(modeDescriptionKey) }}</p>
     <label class="search-box"><span><OriginalIcon name="search" /></span><input v-model="query" type="search" :placeholder="libraryMode === 'playlists' || libraryMode === 'mixed' ? t('mobile.shellUi.searchPlaylists') : t('mobile.shellUi.searchTracks')" /></label>
     <p v-if="store.localScanLoading" class="setting-note" role="status">{{ $t('mobile.shellUi.backgroundScan') }}</p>
 
@@ -142,6 +141,7 @@ defineExpose({ closeSelection })
 
 <style scoped>
 .library-pane { display: flow-root; }
+.compact-mode-note { margin: 4px 2px 6px; padding: 6px 10px; font-size: calc(11.5px * var(--ui-font-scale, 1)); line-height: 1.45; }
 .mixed-empty-card {
   display: grid;
   justify-items: center;

@@ -109,6 +109,7 @@ public final class AudioCache {
         public final int qualityPolicy;
         private final String sha256;
         private long lastUsed;
+        private FileStamp verifiedStamp;
 
         private Entry(long songId, File file, JSONObject song, String source, long bitrate,
                       String format, long bytes, long durationMs, boolean lossless,
@@ -167,7 +168,7 @@ public final class AudioCache {
         final long expectedSize;
         final boolean requestedLossless;
         final long generation;
-        boolean manual;
+        volatile boolean manual;
         volatile boolean cancelled;
         volatile HttpURLConnection connection;
         volatile long downloadedBytes;
@@ -225,7 +226,7 @@ public final class AudioCache {
     public static void setEnabled(Context context, boolean enabled) {
         context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean("enabled", enabled).apply();
-        if (!enabled) cancelNetworkDownloads();
+        if (!enabled) cancelAutomaticExcept(0);
     }
 
     static void cancelNetworkDownloads() {
@@ -236,7 +237,7 @@ public final class AudioCache {
         }
     }
 
-    /** Performs a full hash check; call on a playback/address worker, never the UI thread. */
+    /** Verify once per unchanged private file in this process; never call on the UI thread. */
     public static Entry find(Context context, long songId) {
         Entry value;
         synchronized (LOCK) {
@@ -245,7 +246,7 @@ public final class AudioCache {
         }
         if (value == null) return null;
         try {
-            if (!intact(value)) {
+            if (!verifiedForPlayback(value)) {
                 throw new IOException("Offline audio integrity changed");
             }
             synchronized (LOCK) {
@@ -267,6 +268,23 @@ public final class AudioCache {
                 }
             }
             return null;
+        }
+    }
+
+    /** Existence hint for prefetch only. Playback still performs integrity verification. */
+    static boolean contains(Context context, long songId) {
+        synchronized (LOCK) {
+            if (!initialize(context)) return false;
+            Entry entry = entries.get(songId);
+            return entry != null && entry.file.isFile() && entry.file.length() == entry.bytes;
+        }
+    }
+
+    /** Cancels obsolete automatic work without discarding explicit user downloads. */
+    static void cancelAutomaticExcept(long songId) {
+        synchronized (LOCK) {
+            pending.values().removeIf(job -> !job.manual && job.songId != songId);
+            if (active != null && !active.manual && active.songId != songId) active.cancel();
         }
     }
 
@@ -301,8 +319,17 @@ public final class AudioCache {
                 if (!job.requestedLossless && !demonstrablyBetter)
                     return false;
             }
-            if (active != null && active.songId == job.songId) return false;
-            pending.remove(job.songId);
+            if (active != null && !active.cancelled && active.songId == job.songId) {
+                if (manual) active.manual = true;
+                return false;
+            }
+            Download waiting = pending.get(job.songId);
+            if (waiting != null) { if (manual) waiting.manual = true; return false; }
+            if (!manual && pending.size() >= MAX_PENDING && pending.values().stream().allMatch(item -> item.manual)) return false;
+            if (!manual && pending.size() >= MAX_PENDING) {
+                Long expendable = pending.entrySet().stream().filter(item -> !item.getValue().manual).map(Map.Entry::getKey).findFirst().orElse(null);
+                if (expendable != null) pending.remove(expendable);
+            }
             while (pending.size() >= MAX_PENDING) pending.remove(pending.keySet().iterator().next());
             pending.put(job.songId, job);
             if (!pumping) {
@@ -973,6 +1000,28 @@ public final class AudioCache {
     static boolean intact(Entry entry) throws IOException {
         return entry.file.isFile() && entry.file.length() == entry.bytes
                 && entry.sha256.equals(hash(entry.file, null, Long.MAX_VALUE));
+    }
+
+    private record FileStamp(Object identity, long size, java.nio.file.attribute.FileTime modified,
+                             java.nio.file.attribute.FileTime created) {
+        static FileStamp read(File file) throws IOException {
+            var attrs = java.nio.file.Files.readAttributes(file.toPath(), java.nio.file.attribute.BasicFileAttributes.class,
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            if (!attrs.isRegularFile()) throw new IOException("Offline audio is not a regular file");
+            return new FileStamp(attrs.fileKey(), attrs.size(), attrs.lastModifiedTime(), attrs.creationTime());
+        }
+    }
+
+    private static boolean verifiedForPlayback(Entry entry) throws IOException {
+        synchronized (entry) {
+            FileStamp before = FileStamp.read(entry.file);
+            if (before.size != entry.bytes) return false;
+            if (before.equals(entry.verifiedStamp)) return true;
+            entry.verifiedStamp = null;
+            if (!intact(entry) || !before.equals(FileStamp.read(entry.file))) return false;
+            entry.verifiedStamp = before;
+            return true;
+        }
     }
 
     private static String hash(File file, Download job, long deadline) throws IOException {

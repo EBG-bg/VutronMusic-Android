@@ -167,6 +167,8 @@ function selectMainSource(value: string) {
     } else if (value.startsWith('plugin:')) {
       const id = value.slice(7)
       if (musicSources.hasSource(id)) store.selectMusicSource(id)
+    } else if (value === 'native:library') {
+      store.selectMusicSource('', 'library')
     } else if (value.startsWith('native:')) {
       const section = value.slice(7)
       if (section === 'netease' && !store.onlineAvailable) return
@@ -391,7 +393,7 @@ async function retryPlaylistOnline() {
   }
   if (store.onlineAvailable) await store.openPlaylist(playlist)
 }
-const selectedMainSource = computed(() => store.activeMusicSourceId ? 'plugin:' + store.activeMusicSourceId : 'native:' + (libraryMode.value === 'playlists' ? 'netease' : libraryMode.value))
+const selectedMainSource = computed(() => store.activeMusicSourceId ? 'plugin:' + store.activeMusicSourceId : 'native:library')
 const { headerRefreshLabel: nativeRefreshLabel, headerRefreshing: nativeRefreshing, refreshCurrentView: refreshNativeView } = usePageRefresh(store, libraryMode)
 const headerRefreshLabel = computed(() => integratedSourceVisible.value
   ? (!store.manualLocalOnly && store.networkConnected || musicSources.selected.value?.type === 'local' ? t('mobile.plugins.refreshSource') : '')

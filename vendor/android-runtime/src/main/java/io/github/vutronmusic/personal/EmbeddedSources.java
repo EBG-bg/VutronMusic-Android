@@ -177,6 +177,7 @@ public final class EmbeddedSources {
 
     /** The plugin host shares this already embedded Node runtime and private bearer. */
     public static JSONObject pluginRequest(Context context, JSONObject payload) throws IOException {
+        NetworkReadScope.check();
         long deadline = SystemClock.elapsedRealtime() + 65000;
         ensureStarted(context.getApplicationContext());
         awaitReady(deadline);
@@ -595,6 +596,9 @@ public final class EmbeddedSources {
     }
 
     private static JSONObject postPlugin(JSONObject payload, long deadline) throws IOException {
+        NetworkReadScope.check();
+        if (NetworkReadScope.active()) try { payload = new JSONObject(payload.toString()).put("cancellableRead", true); }
+        catch (JSONException invalid) { throw new IOException(invalid); }
         checkInterrupted();
         byte[] data = payload.toString().getBytes(StandardCharsets.UTF_8);
         if (data.length > 8 * 1024 * 1024) throw new IOException("插件请求超过大小限制");
@@ -611,6 +615,7 @@ public final class EmbeddedSources {
         connection.setDoOutput(true);
         ScheduledFuture<?> timeout = DEADLINES.schedule(connection::disconnect, remaining, TimeUnit.MILLISECONDS);
         try {
+            NetworkReadScope.attach(connection);
             try (java.io.OutputStream output = connection.getOutputStream()) { output.write(data); }
             int status = connection.getResponseCode();
             InputStream input = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
@@ -627,11 +632,12 @@ public final class EmbeddedSources {
             return new JSONObject(output.toString(StandardCharsets.UTF_8.name()));
         } catch (JSONException invalid) { throw new IOException("插件宿主返回了无效结果", invalid); }
         catch (IOException failure) {
+            NetworkReadScope.check();
             if (Thread.currentThread().isInterrupted()
                     || failure instanceof InterruptedIOException && !(failure instanceof java.net.SocketTimeoutException)) throw failure;
             throw new LocalTransportFailure(failure);
         }
-        finally { timeout.cancel(false); connection.disconnect(); }
+        finally { NetworkReadScope.detach(connection); timeout.cancel(false); connection.disconnect(); }
     }
 
     private static void record(String event, Throwable failure) {
@@ -673,6 +679,7 @@ public final class EmbeddedSources {
     }
 
     private static void checkInterrupted() throws InterruptedIOException {
+        NetworkReadScope.check();
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("音源查找已取消");
     }
 

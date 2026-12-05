@@ -4,6 +4,7 @@ interface Request {
   playlist: VutronPlaylist
   userId: number
   requestToken: string
+  forceRefresh?: boolean
   isCurrent(): boolean
   publish(tracks: VutronTrack[], playlist?: VutronPlaylist): void
 }
@@ -29,7 +30,7 @@ export async function loadPlaylistTrackBatches(request: Request): Promise<Vutron
   try {
     listener = await vutronPlugin.addListener('playlistTracksProgress', progress)
     if (!request.isCurrent()) return undefined
-    const result = await vutronPlugin.getPlaylistTracks({ playlistId: request.playlist.id, playlist: request.playlist, userId: request.userId, requestToken: request.requestToken })
+    const result = await vutronPlugin.getPlaylistTracks({ playlistId: request.playlist.id, playlist: request.playlist, userId: request.userId, requestToken: request.requestToken, forceRefresh: request.forceRefresh })
     if (!request.isCurrent()) return undefined
     if (pending !== undefined) { clearTimeout(pending); pending = undefined }
     const sameSequence = !result.cached && rows.length === result.tracks.length && rows.every((track, index) => track.id === result.tracks[index]!.id)

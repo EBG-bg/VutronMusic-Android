@@ -149,18 +149,19 @@ onUnmounted(() => { cancel(); document.removeEventListener('keydown', escape, tr
   </section>
 </template>
 <style scoped>
-.playlist-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 0 14px; }
-.playlist-primary-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; flex: 1 1 auto; max-width: 100%; }
+.playlist-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin: 6px 0 10px; }
+.playlist-primary-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; flex: 1 1 auto; max-width: 100%; }
 .playlist-edit-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 .playlist-sort-hint { display: flex; align-items: center; gap: 8px; margin: 6px 0 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); font-size: calc(12px * var(--ui-font-scale, 1)); color: var(--muted); }
 .playlist-sort-hint > span { flex: 1; min-width: 0; line-height: 1.5; }
 .playlist-sort-hint > .icon-button { flex: 0 0 38px; width: 38px; height: 38px; }
-.playlist-edit-order { padding: 5px; width: 36px; min-width: 36px; height: 40px; }
-.playlist-sort { display: inline-flex; gap: 6px; align-items: center; min-width: 0; flex-shrink: 1; color: var(--muted); font-size: calc(12px * var(--ui-font-scale, 1)); }
-.playlist-sort :deep(.app-select-trigger) { min-height: 40px; max-width: 170px; }
+.playlist-edit-order { padding: 4px; width: 34px; min-width: 34px; height: 36px; }
+.playlist-sort { display: inline-flex; gap: 4px; align-items: center; min-width: 0; flex-shrink: 1; color: var(--muted); font-size: calc(12px * var(--ui-font-scale, 1)); }
+.playlist-sort :deep(.app-select-trigger) { min-height: 36px; padding: 5px 9px; max-width: 132px; }
 .playlist-sort :deep(.app-select-trigger > span) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.playlist-toolbar > .library-layout-controls { flex-shrink: 0; margin: 0; max-width: 100%; }
-.playlist-toolbar > .library-layout-controls :deep(.app-select-trigger) { min-height: 38px; }
+.playlist-toolbar > .library-layout-controls { flex-shrink: 0; margin: 0; max-width: 100%; gap: 4px; }
+.playlist-toolbar > .library-layout-controls > button { min-height: 36px; padding: 5px 9px; gap: 4px; }
+.playlist-toolbar > .library-layout-controls :deep(.app-select-trigger) { min-height: 36px; }
 .playlist-item { position: relative; min-width: 0; transition: opacity 180ms ease, box-shadow 200ms ease; }
 .playlist-item.playlist-moving { opacity: .22; transform: none; }
 .playlist-card { width: 100%; }

@@ -360,7 +360,28 @@
     "notice": "Third-party notices",
     "thirdParty": "Full third-party licenses",
     "loading": "Reading local document…",
-    "documentFailed": "Could not read the local document. Go back and try again."
+    "documentFailed": "Could not read the local document. Go back and try again.",
+    "diagnosticsTitle": "Recent exit reasons",
+    "diagnosticsHint": "Shows only system-recorded exit reasons, timestamps, and memory usage. No accounts, URLs, or raw logs.",
+    "diagnosticsLoading": "Loading recent exit records…",
+    "diagnosticsUnsupported": "This Android version does not expose app exit history.",
+    "diagnosticsEmpty": "No readable exit records found (this does not prove no failure occurred).",
+    "diagnosticsUnavailable": "Failed to read exit diagnostics. Please try again.",
+    "diagnosticsRefresh": "Refresh",
+    "diagnosticsRendererTitle": "Last WebView renderer exit",
+    "diagnosticsRendererCrashed": "Renderer crashed",
+    "diagnosticsRendererKilled": "Renderer killed by system",
+    "diagnosticsMainProcess": "Main process",
+    "diagnosticsSubProcess": "Sub-process",
+    "diagnosticsMemory": "PSS {pss} · RSS {rss}",
+    "exitReason_crash": "App crash",
+    "exitReason_native_crash": "Native crash",
+    "exitReason_anr": "Not responding (ANR)",
+    "exitReason_low_memory": "Low memory kill",
+    "exitReason_signal": "Terminated by signal",
+    "exitReason_user_requested": "Closed by user",
+    "exitReason_permission_change": "Permission change",
+    "exitReason_other": "Other exit reason"
   },
   "netease": {
     "create": "New playlist",
@@ -864,7 +885,19 @@
     "availability_cached_only": "Offline snapshot (cached audio only)",
     "quickSubtitle": "Mix sources",
     "paneSubtitle": "Combine tracks from NetEase, local folders, Bilibili, and other sources in one playlist.",
-    "playAll": "Play all"
+    "playAll": "Play all",
+    "sortLabel": "Track sort",
+    "sort_custom": "Custom order",
+    "sort_title": "By title",
+    "sort_artist": "By artist",
+    "sort_album": "By album",
+    "sort_duration": "By duration",
+    "sort_added": "By date added",
+    "sort_source": "By source",
+    "sortAsc": "Ascending",
+    "sortDesc": "Descending",
+    "reorderResetCustomHint": "Switched back to custom order to reorder tracks",
+    "refreshFailedHint": "Changes were saved, but refreshing the playlist failed. Reload to view the latest list."
   },
   "mixedErrors": {
     "MIXED_CONFLICT": "The mixed playlist changed since it was opened. Reload and try again.",
@@ -884,7 +917,9 @@
     "MIXED_BUSY": "Another mixed playlist operation is still running",
     "MIXED_UNSUPPORTED": "Mixed playlists are not supported by this Android build",
     "MIXED_PLAY_CANCELLED": "Playback cancelled",
-    "MIXED_OPERATION_FAILED": "Could not complete mixed playlist action"
+    "MIXED_OPERATION_FAILED": "Could not complete mixed playlist action",
+    "REQUEST_TIMEOUT": "Request timed out. Please try again.",
+    "REQUEST_BUSY": "Too many requests in progress. Please try again shortly."
   },
   "bilibili": {
     "title": "Bilibili favorites",
@@ -956,7 +991,9 @@
     "busy": "Another Bilibili operation is in progress",
     "sourceMismatch": "Bilibili source or account changed. Refresh and try again.",
     "pluginDisabled": "Bilibili favorites source is turned off",
-    "unsupported": "Not supported by this Android build"
+    "unsupported": "Not supported by this Android build",
+    "requestTimeout": "Bilibili request timed out. Please try again.",
+    "requestBusy": "Too many Bilibili requests in progress. Please try again shortly."
   },
   "radio": {
     "title": "NetEase Radio & Podcasts",
@@ -1004,7 +1041,10 @@
     "requestFailed": "Could not load NetEase radio data",
     "audioUnavailable": "This program has no playable audio track",
     "unsupported": "NetEase radio is not supported by this Android build",
-    "invalidParams": "Invalid radio request parameters"
+    "invalidParams": "Invalid radio request parameters",
+    "responseInvalid": "Failed to load radio details. Please try again.",
+    "requestTimeout": "Radio request timed out. Please try again.",
+    "requestBusy": "Too many radio requests in progress. Please try again shortly."
   },
   "updatePreview": {
     "channelLabel": "Update channel",

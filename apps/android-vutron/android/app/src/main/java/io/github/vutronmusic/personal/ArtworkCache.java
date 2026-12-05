@@ -39,6 +39,13 @@ final class ArtworkCache {
     private static final java.util.Set<HttpURLConnection> CONNECTIONS = new java.util.HashSet<>();
     private static final ArtworkTasks WORKER = ArtworkTasks.create();
     private static final java.util.concurrent.atomic.AtomicLong CACHE_REVISION = new java.util.concurrent.atomic.AtomicLong();
+    // Display-only reuse when persistent caching is full/disabled. Account revisions
+    // are part of owned keys; this bounded cache is never included in backups.
+    private static final java.util.LinkedHashMap<String, DisplayImage> DISPLAY = new java.util.LinkedHashMap<>(16, .75f, true);
+    private static final long DISPLAY_TTL_MS = 120_000;
+    private static final long DISPLAY_MAX_BYTES = 8L * 1024 * 1024;
+    private static long displayBytes;
+    private record DisplayImage(String uri, long expires, long bytes) { }
     private static File measuredRoot;
     private static Usage usage;
 
@@ -91,6 +98,11 @@ final class ArtworkCache {
         String cached = resolveOwned(context, key);
         if (!cached.isEmpty()) { if (result != null) result.success(cached); return; }
         final long revision = CACHE_REVISION.get();
+        if (!manualRequest) {
+            String display;
+            synchronized (PENDING_LOCK) { display = displayImage(key); }
+            if (display != null) { if (result != null) result.success(display); return; }
+        }
         synchronized (PENDING_LOCK) {
             if (manualRequest) MANUAL.add(key);
             List<Result> listeners = PENDING.get(key);
@@ -135,6 +147,9 @@ final class ArtworkCache {
                             } finally { if (partial.isFile()) partial.delete(); }
                         } catch (NotAdmitted full) {
                             uri = originalUri.isEmpty() ? inlineArtwork(bytes, bounds.outMimeType) : originalUri;
+                            if (originalUri.isEmpty()) synchronized (PENDING_LOCK) {
+                                if (revision == CACHE_REVISION.get()) rememberDisplay(key, uri);
+                            }
                         }
                     }
                 } catch (Exception error) { failure = error; }
@@ -143,6 +158,35 @@ final class ArtworkCache {
                 for (Result listener : completed) { if (failure == null) listener.success(uri); else listener.failure(failure); }
             }, result != null));
         }
+    }
+
+    private static String displayImage(String key) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        var iterator = DISPLAY.entrySet().iterator();
+        while (iterator.hasNext()) {
+            DisplayImage image = iterator.next().getValue();
+            if (image.expires <= now) { displayBytes -= image.bytes; iterator.remove(); }
+        }
+        DisplayImage image = DISPLAY.get(key);
+        return image == null ? null : image.uri;
+    }
+
+    private static void rememberDisplay(String key, String uri) {
+        displayImage(key);
+        long bytes = (long) uri.length() * 2;
+        if (bytes > DISPLAY_MAX_BYTES) return;
+        DisplayImage old = DISPLAY.remove(key);
+        if (old != null) displayBytes -= old.bytes;
+        while (!DISPLAY.isEmpty() && (displayBytes + bytes > DISPLAY_MAX_BYTES || DISPLAY.size() >= 64)) {
+            var iterator = DISPLAY.entrySet().iterator();
+            displayBytes -= iterator.next().getValue().bytes; iterator.remove();
+        }
+        DISPLAY.put(key, new DisplayImage(uri, android.os.SystemClock.elapsedRealtime() + DISPLAY_TTL_MS, bytes));
+        displayBytes += bytes;
+    }
+
+    static void clearDisplayImages() {
+        synchronized (PENDING_LOCK) { DISPLAY.clear(); displayBytes = 0; }
     }
 
     static void enqueue(Context context, String remoteUrl) {
@@ -410,6 +454,7 @@ final class ArtworkCache {
             if (files != null) for (File file : files) if (file.isFile()) file.delete();
             refreshUsage(context);
         }
+        clearDisplayImages();
     }
 
     private static String download(Context context, String urlText, long revision) throws IOException {

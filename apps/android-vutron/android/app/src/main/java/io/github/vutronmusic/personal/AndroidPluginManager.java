@@ -121,6 +121,7 @@ final class AndroidPluginManager {
     static synchronized void invalidateArtwork(Context context, String id) {
         android.content.SharedPreferences prefs = context.getSharedPreferences("plugin_artwork_revisions", Context.MODE_PRIVATE);
         prefs.edit().putLong(id, prefs.getLong(id, 0) + 1).apply();
+        ArtworkCache.clearDisplayImages();
     }
 
     static synchronized JSONObject list(Context context) throws Exception {
@@ -227,6 +228,7 @@ final class AndroidPluginManager {
         JSONObject response;
         try { response = checked(EmbeddedSources.pluginRequest(context, request)); }
         catch (IOException failure) {
+            NetworkReadScope.check();
             if (!"local".equals(installed.optString("type"))) MusicConnectivity.reportUnreachable(context, failure, network);
             throw failure;
         }

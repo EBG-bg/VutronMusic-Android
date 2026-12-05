@@ -19,6 +19,8 @@ const mixedCodes = new Set([
   'MIXED_UNSUPPORTED',
   'MIXED_PLAY_CANCELLED',
   'MIXED_OPERATION_FAILED',
+  'REQUEST_TIMEOUT',
+  'REQUEST_BUSY',
 ])
 
 const bilibiliCodeMap: Record<string, string> = {
@@ -45,8 +47,13 @@ const bilibiliCodeMap: Record<string, string> = {
   OFFLINE: 'offline',
   BILIBILI_REQUEST_FAILED: 'requestFailed',
   REQUEST_FAILED: 'requestFailed',
+  BILIBILI_INVALID_RESPONSE: 'requestFailed',
+  BILIBILI_TIMEOUT: 'requestTimeout',
+  REQUEST_TIMEOUT: 'requestTimeout',
+  BILIBILI_NETWORK: 'requestFailed',
   BILIBILI_BUSY: 'busy',
   BUSY: 'busy',
+  REQUEST_BUSY: 'requestBusy',
   BILIBILI_SOURCE_MISMATCH: 'sourceMismatch',
   SOURCE_MISMATCH: 'sourceMismatch',
   PLUGIN_DISABLED: 'pluginDisabled',
@@ -59,36 +66,54 @@ const radioCodeMap: Record<string, string> = {
   RADIO_ACCOUNT_CHANGED: 'accountChanged',
   RADIO_OFFLINE: 'offline',
   RADIO_BUSY: 'busy',
+  REQUEST_BUSY: 'requestBusy',
+  RADIO_TIMEOUT: 'requestTimeout',
+  REQUEST_TIMEOUT: 'requestTimeout',
   RADIO_REQUEST_FAILED: 'requestFailed',
+  RADIO_RESPONSE_INVALID: 'responseInvalid',
   RADIO_AUDIO_UNAVAILABLE: 'audioUnavailable',
   RADIO_UNSUPPORTED: 'unsupported',
 }
 
+const UPPER_CODE_RE = /^[A-Z][A-Z0-9_]{2,}$/
+
+export function normalizeErrorCode(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  const bracketed = trimmed.match(/^\[([A-Z][A-Z0-9_]+)\](?:\s+(.*))?$/)
+  if (bracketed) return bracketed[1]!
+  const prefixed = trimmed.match(/^([A-Z][A-Z0-9_]+)(?::\s*|\s+)(.+)$/)
+  if (prefixed && /^(MIXED|BILIBILI|RADIO|PLUGIN|PROCESS_EXIT|REQUEST)_/.test(prefixed[1]!)) {
+    return prefixed[1]!
+  }
+  return trimmed
+}
+
 export function extractErrorCode(cause: unknown): string {
-  if (typeof cause === 'string') return cause.trim()
+  if (typeof cause === 'string') return normalizeErrorCode(cause)
   if (cause && typeof cause === 'object') {
     const code = (cause as { code?: unknown }).code
-    if (typeof code === 'string' && code.trim()) return code.trim()
+    if (typeof code === 'string' && code.trim()) return normalizeErrorCode(code)
     const message = (cause as { message?: unknown }).message
-    if (typeof message === 'string' && message.trim()) return message.trim()
+    if (typeof message === 'string' && message.trim()) return normalizeErrorCode(message)
   }
   return ''
 }
 
 export function localizeMixedError(cause: unknown): string {
   const code = extractErrorCode(cause)
-  if (!code) return ''
+  if (!code || code === 'REQUEST_CANCELLED') return ''
   if (mixedCodes.has(code)) return t(`mobile.mixedErrors.${code}`)
-  if (code.startsWith('MIXED_')) return t('mobile.mixedErrors.MIXED_OPERATION_FAILED')
+  if (code.startsWith('MIXED_') || UPPER_CODE_RE.test(code)) return t('mobile.mixedErrors.MIXED_OPERATION_FAILED')
   return code
 }
 
 export function localizeBilibiliError(cause: unknown): string {
   const code = extractErrorCode(cause)
-  if (!code) return ''
+  if (!code || code === 'REQUEST_CANCELLED') return ''
   const mapped = bilibiliCodeMap[code]
   if (mapped) return t(`mobile.bilibiliErrors.${mapped}`)
-  if (/^(BILIBILI_API_|BILIBILI_REQUEST_|BILIBILI_INVALID_|BILIBILI_MEDIA_|BILIBILI_SESSION_|BILIBILI_QR_|PLUGIN_)/.test(code)) {
+  if (/^(BILIBILI_|PLUGIN_)/.test(code) || UPPER_CODE_RE.test(code)) {
     return t('mobile.bilibiliErrors.requestFailed')
   }
   return code
@@ -104,10 +129,19 @@ export function bilibiliQrStatusLabel(status?: 800 | 801 | 802 | 803): string {
 
 export function localizeRadioError(cause: unknown): string {
   const code = extractErrorCode(cause)
-  if (!code) return ''
+  if (!code || code === 'REQUEST_CANCELLED') return ''
   const mapped = radioCodeMap[code]
   if (mapped) return t(`mobile.radioErrors.${mapped}`)
   if (code.startsWith('RADIO_INVALID_')) return t('mobile.radioErrors.invalidParams')
-  if (code.startsWith('RADIO_')) return t('mobile.radioErrors.requestFailed')
+  if (code.startsWith('RADIO_') || UPPER_CODE_RE.test(code)) return t('mobile.radioErrors.requestFailed')
+  return code
+}
+
+export function localizeProcessExitError(cause: unknown): string {
+  const code = extractErrorCode(cause)
+  if (code === 'REQUEST_CANCELLED') return ''
+  if (!code || code === 'PROCESS_EXIT_UNAVAILABLE' || UPPER_CODE_RE.test(code)) {
+    return t('mobile.about.diagnosticsUnavailable')
+  }
   return code
 }

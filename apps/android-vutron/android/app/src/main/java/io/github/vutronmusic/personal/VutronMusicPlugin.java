@@ -41,6 +41,8 @@ public final class VutronMusicPlugin extends Plugin {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ExecutorService playbackWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService pluginWorker = Executors.newFixedThreadPool(3);
+    private final LibraryReadRequests libraryReads = new LibraryReadRequests();
+    private final java.util.LinkedHashMap<String, Long> recentPlaylistReads = new java.util.LinkedHashMap<>(16, .75f, true);
     private final Object playbackCommandLock = new Object();
     private long playbackCommandEpoch;
     private final Object onlineCacheLock = new Object();
@@ -493,30 +495,50 @@ public final class VutronMusicPlugin extends Plugin {
         boolean mutation = "subscribe".equals(operation);
         if (mutation && !radioMutationRunning.compareAndSet(false, true)) { call.reject("RADIO_BUSY", "RADIO_BUSY"); return; }
         String initialCookie = SessionStore.load(getContext());
+        if (!mutation) {
+            libraryReads.submit(call, worker, "radio:" + initialCookie + ":" + operation + ":" + readArguments(call),
+                    group -> readRadio(call, operation, initialCookie));
+            return;
+        }
         worker.execute(() -> {
-            try {
-                if (!initialCookie.equals(SessionStore.load(getContext()))) throw new java.io.IOException("RADIO_ACCOUNT_CHANGED");
-                NeteaseRadioLibrary.Session session = new NeteaseRadioLibrary.Session(getContext(), longArg(call, "userId", 0));
-                JSONObject result;
-                long radioId = longArg(call, "radioId", 0);
-                if ("list".equals(operation)) result = NeteaseRadioLibrary.list(session, call.getString("kind", "subscribed"), call.getString("keywords", ""), call.getInt("offset", 0), call.getInt("limit", 30));
-                else if ("programs".equals(operation)) result = NeteaseRadioLibrary.programs(session, radioId, call.getInt("offset", 0), call.getInt("limit", 30), call.getBoolean("ascending", false));
-                else if ("program".equals(operation)) result = new JSONObject().put("userId", session.userId)
-                        .put("program", NeteaseRadioLibrary.program(getContext(), session.api.radioProgram(longArg(call, "programId", 0))));
-                else if (mutation) {
-                    if (!(call.getData().opt("subscribed") instanceof Boolean)) throw new java.io.IOException("RADIO_INVALID_SUBSCRIPTION");
-                    session.api.subscribeRadio(radioId, call.getBoolean("subscribed", false));
-                    result = new JSONObject().put("userId", session.userId).put("radioId", radioId).put("committed", true);
-                    try { result.put("radio", NeteaseRadioLibrary.summary(getContext(), session.api.radioDetail(radioId))); }
-                    catch (Exception refreshFailure) { result.put("refreshFailed", true); }
-                } else result = new JSONObject().put("userId", session.userId).put("radio", NeteaseRadioLibrary.summary(getContext(), session.api.radioDetail(radioId)));
-                if (mutation) session.checkOwner(); else session.check();
-                call.resolve(JSObject.fromJSONObject(result));
-            } catch (Exception failure) {
+            try { call.resolve(readRadio(call, operation, initialCookie)); }
+            catch (Exception failure) {
                 String code = failure.getMessage() != null && failure.getMessage().startsWith("RADIO_") ? failure.getMessage() : "RADIO_REQUEST_FAILED";
                 call.reject(message(failure, code), code);
-            } finally { if (mutation) radioMutationRunning.set(false); }
+            }
+            finally { radioMutationRunning.set(false); }
         });
+    }
+
+    private JSObject readRadio(PluginCall call, String operation, String initialCookie) throws Exception {
+        if (!initialCookie.equals(SessionStore.load(getContext()))) throw new java.io.IOException("RADIO_ACCOUNT_CHANGED");
+        NeteaseRadioLibrary.Session session = new NeteaseRadioLibrary.Session(getContext(), longArg(call, "userId", 0));
+        JSONObject result;
+        long radioId = longArg(call, "radioId", 0);
+        if ("list".equals(operation)) result = NeteaseRadioLibrary.list(session, call.getString("kind", "subscribed"), call.getString("keywords", ""), call.getInt("offset", 0), call.getInt("limit", 30));
+        else if ("programs".equals(operation)) result = NeteaseRadioLibrary.programs(session, radioId, call.getInt("offset", 0), call.getInt("limit", 30), call.getBoolean("ascending", false));
+        else if ("program".equals(operation)) result = new JSONObject().put("userId", session.userId)
+                .put("program", NeteaseRadioLibrary.program(getContext(), session.api.radioProgram(longArg(call, "programId", 0))));
+        else if ("subscribe".equals(operation)) {
+            if (!(call.getData().opt("subscribed") instanceof Boolean)) throw new java.io.IOException("RADIO_INVALID_SUBSCRIPTION");
+            session.api.subscribeRadio(radioId, call.getBoolean("subscribed", false));
+            result = new JSONObject().put("userId", session.userId).put("radioId", radioId).put("committed", true);
+            try { result.put("radio", NeteaseRadioLibrary.summary(getContext(), session.api.radioDetail(radioId))); }
+            catch (Exception refreshFailure) { result.put("refreshFailed", true); }
+        } else result = new JSONObject().put("userId", session.userId).put("radio", NeteaseRadioLibrary.summary(getContext(), session.api.radioDetail(radioId)));
+        if ("subscribe".equals(operation)) session.checkOwner(); else session.check();
+        return JSObject.fromJSONObject(result);
+    }
+
+    private static String readArguments(PluginCall call) {
+        java.util.TreeMap<String, Object> args = new java.util.TreeMap<>();
+        java.util.Iterator<String> keys = call.getData().keys();
+        while (keys.hasNext()) { String key = keys.next(); if (!"requestToken".equals(key)) args.put(key, call.getData().opt(key)); }
+        return new JSONObject(args).toString();
+    }
+
+    @PluginMethod public void cancelLibraryRead(PluginCall call) {
+        call.resolve(new JSObject().put("cancelled", libraryReads.cancel(call.getString("requestToken", ""))));
     }
 
     @PluginMethod public void getOnlineLibrary(PluginCall call) {
@@ -552,41 +574,73 @@ public final class VutronMusicPlugin extends Plugin {
             worker.execute(() -> cachePlaylistOnly(call, epoch));
             return;
         }
-        worker.execute(() -> {
+        String cookie = SessionStore.load(getContext());
+        long epoch = onlineCacheEpoch;
+        String key = "playlist:" + cookie + ":" + epoch + ":" + longArg(call, "playlistId", 0)
+                + ":" + longArg(call, "userId", cachedUserId(getContext()));
+        libraryReads.submit(call, worker, key + ":" + call.getBoolean("forceRefresh", false),
+                group -> readPlaylistTracks(call, cookie, epoch, key, group));
+    }
+
+    private boolean recentlyReadPlaylist(String key) {
+        synchronized (recentPlaylistReads) {
+            Long time = recentPlaylistReads.get(key);
+            return time != null && android.os.SystemClock.elapsedRealtime() - time < 30_000;
+        }
+    }
+
+    private JSObject readPlaylistTracks(PluginCall call, String cookie, long epoch, String key, LibraryReadRequests.Group group) throws Exception {
             Context context = getContext();
             long playlistId = longArg(call, "playlistId", 0L), owner = cachedUserId(context);
-            String requestToken = call.getString("requestToken", ""), cookie = SessionStore.load(context);
+
             JSONArray values = new JSONArray();
-            if (longArg(call, "userId", owner) != owner) { call.reject("账号已变化，请重新打开歌单"); return; }
+            if (longArg(call, "userId", owner) != owner || !cookie.equals(SessionStore.load(context)))
+                throw new java.io.IOException("账号已变化，请重新打开歌单");
             try {
                 NeteaseApi api = authenticated();
+                if (epoch == onlineCacheEpoch && !call.getBoolean("forceRefresh", false) && recentlyReadPlaylist(key)
+                        && PlaylistCache.hasTrackSnapshot(context, owner, playlistId)) {
+                    JSONArray reused = new JSONArray();
+                    for (JSONObject item : PlaylistCache.readTracks(context, owner, playlistId)) reused.put(track(item, context));
+                    for (JSONObject item : PlaylistCache.readPlaylists(context, owner)) if (item.optLong("id") == playlistId)
+                        return new JSObject().put("tracks", reused).put("playlist", playlist(item, context)).put("reused", true);
+                }
                 JSONObject metadata = api.playlistDetail(playlistId);
                 JSObject summary = playlist(metadata, context);
                 List<JSONObject> fetched = api.tracks(metadata, (appended, total) -> {
+                    NetworkReadScope.check();
                     if (!cookie.equals(SessionStore.load(context)) || owner != cachedUserId(context) || LocalOnlyMode.enabled(context)) throw new java.io.IOException("账号或网络模式已变化，请重新打开歌单");
                     JSONArray batch = new JSONArray(); int offset = values.length();
                     for (JSONObject item : appended) {
                         JSObject standardized = track(item, context); values.put(standardized); batch.put(standardized);
                         if (batch.length() == 80) {
-                            if (!requestToken.isEmpty()) notifyListeners("playlistTracksProgress", new JSObject().put("requestToken", requestToken).put("userId", owner).put("playlistId", playlistId).put("offset", offset).put("total", total).put("tracks", batch).put("playlist", summary));
+                            group.progress(new JSObject().put("userId", owner).put("playlistId", playlistId).put("offset", offset).put("total", total).put("tracks", batch).put("playlist", summary), (token, event) -> notifyListeners("playlistTracksProgress", event.put("requestToken", token)));
                             offset = values.length(); batch = new JSONArray();
                         }
                     }
-                    if (batch.length() > 0 && !requestToken.isEmpty()) notifyListeners("playlistTracksProgress", new JSObject().put("requestToken", requestToken).put("userId", owner).put("playlistId", playlistId).put("offset", offset).put("total", total).put("tracks", batch).put("playlist", summary));
+                    if (batch.length() > 0) group.progress(new JSObject().put("userId", owner).put("playlistId", playlistId).put("offset", offset).put("total", total).put("tracks", batch).put("playlist", summary), (token, event) -> notifyListeners("playlistTracksProgress", event.put("requestToken", token)));
                 });
                 if (!cookie.equals(SessionStore.load(context)) || owner != cachedUserId(context) || LocalOnlyMode.enabled(context)) throw new java.io.IOException("账号或网络模式已变化，请重新打开歌单");
                 JSObject result = new JSObject().put("tracks", values).put("playlist", summary);
                 try {
-                    if (PlaylistCache.saveTracks(context, owner, playlistId, fetched, metadata)) result.put("cacheSaved", true);
-                } catch (Exception cacheFailure) { android.util.Log.w("VutronPlaylistCache", "Unable to persist the opened playlist", cacheFailure); }
-                call.resolve(result);
+                    NetworkReadScope.check();
+                    if (epoch == onlineCacheEpoch && PlaylistCache.saveTracks(context, owner, playlistId, fetched, metadata)) {
+                        result.put("cacheSaved", true);
+                        synchronized (recentPlaylistReads) {
+                            recentPlaylistReads.put(key, android.os.SystemClock.elapsedRealtime());
+                            while (recentPlaylistReads.size() > 32) recentPlaylistReads.remove(recentPlaylistReads.keySet().iterator().next());
+                        }
+                    }
+                } catch (Exception cacheFailure) { NetworkReadScope.check(); android.util.Log.w("VutronPlaylistCache", "Unable to persist the opened playlist", cacheFailure); }
+                return result;
             } catch (Exception error) {
-                if (!cookie.equals(SessionStore.load(context)) || owner != cachedUserId(context)) { call.reject(message(error, "账号已变化，请重新打开歌单")); return; }
+                NetworkReadScope.check();
+                if (!cookie.equals(SessionStore.load(context)) || owner != cachedUserId(context)) throw error;
                 JSONArray cached = new JSONArray();
                 for (JSONObject item : PlaylistCache.readTracks(context, owner, playlistId)) cached.put(track(item, context));
                 if (cached.length() == 0 && !PlaylistCache.hasTrackSnapshot(context, owner, playlistId)) {
-                    if (values.length() > 0) { call.resolve(new JSObject().put("tracks", values).put("incomplete", true).put("message", message(error, "歌曲未全部加载，请重试"))); return; }
-                    call.reject(message(error, "读取歌曲列表失败")); return;
+                    if (values.length() > 0) return new JSObject().put("tracks", values).put("incomplete", true).put("message", message(error, "歌曲未全部加载，请重试"));
+                    throw error;
                 }
                 JSObject summary = call.getObject("playlist", new JSObject().put("id", playlistId));
                 for (JSONObject item : PlaylistCache.readPlaylists(context, owner)) {
@@ -595,9 +649,8 @@ public final class VutronMusicPlugin extends Plugin {
                 String reason = MusicConnectivity.reason(context);
                 summary.put("offlineSnapshot", true).put("cacheOwnerId", owner).put("tracksIncomplete", false)
                         .put("tracksLoadError", "").put("offlineReason", reason.isEmpty() ? "request" : reason);
-                call.resolve(new JSObject().put("tracks", cached).put("cached", true).put("playlist", summary));
+                return new JSObject().put("tracks", cached).put("cached", true).put("playlist", summary);
             }
-        });
     }
 
     private void cachePlaylistOnly(PluginCall call, long epoch) {
@@ -1067,22 +1120,41 @@ public final class VutronMusicPlugin extends Plugin {
         });
     }
 
+    private static final java.util.Set<String> LIBRARY_PLUGIN_READS = java.util.Set.of(
+            "systemPing", "getAccount", "userPlaylist", "getPlaylistDetail", "getPlaylistTracks", "getTrackDetail",
+            "search", "albumDetail", "artistDetail", "mvDetail", "getRecommendPlaylist", "getRecommendTracks",
+            "getAllTracks", "likelist", "userLikedArtists", "userLikedMVs", "cloudDisk", "userRecord",
+            "rankList", "topSong", "topArtists", "topAlbums", "newAlbums", "getBanner", "artistsList", "personalFM", "intelligencePlaylist",
+            "catlist", "getTrackCatlist", "getAlbumCatlist", "getArtistCatlist", "getCategoryPlaylist", "artistAlbums", "artistMVs", "simiArtists", "rankTop");
+
     @PluginMethod public void callMusicPlugin(PluginCall call) {
-        pluginWorker.execute(() -> {
+        String method = call.getString("method", ""), id = call.getString("pluginId", "");
+        if (LIBRARY_PLUGIN_READS.contains(method)) {
             try {
-                String id = call.getString("pluginId", "");
-                JSONObject selected = AndroidPluginManager.requireEnabled(getContext(),id);
-                if ("local".equals(selected.optString("type"))) AndroidPluginManager.syncLocalLibrary(getContext(), PluginLocalLibrary.tracks(getContext(),id));
-                String accountBefore=AndroidPluginManager.accountScope(getContext(),id);
-                Object result = AndroidPluginManager.invoke(getContext(), id, call.getString("method", ""), call.getObject("params", new JSObject()),call.getString("accountScope",accountBefore));
-                if (!accountBefore.equals(AndroidPluginManager.accountScope(getContext(),id))) AndroidPlaybackService.invalidatePluginSource(id);
-                call.resolve(JSObject.fromJSONObject(result instanceof JSONObject ? (JSONObject) result : new JSONObject().put("result", result)));
-            } catch (Exception failure) {
-                // Preserve structured provider errors; bracketed messages alone bypass frontend localization.
-                call.reject(message(failure, "插件调用失败"), failure instanceof AndroidPluginManager.PluginFailure
-                        ? ((AndroidPluginManager.PluginFailure) failure).code : "PLUGIN_ERROR");
-            }
+                String scope = AndroidPluginManager.accountScope(getContext(), id);
+                libraryReads.submit(call, pluginWorker, "plugin:" + id + ":" + scope + ":" + readArguments(call),
+                        group -> readPluginCall(call, scope));
+            } catch (Exception failure) { call.reject(message(failure, "插件调用失败"), "PLUGIN_ERROR"); }
+            return;
+        }
+        pluginWorker.execute(() -> {
+            try { call.resolve(readPluginCall(call, null)); }
+            catch (Exception failure) { call.reject(message(failure, "插件调用失败"), failure instanceof AndroidPluginManager.PluginFailure
+                    ? ((AndroidPluginManager.PluginFailure) failure).code : "PLUGIN_ERROR"); }
         });
+    }
+
+    private JSObject readPluginCall(PluginCall call, String expectedOwner) throws Exception {
+        String id = call.getString("pluginId", "");
+        JSONObject selected = AndroidPluginManager.requireEnabled(getContext(), id);
+        String accountBefore = AndroidPluginManager.accountScope(getContext(), id);
+        if (expectedOwner != null && !expectedOwner.equals(accountBefore))
+            throw new AndroidPluginManager.PluginFailure("PLUGIN_ACCOUNT_CHANGED", "Plugin account changed");
+        if ("local".equals(selected.optString("type"))) AndroidPluginManager.syncLocalLibrary(getContext(), PluginLocalLibrary.tracks(getContext(), id));
+        Object result = AndroidPluginManager.invoke(getContext(), id, call.getString("method", ""),
+                call.getObject("params", new JSObject()), call.getString("accountScope", accountBefore));
+        if (!accountBefore.equals(AndroidPluginManager.accountScope(getContext(), id))) AndroidPlaybackService.invalidatePluginSource(id);
+        return JSObject.fromJSONObject(result instanceof JSONObject ? (JSONObject) result : new JSONObject().put("result", result));
     }
 
     @PluginMethod public void renderMusicPluginQr(PluginCall call) {
@@ -2370,6 +2442,7 @@ public final class VutronMusicPlugin extends Plugin {
     }
 
     @Override protected void handleOnDestroy() {
+        libraryReads.close();
         if (connectivity != null) try { connectivity.close(); } catch (RuntimeException ignored) { }
         synchronized (pendingBackupImports) {
             for (PendingBackupImport item : pendingBackupImports.values()) releasePendingBackupImport(getContext(), item);

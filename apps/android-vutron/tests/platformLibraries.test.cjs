@@ -8,8 +8,59 @@ const vue = require('vue')
 const root = path.resolve(__dirname, '../src')
 const plain = value => JSON.parse(JSON.stringify(value))
 
-function load(relative, native = {}, plugins = {}) {
-  const filename = path.join(root, relative), module = { exports: {} }
+function createFallbackLibraryReadRequests() {
+  let seq = 0
+  return {
+    isLibraryReadCancelled(error) {
+      if (!error) return false
+      const code = typeof error === 'string' ? error : error.code || error.message || ''
+      return String(code).includes('REQUEST_CANCELLED')
+    },
+    createLibraryReadScope(prefix = 'read') {
+      const active = new Map()
+      return {
+        begin(slot = 'default', onCancel) {
+          const prev = active.get(slot)
+          if (prev) {
+            prev.cancelled = true
+            try { prev.onCancel?.(prev.requestId) } catch {}
+          }
+          const token = {
+            requestId: `${prefix}:${slot}:${++seq}`,
+            cancelled: false,
+            onCancel,
+            isActive() { return !this.cancelled && active.get(slot) === this },
+            finish() { if (active.get(slot) === this) active.delete(slot) },
+          }
+          active.set(slot, token)
+          return token
+        },
+        cancel(slot) {
+          if (slot === undefined) {
+            for (const entry of active.values()) {
+              entry.cancelled = true
+              try { entry.onCancel?.(entry.requestId) } catch {}
+            }
+            active.clear()
+            return
+          }
+          const entry = active.get(slot)
+          if (!entry) return
+          entry.cancelled = true
+          active.delete(slot)
+          try { entry.onCancel?.(entry.requestId) } catch {}
+        },
+        cancelAll() { this.cancel() },
+      }
+    },
+  }
+}
+
+function load(relative, native = {}, plugins = {}, cache = new Map()) {
+  const filename = path.join(root, relative)
+  if (cache.has(filename)) return cache.get(filename).exports
+  const module = { exports: {} }
+  cache.set(filename, module)
   const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
   }).outputText
@@ -18,10 +69,33 @@ function load(relative, native = {}, plugins = {}) {
     if (name.endsWith('/vutronPlugin')) return { vutronPlugin: native }
     if (name.endsWith('/bridge')) return { musicPluginBridge: plugins }
     if (name.endsWith('/useMusicSources')) return { notifyMusicSourcesChanged() {} }
-    if (name.endsWith('/protocol')) return load('plugins/protocol.ts')
+    if (name.endsWith('/playlistOrdering')) return { recordPlaylistPlayback() {} }
+    if (name.endsWith('/protocol')) return load('plugins/protocol.ts', native, plugins, cache)
+    if (name.endsWith('/i18n')) return { translate: key => key }
+    if (name.endsWith('/libraryReadRequests')) {
+      return fs.existsSync(path.join(root, 'platform/libraryReadRequests.ts'))
+        ? load('platform/libraryReadRequests.ts', native, plugins, cache)
+        : createFallbackLibraryReadRequests()
+    }
+    if (name.startsWith('.')) {
+      const resolved = path.resolve(path.dirname(filename), name.endsWith('.ts') ? name : name + '.ts')
+      if (resolved.startsWith(root + path.sep) && fs.existsSync(resolved)) {
+        return load(path.relative(root, resolved), native, plugins, cache)
+      }
+    }
     throw new Error('Unexpected dependency: ' + name)
   }
-  vm.runInNewContext(output, { module, exports: module.exports, require: requireDependency, console, Error })
+  vm.runInNewContext(output, {
+    module, exports: module.exports, require: requireDependency,
+    console, Error, TypeError, RangeError, Date, Number, Math, Set, Map, WeakMap,
+    String, Boolean, Object, Array, Promise, Symbol, RegExp, JSON,
+    setTimeout, clearTimeout, queueMicrotask,
+    AbortController: globalThis.AbortController,
+    AbortSignal: globalThis.AbortSignal,
+    DOMException: globalThis.DOMException,
+    crypto: globalThis.crypto,
+    performance: globalThis.performance,
+  })
   return module.exports
 }
 

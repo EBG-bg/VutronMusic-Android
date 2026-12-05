@@ -309,6 +309,8 @@ const server = http.createServer((request, response) => {
     return;
   }
   if (request.method === 'POST' && target.pathname === '/plugins') {
+    const readAbort = new AbortController();
+    response.once('close', () => { if (!response.writableEnded) readAbort.abort(); });
     const chunks = []; let length = 0;
     request.on('data', chunk => { length += chunk.length; if (length > 8*1024*1024) request.destroy(); else chunks.push(chunk); });
     request.on('end', async () => {
@@ -351,7 +353,7 @@ const server = http.createServer((request, response) => {
         }
         if (input.action === 'policy' && !input.allowNetwork) pluginMedia.revoke();
         if (['policy', 'call'].includes(input.action) && input.allowNetwork !== true) mediaGateway.revokeStartFailures();
-        const result = await plugins.handle(input);
+        const result = await plugins.handle(input, readAbort.signal);
         if (input.action === 'beginAccountRestore') {
           for (const id of input.ids) { pluginMedia.revoke(id); mediaGateway.revokeStartFailures(id); }
         }

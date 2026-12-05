@@ -13,7 +13,10 @@ for (const transport of [http, https]) {
     const live = pluginTransport.getStore();
     if (live && !live.permitted()) throw problem('Plugin networking was cancelled', 'PLUGIN_OFFLINE');
     const request = original.apply(this, args);
-    if (live) { live.requests.add(request); request.once('close', () => live.requests.delete(request)); }
+    if (live) {
+      live.requests.add(request); live.allRequests?.add(request);
+      request.once('close', () => { live.requests.delete(request); live.allRequests?.delete(request); });
+    }
     return request;
   };
 }
@@ -162,7 +165,7 @@ function createPluginHost({ root, builtins = path.join(__dirname, 'plugins'), wo
     const live = workers.get(id); if (!live) return;
     workers.delete(id); clearTimeout(live.idle);
     for (const controller of live.requests) controller.destroy(problem(reason, 'PLUGIN_CANCELLED'));
-    for (const pending of live.pending.values()) { clearTimeout(pending.timer); pending.reject(problem(reason, 'PLUGIN_CANCELLED')); }
+    for (const pending of live.pending.values()) { clearTimeout(pending.timer); pending.cleanup?.(); pending.reject(problem(reason, 'PLUGIN_CANCELLED')); }
     live.pending.clear(); live.worker.terminate().catch(() => {});
   }
   function policy(allowed) {
@@ -204,12 +207,18 @@ function createPluginHost({ root, builtins = path.join(__dirname, 'plugins'), wo
         clearTimeout(timeout); readyReject(problem(redact(message.message), 'PLUGIN_LOAD')); stop(id, 'Plugin could not be loaded');
       } else if (message.type === 'RESULT') {
         const item = live.pending.get(message.callId); if (!item) return;
-        live.pending.delete(message.callId); clearTimeout(item.timer);
+        live.pending.delete(message.callId); clearTimeout(item.timer); item.cleanup?.();
         if (message.error) item.reject(problem(redact(message.error.message), message.error.code || 'PLUGIN_CALL'));
         else item.resolve(message.result);
       } else if (message.type === 'LOG') log(id, message.message);
       else if (message.type === 'API_REQUEST') {
-        Promise.resolve().then(() => apiRequest(live, message)).then(value => live.worker.postMessage({ type: 'API_RESULT', requestId: message.requestId, value }),
+        Promise.resolve().then(() => {
+          const pending = message.callId == null ? null : live.pending.get(message.callId);
+          if (message.callId != null && (!pending || pending.cancelled)) throw problem('Plugin read cancelled', 'REQUEST_CANCELLED');
+          const transport = { requests: pending?.requests || live.requests, allRequests: live.requests,
+            permitted: () => networkAllowed && live.allowed && live.active > 0 && !pending?.cancelled };
+          return pluginTransport.run(transport, () => apiRequest(live, message));
+        }).then(value => live.worker.postMessage({ type: 'API_RESULT', requestId: message.requestId, value }),
           error => live.worker.postMessage({ type: 'API_RESULT', requestId: message.requestId, error: { message: redact(error.message), code: error.code, response: error.response } })).catch(() => {});
       }
     });
@@ -367,7 +376,7 @@ function createPluginHost({ root, builtins = path.join(__dirname, 'plugins'), wo
         if (typeof operation !== 'function') throw problem('This Kugou API method is unavailable', 'PLUGIN_UNSUPPORTED');
         return operation(values);
       };
-      const result = await pluginTransport.run({ requests: live.requests, permitted: () => networkAllowed && live.allowed && live.active > 0 }, async () => {
+      const result = await pluginTransport.run(pluginTransport.getStore() || { requests: live.requests, permitted: () => networkAllowed && live.allowed && live.active > 0 }, async () => {
         if (method !== 'register_dev' && !params.cookie.dfid) {
           const registered = await invoke('register_dev', { cookie: params.cookie });
           const dfid = registered.body?.status === 1 && registered.body?.data?.dfid;
@@ -416,19 +425,21 @@ function createPluginHost({ root, builtins = path.join(__dirname, 'plugins'), wo
     if (cookie) params.cookie = cookie;
     if (method === 'unblock_song_url') {
       if (!fallbackSongUrl || live.allowMatchSources === false) return { code: 404 };
-      return pluginTransport.run({ requests: live.requests, permitted: () => networkAllowed && live.allowed && live.active > 0 }, () => fallbackSongUrl(String(params.id)));
+      return pluginTransport.run(pluginTransport.getStore() || { requests: live.requests, permitted: () => networkAllowed && live.allowed && live.active > 0 }, () => fallbackSongUrl(String(params.id)));
     }
     const enhanced = neteaseApi || require('@neteasecloudmusicapienhanced/api');
     if (typeof enhanced[method] !== 'function') return message.raw ? { data: { code: 404 }, status: 404, headers: {} } : { code: 404 };
     // The enhanced API owns encryption/transport; only this plugin's cookie is
     // supplied. Never read the native NetEase session from application storage.
     const commentTarget = { id: params.id, type: params.type };
-    const result = await pluginTransport.run({ requests: live.requests, permitted: () => networkAllowed && live.allowed && live.active > 0 }, () => enhanced[method](params));
+    const result = await pluginTransport.run(pluginTransport.getStore() || { requests: live.requests, permitted: () => networkAllowed && live.allowed && live.active > 0 }, () => enhanced[method](params));
     result.body = require('./netease-comment-scope.cjs').filterCommentScope(method, commentTarget, result.body);
     return message.raw ? { data: result.body, status: result.status || 200, headers: { 'set-cookie': result.cookie || [] } } : result.body;
   }
 
-  async function call(id, method, params = {}, allowNetwork = false, allowMatchSources = true, expectedAccountScope = '') {
+  async function call(id, method, params = {}, allowNetwork = false, allowMatchSources = true, expectedAccountScope = '', signal) {
+    const checkCancelled = () => { if (signal?.aborted) throw problem('Plugin read cancelled', 'REQUEST_CANCELLED'); };
+    checkCancelled();
     const selected = entry(id);
     if (selected.enabled === false) throw problem('Plugin is disabled', 'PLUGIN_DISABLED');
     if (typeof method !== 'string' || !/^[a-zA-Z][A-Za-z0-9]{0,63}$/.test(method)) throw problem('Invalid plugin method', 'PLUGIN_METHOD');
@@ -438,6 +449,7 @@ function createPluginHost({ root, builtins = path.join(__dirname, 'plugins'), wo
       return clone(fallback || { code: 404 });
     }
     const operation = live.tail.catch(() => {}).then(async () => {
+      checkCancelled();
       if (workers.get(id) !== live) throw problem('Plugin was disabled or removed', 'PLUGIN_CANCELLED');
       if (expectedAccountScope) {
         const stored = state(id);
@@ -455,9 +467,18 @@ function createPluginHost({ root, builtins = path.join(__dirname, 'plugins'), wo
         const result = await new Promise((resolve, reject) => {
           const callId = ++serial;
           const timer = setTimeout(() => { reject(problem('Plugin call timed out', 'PLUGIN_TIMEOUT')); stop(id, 'Plugin call timed out'); }, callTimeoutMs);
-          live.pending.set(callId, { resolve, reject, timer });
-          live.worker.postMessage({ type: 'CALL', callId, method, params: clone(input) });
+          const pending = { resolve, reject, timer, requests: new Set(), cancelled: false };
+          const abort = () => {
+            pending.cancelled = true;
+            for (const request of pending.requests) request.destroy(problem('Plugin read cancelled', 'REQUEST_CANCELLED'));
+          };
+          pending.cleanup = () => signal?.removeEventListener('abort', abort);
+          live.pending.set(callId, pending);
+          signal?.addEventListener('abort', abort, { once: true });
+          if (signal?.aborted) abort();
+          live.worker.postMessage({ type: 'CALL', callId, method, params: clone(input), cancellableRead: Boolean(signal) });
         });
+        checkCancelled();
         if (Buffer.byteLength(JSON.stringify(result) || '') > MAX_RESULT_BYTES) throw problem('Plugin result exceeds its size limit', 'PLUGIN_RESULT_LIMIT');
         const validated = validateResult ? validateResult(method, result) : require('./plugin-contract.cjs').validateResult(method, result);
         const failedRoute = method === 'loginQrKey' && !validated.data?.qrcode ? 'login_qr_key'
@@ -581,7 +602,7 @@ function createPluginHost({ root, builtins = path.join(__dirname, 'plugins'), wo
     }
     throw problem('Unknown plugin management action', 'PLUGIN_ACTION');
   }
-  async function handle(request) {
+  async function handle(request, signal) {
     requireAvailable();
     if (request.action === 'beginAccountRestore') {
       const marker = request.marker;
@@ -605,7 +626,7 @@ function createPluginHost({ root, builtins = path.join(__dirname, 'plugins'), wo
     if (drain) throw problem('Waiting for account restore', 'PLUGIN_BUSY');
     activeRequests++;
     try {
-      if (request.action === 'call') { policy(request.allowNetwork === true); return { result: await call(request.id, request.method, request.params || {}, request.allowNetwork === true, request.allowMatchSources !== false, request.expectedAccountScope || '') }; }
+      if (request.action === 'call') { policy(request.allowNetwork === true); return { result: await call(request.id, request.method, request.params || {}, request.allowNetwork === true, request.allowMatchSources !== false, request.expectedAccountScope || '', request.cancellableRead === true ? signal : undefined) }; }
       return await manage(request);
     } finally { if (--activeRequests === 0 && drain) drain(); }
   }
