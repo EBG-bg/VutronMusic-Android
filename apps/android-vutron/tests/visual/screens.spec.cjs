@@ -41,6 +41,7 @@ for (const surface of ['settings', 'player', 'playlist-library', 'track-menu', '
       await page.evaluate(tab => window.visualHarness.store.navigateTo(tab), tab)
       await expect(page.locator(surface === 'settings' ? '.settings-page' : surface === 'playlist-library' ? '.library-page' : '.player-page')).toBeVisible()
       if (surface === 'track-menu') {
+        await settle(page)
         await page.locator('.player-title-row [data-track-menu-button]').tap()
         await expect(page.locator('.track-action-menu')).toBeVisible()
       }
