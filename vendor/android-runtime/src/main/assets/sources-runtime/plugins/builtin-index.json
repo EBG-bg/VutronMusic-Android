@@ -331,6 +331,7 @@
     "methods": [
       "doLogout",
       "getAccount",
+      "getPic",
       "getPlaylistDetail",
       "getPlaylistTracks",
       "getStream",

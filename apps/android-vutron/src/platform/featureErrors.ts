@@ -1,5 +1,18 @@
 import { translate as t } from './i18n'
 
+const coverCodeMap: Record<string, string> = {
+  COVER_BUSY: 'busy',
+  COVER_UNSUPPORTED: 'unsupported',
+  COVER_INVALID_TARGET: 'invalidTarget',
+  PLUGIN_ACCOUNT_CHANGED: 'accountChanged',
+  COVER_READ_FAILED: 'readFailed',
+  COVER_INVALID_IMAGE: 'invalidImage',
+  COVER_IMAGE_TOO_LARGE: 'imageTooLarge',
+  COVER_LIMIT: 'limit',
+  COVER_WRITE_FAILED: 'writeFailed',
+  COVER_CLEANUP_FAILED: 'cleanupFailed',
+}
+
 const mixedCodes = new Set([
   'MIXED_CONFLICT',
   'MIXED_NOT_FOUND',
@@ -48,6 +61,7 @@ const bilibiliCodeMap: Record<string, string> = {
   BILIBILI_REQUEST_FAILED: 'requestFailed',
   REQUEST_FAILED: 'requestFailed',
   BILIBILI_INVALID_RESPONSE: 'requestFailed',
+  BILIBILI_FOLDER_LIMIT: 'folderLimit',
   BILIBILI_TIMEOUT: 'requestTimeout',
   REQUEST_TIMEOUT: 'requestTimeout',
   BILIBILI_NETWORK: 'requestFailed',
@@ -83,7 +97,7 @@ export function normalizeErrorCode(raw: string): string {
   const bracketed = trimmed.match(/^\[([A-Z][A-Z0-9_]+)\](?:\s+(.*))?$/)
   if (bracketed) return bracketed[1]!
   const prefixed = trimmed.match(/^([A-Z][A-Z0-9_]+)(?::\s*|\s+)(.+)$/)
-  if (prefixed && /^(MIXED|BILIBILI|RADIO|PLUGIN|PROCESS_EXIT|REQUEST)_/.test(prefixed[1]!)) {
+  if (prefixed && /^(MIXED|BILIBILI|RADIO|PLUGIN|PROCESS_EXIT|REQUEST|COVER)_/.test(prefixed[1]!)) {
     return prefixed[1]!
   }
   return trimmed
@@ -100,10 +114,38 @@ export function extractErrorCode(cause: unknown): string {
   return ''
 }
 
+export function localizeCoverError(cause: unknown): string {
+  const code = extractErrorCode(cause)
+  if (!code || code === 'REQUEST_CANCELLED') return ''
+  const mapped = coverCodeMap[code]
+  if (mapped) return t(`mobile.coverErrors.${mapped}`)
+  if (code.startsWith('COVER_') || UPPER_CODE_RE.test(code)) {
+    return t('mobile.coverErrors.writeFailed')
+  }
+  return code
+}
+
+export function localizePluginError(cause: unknown): string {
+  const code = extractErrorCode(cause)
+  if (!code || code === 'REQUEST_CANCELLED') return ''
+  const coverMapped = coverCodeMap[code]
+  if (coverMapped) return t(`mobile.coverErrors.${coverMapped}`)
+  if (code === 'PLUGIN_OFFLINE') return t('mobile.plugins.offline')
+  if (code === 'PLUGIN_UNSUPPORTED') return t('mobile.plugins.unsupported')
+  if (code === 'PLUGIN_DISABLED') return t('mobile.plugins.disabled')
+  if (code === 'REQUEST_TIMEOUT') return t('mobile.mixedErrors.REQUEST_TIMEOUT')
+  if (code === 'REQUEST_BUSY') return t('mobile.mixedErrors.REQUEST_BUSY')
+  if (code.startsWith('COVER_')) return t('mobile.coverErrors.writeFailed')
+  return cause instanceof Error ? cause.message : String(cause || '')
+}
+
 export function localizeMixedError(cause: unknown): string {
   const code = extractErrorCode(cause)
   if (!code || code === 'REQUEST_CANCELLED') return ''
+  const coverMapped = coverCodeMap[code]
+  if (coverMapped) return t(`mobile.coverErrors.${coverMapped}`)
   if (mixedCodes.has(code)) return t(`mobile.mixedErrors.${code}`)
+  if (code.startsWith('COVER_')) return t('mobile.coverErrors.writeFailed')
   if (code.startsWith('MIXED_') || UPPER_CODE_RE.test(code)) return t('mobile.mixedErrors.MIXED_OPERATION_FAILED')
   return code
 }
@@ -111,8 +153,11 @@ export function localizeMixedError(cause: unknown): string {
 export function localizeBilibiliError(cause: unknown): string {
   const code = extractErrorCode(cause)
   if (!code || code === 'REQUEST_CANCELLED') return ''
+  const coverMapped = coverCodeMap[code]
+  if (coverMapped) return t(`mobile.coverErrors.${coverMapped}`)
   const mapped = bilibiliCodeMap[code]
   if (mapped) return t(`mobile.bilibiliErrors.${mapped}`)
+  if (code.startsWith('COVER_')) return t('mobile.coverErrors.writeFailed')
   if (/^(BILIBILI_|PLUGIN_)/.test(code) || UPPER_CODE_RE.test(code)) {
     return t('mobile.bilibiliErrors.requestFailed')
   }

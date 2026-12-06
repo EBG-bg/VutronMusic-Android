@@ -15,6 +15,9 @@ import { vutronPlugin } from '../platform/vutronPlugin'
 import { libraryMutationBusy } from '../platform/libraryActivity'
 import AppSelect from './AppSelect.vue'
 import PluginArtwork from './PluginArtwork.vue'
+import PlaylistCoverSheet from './PlaylistCoverSheet.vue'
+import { localizeCoverError, localizePluginError } from '../platform/featureErrors'
+import type { CoverTargetSnapshot } from '../platform/playlistCoverDraft'
 import PluginCommentSheet from './PluginCommentSheet.vue'
 import SheetDragHandle from './SheetDragHandle.vue'
 import PluginTrackActions from './PluginTrackActions.vue'
@@ -278,7 +281,7 @@ const discoveryMethods=['getRecommendPlaylist','getRecommendTracks','rankList','
 const libraryMethods=['userPlaylist','getAllTracks','likelist','userLikedArtists','userLikedMVs','cloudDisk','userRecord']
 const sectionFeatures=computed(()=>props.integrated?features.value.filter(row=>(props.section==='home'?discoveryMethods:props.section==='library'?libraryMethods:[]).includes(row.method)):features.value)
 const isDetail=computed(()=>Boolean(detail.value)||library.history.value.length>0)
-const canGoBack=computed(()=>isDetail.value||subTabHistory.value.length>0||Boolean(comments.value||editMode.value||orderDraft.value||playlistPreparing.value||historyOpen.value))
+const canGoBack=computed(()=>isDetail.value||subTabHistory.value.length>0||Boolean(coverTarget.value||comments.value||editMode.value||orderDraft.value||playlistPreparing.value||historyOpen.value))
 const rootTools=computed(()=>!props.integrated||!isDetail.value)
 const discoveryTools=computed(()=>rootTools.value&&(!props.integrated||props.section==='home'))
 const searchTabs = ref<HTMLElement>(), featureTabs = ref<HTMLElement>(), swipeViewport = ref<HTMLElement>()
@@ -296,9 +299,37 @@ const swipeCaption = computed(() => {
 })
 const searchIndicator = useNavigationIndicator(searchTabs, computed(() => swipeSearch.value ? localSwipe.position.value ?? searchKinds.indexOf(searchTab.value) : searchKinds.indexOf(searchTab.value)), computed(() => searchKinds.length))
 const featureIndicator = useNavigationIndicator(featureTabs, computed(() => !swipeSearch.value ? localSwipe.position.value ?? swipeTabs.value.indexOf(swipeCurrent.value) : sectionFeatures.value.findIndex(item => item.method === (selectedFeature.value || library.method.value))), computed(() => sectionFeatures.value.length))
+const coverSheetRef = ref<{ handleBack(): boolean }>()
+const coverTarget = ref<{ item: PluginItem; snapshot: CoverTargetSnapshot }>()
+const canEditCover = computed(() => Boolean(musicPluginBridge.pickPlaylistCover && musicPluginBridge.setMusicPluginPlaylistCover && plugin.value?.enabled && plugin.value?.accountScope))
+function openCoverEditor(item: PluginItem) {
+  const current = plugin.value
+  if (!canEditCover.value || !current?.accountScope) return
+  coverTarget.value = {
+    item: { ...item },
+    snapshot: {
+      pluginId: current.id,
+      accountScope: item.coverAccountScope || current.accountScope,
+      playlistId: String(item.id),
+      name: item.name,
+      initialCover: item.picUrl || '',
+      automaticCover: item.automaticPicUrl || (item.customCover ? '' : (item.picUrl || '')),
+      initialCustomCover: Boolean(item.customCover),
+      coverPluginId: current.id,
+      coverAccountScope: item.coverAccountScope || current.accountScope,
+      coverSourceContext: item.coverSourceContext ?? item.sourceContext,
+    },
+  }
+}
+async function savePluginCover(cover: string): Promise<boolean> {
+  const target = coverTarget.value
+  if (!target) return false
+  const result = await library.setPlaylistCover(target.item, cover)
+  if (result.changed) trackNotice.value = t('mobile.playlistCover.saved')
+  return true
+}
 function causeMessage(cause: unknown) {
-  const message = cause instanceof Error ? cause.message : String(cause)
-  return message === 'PLUGIN_OFFLINE' ? t('mobile.plugins.offline') : message === 'PLUGIN_UNSUPPORTED' ? t('mobile.plugins.unsupported') : message === 'PLUGIN_DISABLED' ? t('mobile.plugins.disabled') : message
+  return localizePluginError(cause)
 }
 function closeDialog() { ++dialogRevision; editMode.value = undefined; dialogError.value = ''; dialogBusy.value = false }
 function captureView() {
@@ -315,6 +346,7 @@ function restoreView() {
   consumedNavigation.value=saved.consumedNavigation??0
 }
 function handleBack() {
+  if (coverSheetRef.value?.handleBack()) return true
   if (batchChoices.value) { closeBatchAdd(); return true }
   if (historyOpen.value) { if (!historySheet.value?.handleBack()) historyOpen.value = false; return true }
   if([...sharedTrackActions.values()].some(row=>row.handleBack()))return true
@@ -570,7 +602,9 @@ async function removePlaylist() {
   if (await askAction({ title: t('mobile.plugins.deletePlaylist'), message: t('mobile.plugins.deletePlaylistHint', { name: item.name }), confirmLabel: t('mobile.plugins.deletePlaylist'), cancelLabel: t('mobile.management.cancel') }) !== 'confirm') return
   if(owner!==props.pluginId||token!==generation)return
   if (await library.mutate('deletePlaylist', pluginParams(item.sourceContext, { id: item.id }), false)) {
+    const cleanupFailed = library.error.value === 'COVER_CLEANUP_FAILED'
     library.back(); await library.list('userPlaylist', 'playlists', {}, false, false)
+    if (cleanupFailed) trackNotice.value = localizeCoverError('COVER_CLEANUP_FAILED')
   }
 }
 function openComments(item: PluginItem, type: 'track' | 'playlist' | 'album' | 'mv', event: Event) { const source=itemPlugin(item);if(source)comments.value = { item,plugin:source, type, trigger: event.currentTarget as HTMLElement } }
@@ -590,7 +624,7 @@ watch(()=>[mvSources.value,videoIndex.value,allowed.value] as const,async()=>{
 async function initializeSurface(restore=true){
   rememberView();library.saveSnapshot()
   resetTrackActions()
-  subTabHistory.value=[];comments.value = undefined;banners.value=[];closeDialog();cancelOrder();playlistPreparing.value=false;visibleCount.value = 80;trackNotice.value=''
+  subTabHistory.value=[];comments.value = undefined;coverTarget.value = undefined;banners.value=[];closeDialog();cancelOrder();playlistPreparing.value=false;visibleCount.value = 80;trackNotice.value=''
   initializing.value=true;readyPluginId.value=''
   const token=++generation;await library.initialize(restore,!props.integrated&&pendingPluginNavigation.value?.pluginId!==props.pluginId)
   if(token!==generation)return
@@ -639,7 +673,7 @@ onUnmounted(() => { ++generation;++videoGeneration;++progressGeneration;cancelOr
     <template v-if="allowed">
       <button v-if="integrated && isDetail" type="button" class="text-button plugin-detail-back" @click="handleBack"><OriginalIcon name="back" />{{ $t('mobile.common.back') }}</button>
       <div :key="String(detail?.id || '') + ':' + library.method.value" class="plugin-library-content">
-      <div v-if="banners.length&&rootTools" class="plugin-banners"><template v-for="banner in banners" :key="String(banner.id)"><a v-if="banner.type==='activity'&&/^https?:\/\//.test(String(banner.url||''))" :href="String(banner.url)" target="_blank" rel="noopener noreferrer" class="plugin-banner"><PluginArtwork :plugin-id="pluginId" :uri="banner.picUrl" :source-context="banner.sourceContext" /><span>{{ banner.typeTitle }}</span></a><button v-else type="button" class="plugin-banner" :aria-label="String(banner.typeTitle||$t('mobile.plugins.banner'))" @click="openBanner(banner)"><PluginArtwork :plugin-id="pluginId" :uri="banner.picUrl" :source-context="banner.sourceContext" /><span>{{ banner.typeTitle }}</span></button></template></div>
+      <div v-if="banners.length&&rootTools" class="plugin-banners"><template v-for="banner in banners" :key="String(banner.id)"><a v-if="banner.type==='activity'&&/^https?:\/\//.test(String(banner.url||''))" :href="String(banner.url)" target="_blank" rel="noopener noreferrer" class="plugin-banner"><PluginArtwork :plugin-id="pluginId" :account-scope="plugin?.accountScope" :uri="banner.picUrl" :source-context="banner.sourceContext" /><span>{{ banner.typeTitle }}</span></a><button v-else type="button" class="plugin-banner" :aria-label="String(banner.typeTitle||$t('mobile.plugins.banner'))" @click="openBanner(banner)"><PluginArtwork :plugin-id="pluginId" :account-scope="plugin?.accountScope" :uri="banner.picUrl" :source-context="banner.sourceContext" /><span>{{ banner.typeTitle }}</span></button></template></div>
       <form v-if="rootTools&&supported('search')&&(!integrated||section==='search')" class="remote-search-box plugin-search" @submit.prevent="search"><span><OriginalIcon name="search" /></span><input v-model="keywords" type="search" :placeholder="$t('mobile.plugins.searchHint')" :aria-label="$t('mobile.plugins.searchHint')" /><button type="submit" :disabled="loading || !keywords.trim()">{{ $t('mobile.plugins.search') }}</button></form>
       <section v-if="rootTools&&supported('search')&&(!integrated||section==='search')" class="plugin-section"><div class="plugin-section-title"><span class="eyebrow">{{ $t('mobile.plugins.searchType') }}</span></div><div ref="searchTabs" class="search-categories navigation-tabs plugin-search-tabs" :data-swiping="swipeSearch && localSwipe.holding.value ? '' : undefined" role="group" :aria-label="$t('mobile.plugins.searchType')"><span class="navigation-tab-indicator" :style="searchIndicator" aria-hidden="true"></span><button v-for="value in searchKinds" :key="value" type="button" :class="{selected:searchTab===value}" :aria-pressed="searchTab===value" @click="selectSearchTab(value)">{{ $t('mobile.plugins.' + value) }}</button></div></section>
       <section v-if="rootTools&&sectionFeatures.length" class="plugin-section"><div class="plugin-section-title"><span class="eyebrow">{{ $t('mobile.plugins.browse') }}</span></div><div ref="featureTabs" class="search-categories navigation-tabs plugin-feature-tabs" :data-swiping="!swipeSearch && localSwipe.holding.value ? '' : undefined" role="group" :aria-label="$t('mobile.plugins.browse')"><span class="navigation-tab-indicator" :style="featureIndicator" aria-hidden="true"></span><button v-for="item in sectionFeatures" :key="item.method" type="button" :class="{selected:(selectedFeature||library.method.value)===item.method}" :aria-pressed="(selectedFeature||library.method.value)===item.method" :disabled="loading" @click="chooseFeature(item.method)">{{ $t('mobile.plugins.'+item.label) }}</button><button v-if="supported('createPlaylist')&&(!integrated||section==='library')" type="button" :disabled="busy" @click="editPlaylist('create')">{{ $t('mobile.plugins.createPlaylist') }}</button></div></section>
@@ -656,10 +690,10 @@ onUnmounted(() => { ++generation;++videoGeneration;++progressGeneration;cancelOr
       <div class="plugin-swipe-results swipe-surface" data-slide-active :style="localSwipe.style.value" :data-swiping="localSwipe.holding.value ? '' : undefined">
       <div v-if="error" class="inline-error" role="alert">{{ causeMessage(error) }} <button type="button" class="text-button" :disabled="loading" @click="refresh">{{ $t('mobile.plugins.retry') }}</button></div>
       <p v-if="trackNotice" class="setting-note" role="status">{{ trackNotice }}</p>
-      <section v-if="detail" class="plugin-detail"><PluginArtwork :plugin-id="pluginId" :uri="detail.picUrl" :source-context="detail.sourceContext" eager /><div><div class="plugin-detail-title"><h3>{{ detail.name }}</h3><PlaylistMenuButton v-if="currentKind === 'playlists' && canSavePlaylist" :label="detail.name" :disabled="playlistMenuBusy" @open="savePlaylistForOffline(detail)" /></div><p v-if="detail.description" class="plugin-description">{{ detail.description }}</p><div class="plugin-detail-actions">
+      <section v-if="detail" class="plugin-detail"><PluginArtwork :plugin-id="pluginId" :account-scope="detail.coverAccountScope || plugin?.accountScope" :uri="detail.picUrl" :source-context="detail.coverSourceContext ?? detail.sourceContext" eager /><div><div class="plugin-detail-title"><h3>{{ detail.name }}</h3><PlaylistMenuButton v-if="currentKind === 'playlists' && canSavePlaylist" :label="detail.name" :disabled="playlistMenuBusy" @open="savePlaylistForOffline(detail)" /></div><p v-if="detail.description" class="plugin-description">{{ detail.description }}</p><div class="plugin-detail-actions">
         <button v-if="sortedPlaylistRows.length" type="button" class="secondary-button" :disabled="playlistPreparing" @click="play(sortedPlaylistRows[0])"><OriginalIcon name="play" />{{ $t('mobile.plugins.playAll') }}</button>
         <button v-if="rows.length&&currentKind==='playlists'&&playlistProgress?.available" type="button" class="secondary-button" :disabled="playlistPreparing||progressLoading" @click="play(rows[0],true)"><OriginalIcon name="play" />{{ $t('mobile.plugins.continuePlaylist') }}</button>
-        <template v-if="currentKind === 'playlists'"><button v-if="editablePlaylist && supported('editPlaylist')" type="button" class="text-button" :disabled="busy" @click="editPlaylist('edit')">{{ $t('mobile.plugins.edit') }}</button><button v-if="editablePlaylist && supported('deletePlaylist')" type="button" class="text-button danger-text" :disabled="busy" @click="removePlaylist">{{ $t('mobile.plugins.deletePlaylist') }}</button><button v-if="!detail.isMine && supported('subscribePlaylist')" type="button" class="text-button" :disabled="busy" @click="changeSubscription('subscribePlaylist',detail,Boolean(detail.subscribed))">{{ $t(detail.subscribed?'mobile.plugins.unsubscribe':'mobile.plugins.subscribe') }}</button><button v-if="supported('intelligencePlaylist')" type="button" class="text-button" :disabled="loading" @click="related('intelligencePlaylist','tracks')">{{ $t('mobile.plugins.intelligence') }}</button></template>
+        <template v-if="currentKind === 'playlists'"><button v-if="canEditCover" type="button" class="text-button" :disabled="busy" @click="openCoverEditor(detail)">{{ $t('mobile.playlistCover.action') }}</button><button v-if="editablePlaylist && supported('editPlaylist')" type="button" class="text-button" :disabled="busy" @click="editPlaylist('edit')">{{ $t('mobile.plugins.edit') }}</button><button v-if="editablePlaylist && supported('deletePlaylist')" type="button" class="text-button danger-text" :disabled="busy" @click="removePlaylist">{{ $t('mobile.plugins.deletePlaylist') }}</button><button v-if="!detail.isMine && supported('subscribePlaylist')" type="button" class="text-button" :disabled="busy" @click="changeSubscription('subscribePlaylist',detail,Boolean(detail.subscribed))">{{ $t(detail.subscribed?'mobile.plugins.unsubscribe':'mobile.plugins.subscribe') }}</button><button v-if="supported('intelligencePlaylist')" type="button" class="text-button" :disabled="loading" @click="related('intelligencePlaylist','tracks')">{{ $t('mobile.plugins.intelligence') }}</button></template>
         <template v-if="currentKind === 'albums'"><button v-if="supported('subscribeAlbum')" type="button" class="text-button" :disabled="busy" @click="changeSubscription('subscribeAlbum',detail,Boolean(detail.subscribed))">{{ $t(detail.subscribed?'mobile.plugins.unsubscribe':'mobile.plugins.subscribe') }}</button></template>
         <template v-if="currentKind === 'artists'"><button v-if="supported('followArtist')" type="button" class="text-button" :disabled="busy" @click="changeSubscription('followArtist',detail,Boolean(detail.followed))">{{ $t(detail.followed?'mobile.plugins.unfollow':'mobile.plugins.follow') }}</button><button v-if="supported('artistAlbums')" type="button" class="text-button" @click="related('artistAlbums','albums')">{{ $t('mobile.plugins.albums') }}</button><button v-if="supported('artistMVs')" type="button" class="text-button" @click="related('artistMVs','mvs')">{{ $t('mobile.plugins.mvs') }}</button><button v-if="supported('simiArtists')" type="button" class="text-button" @click="related('simiArtists','artists')">{{ $t('mobile.plugins.similarArtists') }}</button></template>
         <button v-if="allowsPluginComments(plugin,currentKind==='playlists'?'playlist':currentKind==='albums'?'album':'mv') && currentKind!=='artists'" type="button" class="text-button" @click="openComments(detail,currentKind==='playlists'?'playlist':currentKind==='albums'?'album':'mv',$event)">{{ $t('mobile.plugins.comments') }}</button>
@@ -678,13 +712,13 @@ onUnmounted(() => { ++generation;++videoGeneration;++progressGeneration;cancelOr
         <article :data-range-key="pluginItemKey(track)" :data-plugin-track-id="pluginItemKey(track)" class="plugin-track" :class="{'plugin-track-dragging':drag?.id===pluginItemKey(track),'track-current':index===currentTrackIndex,'track-selected':selectedKeys.has(pluginItemKey(track))}" :aria-current="index === currentTrackIndex ? 'true' : undefined">
           <button v-if="selecting" type="button" data-range-handle class="track-selection-toggle icon-button" :aria-label="track.name" :aria-pressed="selectedKeys.has(pluginItemKey(track))" @click="selection.toggle(track)"><span class="track-selection-check" :class="{checked:selectedKeys.has(pluginItemKey(track))}"><OriginalIcon v-if="selectedKeys.has(pluginItemKey(track))" name="check" /></span></button>
           <button v-else-if="orderDraft" type="button" class="plugin-order-handle" :aria-label="$t('mobile.plugins.moveTrack',{name:track.name})" @pointerdown="startDrag($event,track)" @keydown="keyboardMove($event,index)"><OriginalIcon name="drag" /></button>
-          <button type="button" data-range-handle class="plugin-track-play" :disabled="!selecting && (track.playable===false||Boolean(orderDraft))" @click="selecting ? selection.toggle(track) : play(track)"><PluginArtwork :plugin-id="track.pluginId||pluginId" :uri="track.picUrl" :source-context="track.sourceContext" /><span><b>{{ track.name }}</b><small>{{ track.artists?.map(item=>item.name).join(' / ') || track.album?.name }}</small><small v-if="track.playable===false">{{ track.reason }}</small></span></button>
+          <button type="button" data-range-handle class="plugin-track-play" :disabled="!selecting && (track.playable===false||Boolean(orderDraft))" @click="selecting ? selection.toggle(track) : play(track)"><PluginArtwork :plugin-id="track.pluginId||pluginId" :account-scope="itemPlugin(track)?.accountScope || plugin?.accountScope" :uri="track.picUrl" :source-context="track.sourceContext" /><span><b>{{ track.name }}</b><small>{{ track.artists?.map(item=>item.name).join(' / ') || track.album?.name }}</small><small v-if="track.playable===false">{{ track.reason }}</small></span></button>
           <details v-if="!orderDraft && !selecting" class="plugin-track-options" @toggle="prepareTrackActions($event,track)"><summary :aria-label="$t('mobile.plugins.trackActions',{name:track.name})"><OriginalIcon name="more" /></summary><div v-if="preparedTrackActions.has(pluginItemKey(track))"><button type="button" class="text-button" @click="emit('next',{pluginId,track,queue:[track]})">{{ $t('mobile.plugins.playNext') }}</button><button type="button" class="text-button" @click="emit('append',{pluginId,track,queue:[track]})">{{ $t('mobile.plugins.appendQueue') }}</button><button v-if="vutronPlugin.manageMixedPlaylist && track.playable !== false" type="button" class="text-button" :disabled="busy" @click="addPluginTrackToMixed(track,$event)">{{ $t('mobile.mixed.addTo') }}</button><button v-if="itemSupported(track,'getTrackDetail')" type="button" class="text-button" :disabled="busy" @click="refreshTrack(track)">{{ $t('mobile.plugins.refreshTrack') }}</button><button v-if="track.album&&itemSupported(track.album,'albumDetail')" type="button" class="text-button" @click="openAs(track.album,'albums')">{{ track.album.name }}</button><button v-for="artist in track.artists||[]" v-show="itemSupported(artist,'artistDetail')" :key="artist.id" type="button" class="text-button" @click="openAs(artist,'artists')">{{ artist.name }}</button><PluginTrackActions :ref="value=>registerTrackActions(value,track)" :track="track" :plugin-id="pluginId" :plugins="library.plugins.value" :local-only="localOnly" :disabled="busy" @play="emit('play',$event)" /><button v-if="editablePlaylist && currentKind==='playlists' && supported('addOrRemoveTracksToPlaylist')" type="button" class="text-button" :disabled="busy" @click="removeTrack(track)">{{ $t('mobile.plugins.removeFromPlaylist') }}</button><button v-if="library.method.value==='personalFM'&&supported('fmTrash')" type="button" class="text-button" :disabled="busy" @click="trashRadio(track)">{{ $t('mobile.plugins.dislikeFm') }}</button></div></details>
         </article></template></WindowedTrackList>
       </div>
       <div v-else class="plugin-result-strip">
         <div v-for="item in visibleRows" :key="pluginItemKey(item)" class="plugin-result-item">
-          <button type="button" class="plugin-result-card" @click="open(item)"><PluginArtwork :plugin-id="pluginId" :uri="item.picUrl" :source-context="item.sourceContext" /><b>{{ item.name }}</b><small>{{ item.copywriter || item.artists?.map(artist=>artist.name).join(' / ') }}</small></button>
+          <button type="button" class="plugin-result-card" @click="open(item)"><PluginArtwork :plugin-id="pluginId" :account-scope="item.coverAccountScope || plugin?.accountScope" :uri="item.picUrl" :source-context="item.coverSourceContext ?? item.sourceContext" /><b>{{ item.name }}</b><small>{{ item.copywriter || item.artists?.map(artist=>artist.name).join(' / ') }}</small></button>
           <PlaylistMenuButton v-if="kind === 'playlists' && canSavePlaylist" :label="item.name" placement="card" :disabled="playlistMenuBusy" @open="savePlaylistForOffline(item)" />
         </div>
       </div>
@@ -695,6 +729,7 @@ onUnmounted(() => { ++generation;++videoGeneration;++progressGeneration;cancelOr
       </div>
     </template>
     <CollectionOrderHistorySheet v-if="historyMounted" ref="historySheet" :open="historyOpen" :scope-key="playlistOrderKey" :entries="playlistOrder.history.value" :limit="playlistOrder.historyLimit.value" :recent-custom-id="playlistOrder.recentCustomId.value" :active-id="historyOpen ? playlistOrder.activeHistoryId.value : undefined" :items="historyItems" :disabled="loading || busy || syncBusy || Boolean(orderDraft)" :error="historyError || playlistOrder.historyError.value" :return-focus="historyTrigger" @close="historyOpen = false" @load="loadOrderHistory" @update:limit="value => historyAction(() => { playlistOrder.setHistoryLimit(value) })" @rename="(id, name) => historyAction(() => playlistOrder.renameHistory(id, name))" @pin="(id, pinned) => historyAction(() => playlistOrder.pinHistory(id, pinned))" @remove="id => historyAction(() => playlistOrder.removeHistory(id))" />
+    <PlaylistCoverSheet ref="coverSheetRef" :open="Boolean(coverTarget)" :target="coverTarget?.snapshot" :current-plugin-id="plugin?.id" :current-account-scope="plugin?.accountScope" :plugin-enabled="Boolean(plugin?.enabled)" :busy="busy" :save="savePluginCover" @close="coverTarget = undefined" />
     <PluginCommentSheet v-if="comments" :plugin="comments.plugin" :item="comments.item" :content-type="comments.type" :local-only="localOnly" :return-focus="comments.trigger" @close="comments=undefined" />
     <Teleport to="body"><Transition name="online-dialog"><div v-if="batchChoices" class="plugin-edit-layer" @click.self="closeBatchAdd"><section ref="batchPanel" class="plugin-edit-panel" role="dialog" aria-modal="true" :aria-label="$t('mobile.plugins.addToPlaylist')" tabindex="-1"><SheetDragHandle @close="closeBatchAdd" /><header><h3>{{ $t('mobile.plugins.addToPlaylist') }}</h3><button type="button" class="icon-button" :disabled="batchBusy" :aria-label="$t('mobile.common.close')" @click="closeBatchAdd"><OriginalIcon name="close" /></button></header><p class="setting-note">{{ $t('mobile.common.tracks',{count:batchTargets.length}) }}</p><p v-if="trackNotice" class="setting-note" role="status">{{ trackNotice }}</p><button v-for="playlist in batchChoices" :key="pluginItemKey(playlist)" type="button" class="plugin-playlist-choice" :disabled="batchBusy" @click="addBatchTo(playlist)">{{ playlist.name }}</button><p v-if="!batchChoices.length" class="setting-note">{{ $t(batchBusy?'mobile.plugins.loading':'mobile.plugins.noOwnedPlaylist') }}</p></section></div></Transition></Teleport>
     <Teleport to="body"><div v-if="editMode" class="plugin-edit-layer" :inert="Boolean(actionDialog)" @click.self="!dialogBusy&&closeDialog()"><section ref="panel" class="plugin-edit-panel" role="dialog" aria-modal="true" :aria-label="$t('mobile.plugins.'+(editMode==='edit'?'edit':'createPlaylist'))" tabindex="-1"><SheetDragHandle @close="!dialogBusy&&closeDialog()" /><header><h3>{{ $t('mobile.plugins.'+(editMode==='edit'?'edit':'createPlaylist')) }}</h3><button type="button" class="icon-button" :aria-label="$t('mobile.common.close')" @click="closeDialog"><OriginalIcon name="close" /></button></header><p v-if="dialogError" class="inline-error" role="alert">{{ dialogError }}</p><form @submit.prevent="savePlaylist"><label>{{ $t('mobile.plugins.playlistName') }}<input v-model="playlistName" required maxlength="120" /></label><label v-if="editMode==='edit'||plugin?.type==='local'">{{ $t('mobile.plugins.descriptionField') }}<textarea v-model="description" rows="3" maxlength="1000" /></label><template v-if="editMode==='edit'"><label>{{ $t('mobile.plugins.tags') }}<input v-model="tags" maxlength="200" /></label></template><label v-if="editMode==='create'" class="plugin-private-label"><input v-model="privatePlaylist" type="checkbox" />{{ $t('mobile.plugins.privatePlaylist') }}</label><button type="submit" class="secondary-button" :disabled="dialogBusy||!playlistName.trim()">{{ $t('mobile.plugins.save') }}</button></form></section></div></Teleport>

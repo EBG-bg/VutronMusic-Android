@@ -6,6 +6,7 @@ import { moveTrackKey } from '../composables/localTrackOrdering'
 import { useProgressiveTracks } from '../composables/libraryPresentation'
 import { playlistView } from '../platform/libraryLayout'
 import CoverImage from './CoverImage.vue'
+import PluginArtwork from './PluginArtwork.vue'
 import OriginalIcon from './OriginalIcon.vue'
 import LibraryLayoutControls from './LibraryLayoutControls.vue'
 import AppSelect from './AppSelect.vue'
@@ -132,7 +133,7 @@ onUnmounted(() => { cancel(); document.removeEventListener('keydown', escape, tr
     <TransitionGroup name="playlist-reorder" tag="div" class="playlist-grid" :class="{ 'custom-playlists': canDrag }" :css="!reducedMotion">
       <div v-for="item in displayed" :key="item.key" class="playlist-item" :data-playlist-key="item.key" :class="{ 'playlist-moving': drag?.active && drag.key === item.key, 'playlist-anchor': drag?.anchor === item.key }">
         <button class="playlist-card" type="button" @click="open(item.key)" @pointerdown="down($event,item)" @contextmenu.prevent>
-          <span class="cover-wrap"><CoverImage v-if="item.cover || item.remoteCover" :src="item.cover" :remote-src="item.remoteCover" :size="playlistView === 'list' ? 'small' : 'auto'" alt="" /><span v-else class="cover-fallback"><OriginalIcon name="library" /></span><span class="cover-play"><OriginalIcon name="play" /></span></span>
+          <span class="cover-wrap"><PluginArtwork v-if="item.coverPluginId && item.cover" :plugin-id="item.coverPluginId" :account-scope="item.coverAccountScope" :uri="item.cover" :source-context="item.coverSourceContext" :size="playlistView === 'list' ? 'small' : 'auto'" /><CoverImage v-else-if="item.cover || item.remoteCover" :src="item.cover" :remote-src="item.remoteCover" :size="playlistView === 'list' ? 'small' : 'auto'" alt="" /><span v-else class="cover-fallback"><OriginalIcon name="library" /></span><span class="cover-play"><OriginalIcon name="play" /></span></span>
           <span class="playlist-copy"><b>{{ item.name }}</b><small>{{ item.subtitle || $t('mobile.common.tracks', { count: item.count }) }}</small></span>
         </button>
         <button v-if="canDrag" class="playlist-drag-handle icon-button" type="button" :aria-label="$t('mobile.ordering.move', { name:item.name })" @pointerdown.stop="down($event,item,true)" @click.stop @keydown="keyboard($event,item)"><OriginalIcon name="drag" /></button>
@@ -143,7 +144,7 @@ onUnmounted(() => { cancel(); document.removeEventListener('keydown', escape, tr
     </TransitionGroup></div><TrackListPager :more="hasMore" :label="$t('mobile.library.morePlaylists')" @more="showMore" />
     <Teleport to="body"><Transition name="playlist-floating" :css="!reducedMotion">
       <div v-if="drag?.active && draggedItem" class="playlist-drag-preview" :class="{ 'playlist-preview-list': playlistView === 'list' }" :style="{ width:drag.width + 'px', transform:`translate3d(${drag.x-drag.grabX}px, ${drag.y-drag.grabY}px, 0)` }" aria-hidden="true">
-        <div class="playlist-card"><span class="cover-wrap"><CoverImage v-if="draggedItem.cover || draggedItem.remoteCover" :src="draggedItem.cover" :remote-src="draggedItem.remoteCover" loading="eager" alt="" /><span v-else class="cover-fallback"><OriginalIcon name="library" /></span></span><span class="playlist-copy"><b>{{ draggedItem.name }}</b><small>{{ draggedItem.subtitle || $t('mobile.common.tracks', { count: draggedItem.count }) }}</small></span></div>
+        <div class="playlist-card"><span class="cover-wrap"><PluginArtwork v-if="draggedItem.coverPluginId && draggedItem.cover" :plugin-id="draggedItem.coverPluginId" :account-scope="draggedItem.coverAccountScope" :uri="draggedItem.cover" :source-context="draggedItem.coverSourceContext" eager /><CoverImage v-else-if="draggedItem.cover || draggedItem.remoteCover" :src="draggedItem.cover" :remote-src="draggedItem.remoteCover" loading="eager" alt="" /><span v-else class="cover-fallback"><OriginalIcon name="library" /></span></span><span class="playlist-copy"><b>{{ draggedItem.name }}</b><small>{{ draggedItem.subtitle || $t('mobile.common.tracks', { count: draggedItem.count }) }}</small></span></div>
       </div>
     </Transition></Teleport>
   </section>

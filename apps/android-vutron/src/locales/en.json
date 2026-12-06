@@ -993,7 +993,8 @@
     "pluginDisabled": "Bilibili favorites source is turned off",
     "unsupported": "Not supported by this Android build",
     "requestTimeout": "Bilibili request timed out. Please try again.",
-    "requestBusy": "Too many Bilibili requests in progress. Please try again shortly."
+    "requestBusy": "Too many Bilibili requests in progress. Please try again shortly.",
+    "folderLimit": "Favorites exceeded the page limit; partial results were not shown."
   },
   "radio": {
     "title": "NetEase Radio & Podcasts",
@@ -1072,10 +1073,39 @@
     "goBackup": "Back up first",
     "channelHint_stable": "Follows official stable releases for everyday listening.",
     "channelHint_preview": "Try upcoming preview builds early; switching channels or returning may require backup and reinstall.",
+    "channelQueryOnly": "You can view and switch update channels to check releases here; downloading and installing requires a build with in-app install support or the release page.",
     "reinstallStepsTitle": "Reinstall steps",
     "reinstallStep1": "Export a backup in Backup & Restore above first.",
     "reinstallStep2": "Download, verify, and export the APK to device storage.",
     "reinstallStep3": "Uninstall the current build, install the exported APK, then restore."
+  },
+  "playlistCover": {
+    "title": "Playlist cover",
+    "action": "Change cover",
+    "chooseImage": "Choose image",
+    "picking": "Choosing…",
+    "restoreAuto": "Restore automatic cover",
+    "save": "Save cover",
+    "saving": "Saving…",
+    "saved": "Playlist cover updated",
+    "statusCustom": "Using custom local cover",
+    "statusAuto": "Using automatic cover",
+    "statusPendingCustom": "New cover selected — save to apply",
+    "statusPendingAuto": "Will restore automatic cover — save to apply",
+    "localOnlyHint": "Custom covers are saved on this device and included in backups without changing remote playlists."
+  },
+  "coverErrors": {
+    "busy": "A cover update is already in progress. Please wait.",
+    "unsupported": "Custom playlist covers are not supported in the current state.",
+    "invalidTarget": "The playlist target changed. Close and reopen it before trying again.",
+    "accountChanged": "The source account changed. Close and reopen the playlist before saving.",
+    "readFailed": "Could not read the selected image. Choose another image.",
+    "invalidImage": "Unsupported image format. Choose a different image.",
+    "imageTooLarge": "The image exceeds the size limit. Choose a smaller image.",
+    "limit": "Local custom cover storage is full. Restore some playlists to automatic covers first.",
+    "writeFailed": "Failed to save the cover locally. Your draft is still here — try again.",
+    "cleanupFailed": "The remote playlist was deleted, but cleaning up its local cover failed. No need to delete again.",
+    "offlineReadWarning": "Local custom covers could not be loaded; default artwork is shown and offline playback still works."
   },
   "updateWarnings": {
     "PREVIEW_UNSTABLE": "Preview releases contain in-progress changes and may be less stable than Stable builds.",

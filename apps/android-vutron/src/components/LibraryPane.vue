@@ -3,6 +3,7 @@ import { computed, inject, toRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAndroidShellStore } from '../stores/androidShell'
 import type { VutronPlaylist, VutronTrack } from '../platform/vutronPlugin'
+import type { PluginContext } from '../plugins/protocol'
 import { isCurrentTrack } from '../platform/currentTrack'
 import { trackKey } from '../composables/localTrackOrdering'
 import { useTrackSelection, type TrackBatchAction } from '../composables/trackSelection'
@@ -48,11 +49,17 @@ const offlinePlaylistEntries = computed(() => Array.from(offlinePlaylistsByKey.v
   cover: p.pluginCacheKey ? p.coverLocalUri : coverOf(p), remoteCover:p.pluginCacheKey ? undefined : p.coverImgUrl, createTime:p.createTime
 })))
 const localPlaylistEntries = computed(() => store.localLibrary.playlists.map(p => ({ key:p.id, name:p.name, count:p.trackCount, createTime:p.createTime })))
+const offlineCoverWarning = computed(() => store.cachedPlaylists.some(p => p.coverLoadError === 'COVER_READ_FAILED'))
 const mixedPlaylistEntries = computed(() => store.mixedPlaylists.map(p => ({
   key: p.id,
   name: p.name,
   count: p.trackCount,
   subtitle: p.description ? `${t('mobile.common.tracks', { count: p.trackCount })} · ${p.description}` : undefined,
+  cover: p.coverUrl || undefined,
+  remoteCover: !p.coverPluginId && p.coverUrl && /^https?:/i.test(p.coverUrl) ? p.coverUrl : undefined,
+  coverPluginId: p.coverPluginId,
+  coverAccountScope: p.coverAccountScope,
+  coverSourceContext: p.coverSourceContext as PluginContext | undefined,
   createTime: p.createTime,
 })))
 const onlinePlaylistsByKey = computed(() => new Map(store.playlists.map(p => [String(store.profile?.userId || 0) + ':' + p.id, p])))
@@ -114,6 +121,7 @@ defineExpose({ closeSelection })
     </div>
 
     <div v-else-if="libraryMode === 'offline'" class="offline-content">
+      <p v-if="offlineCoverWarning" class="library-mode-description compact-mode-note" role="status">{{ $t('mobile.coverErrors.offlineReadWarning') }}</p>
       <PlaylistLibrary :entries="offlinePlaylistEntries" :scope="'netease:' + playlistOwner" :query="libraryQuery" :loading="store.cachedPlaylistsLoading && !offlinePlaylistEntries.length" removable @open="openOfflinePlaylistKey" @remove="removeOfflinePlaylistKey" />
       <h3 class="offline-track-heading">{{ $t('mobile.shellUi.cachedTracks', { count: store.cachedTracks.length }) }}</h3>
       <LocalLibrarySort v-model="libraryOrder" />

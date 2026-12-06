@@ -4,7 +4,7 @@ import CollapsibleSettingsCard from './CollapsibleSettingsCard.vue'
 import OriginalIcon from './OriginalIcon.vue'
 import {
   acknowledgeAppUpdate, appUpdateAvailable, appUpdateAutomaticPaused, appUpdateBusy,
-  appUpdateChannelChanging, appUpdateInstallAllowed, appUpdateSaving, appUpdateState as update,
+  appUpdateChannelChanging, appUpdateChannelSupported, appUpdateInstallAllowed, appUpdateSaving, appUpdateState as update,
   appUpdatesSupported, checkAppUpdates, checkPreviewUpdates, checkStableReturn,
   downloadSelectedAppUpdate, exportAppUpdateInstaller, setAppUpdateChannel, setAutomaticAppUpdates, updateApp,
 } from '../platform/appUpdates'
@@ -79,7 +79,7 @@ function openBackupSection() {
       <div>
         <h3>
           {{ $t('mobile.updates.title') }}
-          <span v-if="appUpdateInstallAllowed" class="update-channel-pill" :class="{ preview: currentChannel === 'preview' }">{{ $t('mobile.updatePreview.channel_' + currentChannel) }}</span>
+          <span v-if="appUpdateChannelSupported" class="update-channel-pill" :class="{ preview: currentChannel === 'preview' }">{{ $t('mobile.updatePreview.channel_' + currentChannel) }}</span>
         </h3>
         <p>
           {{ $t('mobile.updates.current', { version: update.currentVersion }) }}
@@ -89,7 +89,7 @@ function openBackupSection() {
     </template>
 
     <!-- Channel Selector -->
-    <div v-if="appUpdatesSupported && appUpdateInstallAllowed && setAppUpdateChannel" class="update-channel-block">
+    <div v-if="appUpdateChannelSupported && setAppUpdateChannel" class="update-channel-block">
       <div class="update-channel-header">
         <b>{{ $t('mobile.updatePreview.channelLabel') }}</b>
         <span v-if="selectedChannel !== currentChannel" class="update-switch-hint">{{ $t('mobile.updatePreview.currentChannel') }}：{{ $t('mobile.updatePreview.channel_' + currentChannel) }}</span>
@@ -99,6 +99,7 @@ function openBackupSection() {
         <button type="button" :class="{ selected: selectedChannel === 'preview' }" :aria-pressed="selectedChannel === 'preview'" :disabled="isBusy" @click="chooseChannel('preview')">{{ $t('mobile.updatePreview.channel_preview') }}</button>
       </div>
       <p class="setting-note update-channel-desc">{{ $t('mobile.updatePreview.channelHint_' + selectedChannel) }}</p>
+      <p v-if="!appUpdateInstallAllowed" class="setting-note update-channel-desc">{{ $t('mobile.updatePreview.channelQueryOnly') }}</p>
     </div>
 
     <!-- Compact Version & Status Summary -->
@@ -148,7 +149,7 @@ function openBackupSection() {
         <button v-else class="primary-button" type="button" :disabled="isBusy" @click="updateApp()">{{ actionLabel }}</button>
       </template>
       <button class="secondary-button" type="button" :disabled="!appUpdatesSupported || isBusy" @click="checkAppUpdates(true)">{{ update.status === 'checking' ? $t('mobile.updates.checking') : $t('mobile.updates.title') }}</button>
-      <template v-if="appUpdatesSupported && appUpdateInstallAllowed">
+      <template v-if="appUpdateChannelSupported">
         <button v-if="selectedChannel !== 'preview' && currentChannel !== 'preview'" class="text-button" type="button" :disabled="isBusy" @click="triggerPreviewCheck">{{ $t('mobile.updatePreview.checkPreview') }}</button>
         <button v-if="currentChannel === 'preview' || selectedChannel === 'preview'" class="text-button" type="button" :disabled="isBusy" @click="triggerStableCheck">{{ $t(currentChannel === 'preview' ? 'mobile.updatePreview.returnStable' : 'mobile.updatePreview.checkStable') }}</button>
       </template>

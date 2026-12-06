@@ -2,7 +2,9 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAndroidShellStore } from '../stores/androidShell'
+import { musicPluginBridge } from '../plugins/bridge'
 import type { PluginItem } from '../plugins/protocol'
+import type { CoverTargetSnapshot } from '../platform/playlistCoverDraft'
 import type { BilibiliVisibility } from '../stores/domains/bilibiliLibrary'
 import { openAddToMixedPlaylist } from '../composables/mixedPlaylistActions'
 import { bilibiliQrStatusLabel, localizeBilibiliError } from '../platform/featureErrors'
@@ -13,6 +15,7 @@ import { useSheetDrag } from '../composables/sheetDrag'
 import { formatTime } from '../utils/formatting'
 import OriginalIcon from './OriginalIcon.vue'
 import PluginArtwork from './PluginArtwork.vue'
+import PlaylistCoverSheet from './PlaylistCoverSheet.vue'
 import SheetDragHandle from './SheetDragHandle.vue'
 import TrackMenuButton from './TrackMenuButton.vue'
 
@@ -48,8 +51,38 @@ let polling = false
 const enabled = computed(() => Boolean(store.bilibiliPlugin?.enabled))
 const canNetwork = computed(() => enabled.value && !props.localOnly)
 const isDetail = computed(() => Boolean(store.selectedBilibiliFavorite))
+const coverSheetRef = ref<{ handleBack(): boolean }>()
+const coverTarget = ref<{ item: PluginItem; snapshot: CoverTargetSnapshot }>()
+const canEditCover = computed(() => Boolean(musicPluginBridge.pickPlaylistCover && musicPluginBridge.setMusicPluginPlaylistCover && store.bilibiliPlugin?.enabled && store.bilibiliPlugin?.accountScope))
 const partsOpen = () => Boolean(partsTrack.value)
 const menuOpen = () => Boolean(menuTrack.value)
+const coverOpen = () => Boolean(coverTarget.value)
+function openCoverEditor(item: PluginItem) {
+  const plugin = store.bilibiliPlugin
+  if (!canEditCover.value || !plugin?.accountScope) return
+  coverTarget.value = {
+    item: { ...item },
+    snapshot: {
+      pluginId: plugin.id,
+      accountScope: item.coverAccountScope || plugin.accountScope,
+      playlistId: String(item.id),
+      name: item.name,
+      initialCover: item.picUrl || '',
+      automaticCover: item.automaticPicUrl || (item.customCover ? '' : (item.picUrl || '')),
+      initialCustomCover: Boolean(item.customCover),
+      coverPluginId: plugin.id,
+      coverAccountScope: item.coverAccountScope || plugin.accountScope,
+      coverSourceContext: item.coverSourceContext ?? item.sourceContext,
+    },
+  }
+}
+async function saveBilibiliCover(cover: string): Promise<boolean> {
+  const target = coverTarget.value
+  if (!target) return false
+  const result = await store.setBilibiliFavoriteCover(target.item, cover)
+  if (result.changed) store.queueNotice = t('mobile.playlistCover.saved')
+  return true
+}
 const localizedError = computed(() => store.bilibiliError ? localizeBilibiliError(store.bilibiliError) : '')
 const qrStatusText = computed(() => bilibiliQrStatusLabel(store.bilibiliQrStatus))
 const visibilityOptions: readonly BilibiliVisibility[] = ['all', 'public', 'private']
@@ -215,6 +248,7 @@ function isMultiPart(track: PluginItem): boolean {
 }
 
 function handleBack(): boolean {
+  if (coverSheetRef.value?.handleBack()) return true
   if (partsTrack.value) { closeParts(); return true }
   if (menuTrack.value) { closeMenu(); return true }
   if (isDetail.value) {
@@ -231,6 +265,7 @@ async function refresh() {
 }
 
 function goRoot() {
+  coverTarget.value = undefined
   closeParts()
   closeMenu()
   store.closeBilibiliFavorite()
@@ -238,10 +273,10 @@ function goRoot() {
 
 defineExpose({ handleBack, refresh, goRoot })
 
-watch([isDetail, partsOpen, menuOpen, () => store.bilibiliLoading || store.bilibiliTracksLoading || store.bilibiliSessionLoading], () => {
+watch([isDetail, partsOpen, menuOpen, coverOpen, () => store.bilibiliLoading || store.bilibiliTracksLoading || store.bilibiliSessionLoading], () => {
   emit('viewState', {
     isDetail: isDetail.value,
-    canGoBack: isDetail.value || partsOpen() || menuOpen(),
+    canGoBack: isDetail.value || partsOpen() || menuOpen() || coverOpen(),
     caption: store.selectedBilibiliFavorite?.name || t('mobile.bilibili.title'),
     loading: store.bilibiliLoading || store.bilibiliTracksLoading || store.bilibiliSessionLoading,
   })
@@ -363,7 +398,7 @@ onUnmounted(() => {
         <template v-if="store.selectedBilibiliFavorite">
           <section class="playlist-hero bili-folder-hero">
             <span class="bili-folder-cover">
-              <PluginArtwork v-if="store.selectedBilibiliFavorite.picUrl" plugin-id="bilibili" :uri="store.selectedBilibiliFavorite.picUrl" :source-context="store.selectedBilibiliFavorite.sourceContext" eager />
+              <PluginArtwork v-if="store.selectedBilibiliFavorite.picUrl" plugin-id="bilibili" :account-scope="store.selectedBilibiliFavorite.coverAccountScope || store.bilibiliPlugin?.accountScope" :uri="store.selectedBilibiliFavorite.picUrl" :source-context="store.selectedBilibiliFavorite.coverSourceContext ?? store.selectedBilibiliFavorite.sourceContext" eager />
               <span v-else class="cover-fallback"><OriginalIcon name="library" /></span>
             </span>
             <div class="bili-hero-copy">
@@ -380,6 +415,7 @@ onUnmounted(() => {
             <button v-if="firstPlayableTrack" type="button" class="primary-button bili-play-all" :disabled="store.bilibiliBusy" @click="playTrack(firstPlayableTrack)">
               <OriginalIcon name="play" /><span>{{ $t('mobile.bilibili.playAll') }}</span>
             </button>
+            <button v-if="canEditCover && store.selectedBilibiliFavorite" type="button" class="secondary-button" :disabled="store.bilibiliBusy" @click="openCoverEditor(store.selectedBilibiliFavorite)">{{ $t('mobile.playlistCover.action') }}</button>
             <p class="setting-note bili-multipart-note">{{ $t('mobile.bilibili.multiPartHint') }}</p>
           </div>
 
@@ -434,7 +470,7 @@ onUnmounted(() => {
           <p v-if="store.bilibiliLoading && !store.bilibiliFavorites.length" class="setting-note" role="status">{{ $t('mobile.plugins.loading') }}</p>
           <div v-if="store.bilibiliFavorites.length" class="playlist-grid bili-favorites-grid">
             <button v-for="fav in store.bilibiliFavorites" :key="String(fav.id)" type="button" class="playlist-card bili-fav-card" :disabled="localOnly || store.bilibiliTracksLoading" @click="openFavorite(fav)">
-              <span class="cover-wrap"><PluginArtwork v-if="fav.picUrl" plugin-id="bilibili" :uri="fav.picUrl" :source-context="fav.sourceContext" /><span v-else class="cover-fallback"><OriginalIcon name="library" /></span></span>
+              <span class="cover-wrap"><PluginArtwork v-if="fav.picUrl" plugin-id="bilibili" :account-scope="fav.coverAccountScope || store.bilibiliPlugin?.accountScope" :uri="fav.picUrl" :source-context="fav.coverSourceContext ?? fav.sourceContext" /><span v-else class="cover-fallback"><OriginalIcon name="library" /></span></span>
               <span class="playlist-copy">
                 <b>{{ fav.name }}</b>
                 <small>{{ $t('mobile.common.tracks', { count: fav.trackCount || 0 }) }}<template v-if="fav.isPrivate"> · {{ $t('mobile.bilibili.privateBadge') }}</template></small>
@@ -445,6 +481,18 @@ onUnmounted(() => {
         </template>
       </template>
     </template>
+
+    <PlaylistCoverSheet
+      ref="coverSheetRef"
+      :open="Boolean(coverTarget)"
+      :target="coverTarget?.snapshot"
+      :current-plugin-id="store.bilibiliPlugin?.id"
+      :current-account-scope="store.bilibiliPlugin?.accountScope"
+      :plugin-enabled="Boolean(store.bilibiliPlugin?.enabled)"
+      :busy="store.bilibiliBusy"
+      :save="saveBilibiliCover"
+      @close="coverTarget = undefined"
+    />
 
     <!-- Track Action Sheet -->
     <Teleport to="body">

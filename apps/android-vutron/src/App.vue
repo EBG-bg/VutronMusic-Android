@@ -1069,6 +1069,7 @@ function previewSeek(event: Event) {
             <button v-if="store.selectedPlaylist.offlineSnapshot" class="icon-button" type="button" :aria-label="$t('mobile.offline.deletePlaylist')" @click="libraryManagement.deleteOfflinePlaylist(store.selectedPlaylist)"><OriginalIcon name="close" /></button>
             <PlaylistMenuButton v-else :playlist="store.selectedPlaylist" />
           </div>
+          <p v-if="store.selectedPlaylist.coverLoadError" class="library-mode-description" role="status">{{ $t('mobile.coverErrors.offlineReadWarning') }}</p>
           <p v-if="snapshotNoticeKey" class="library-mode-description playlist-snapshot-notice" role="status">{{ $t(snapshotNoticeKey) }} <button v-if="!store.manualLocalOnly && !store.networkConnected" class="text-button" type="button" :disabled="store.connectivityRetrying" :aria-busy="store.connectivityRetrying" @click="retryPlaylistOnline">{{ $t(store.connectivityRetrying ? 'mobile.network.checkingConnectivity' : 'mobile.network.retryConnectivity') }}</button><button v-else-if="store.onlineAvailable && store.selectedPlaylist.offlineReason === 'request'" class="text-button" type="button" :disabled="store.loading" @click="retryPlaylistOnline">{{ $t('mobile.offline.retryOnline') }}</button></p>
           <p v-if="snapshotNoticeKey && !store.manualLocalOnly && !store.networkConnected && store.connectivityError" class="inline-error" role="alert">{{ store.connectivityError }}</p>
           <LocalTrackList :tracks="store.tracks" :collection-key="snapshotDetailKey || 'netease:' + store.selectedPlaylist.id"

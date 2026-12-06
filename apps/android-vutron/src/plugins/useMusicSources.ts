@@ -7,8 +7,51 @@ type SourcesChanged = (plugins?: MusicPlugin[]) => void
 const listeners = new Set<SourcesChanged>()
 const primarySources = new Set(['netease', 'local', 'demo'])
 
+let cachedPlugins: readonly MusicPlugin[] | undefined
+let inflightLoad: Promise<readonly MusicPlugin[]> | undefined
+let cacheGeneration = 0
+
+function snapshotPlugins(incoming: readonly MusicPlugin[]): MusicPlugin[] {
+  return incoming.map(plugin => ({
+    ...plugin,
+    methods: [...plugin.methods],
+    unsupportedMethods: plugin.unsupportedMethods ? [...plugin.unsupportedMethods] : undefined,
+  }))
+}
+
+export function getCachedMusicPlugins(): readonly MusicPlugin[] | undefined {
+  return cachedPlugins
+}
+
+export function onMusicSourcesChanged(listener: SourcesChanged): () => void {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
+export async function ensureMusicPluginsLoaded(api: MusicSourcesApi = musicPluginBridge): Promise<readonly MusicPlugin[]> {
+  if (cachedPlugins) return cachedPlugins
+  if (inflightLoad) return inflightLoad
+  if (!api.listMusicPlugins) return []
+  const token = cacheGeneration
+  const task = api.listMusicPlugins()
+    .then(result => {
+      const next = snapshotPlugins(result.plugins)
+      if (token === cacheGeneration) cachedPlugins = next
+      return next
+    })
+    .catch(() => [] as readonly MusicPlugin[])
+    .finally(() => {
+      if (inflightLoad === task) inflightLoad = undefined
+    })
+  inflightLoad = task
+  return task
+}
+
 /** Registry metadata only. No account reads, plugin execution or implicit enable. */
 export function notifyMusicSourcesChanged(plugins?: MusicPlugin[]): void {
+  ++cacheGeneration
+  inflightLoad = undefined
+  cachedPlugins = plugins ? snapshotPlugins(plugins) : undefined
   for (const listener of listeners) listener(plugins)
 }
 
@@ -50,8 +93,8 @@ export function useMusicSources(api: MusicSourcesApi = musicPluginBridge, select
   }
   function accept(incoming: MusicPlugin[]) {
     // Snapshot registry rows, so a manager's later edits cannot silently bypass refresh.
-    const next = incoming.map(plugin => ({ ...plugin, methods: [...plugin.methods],
-      unsupportedMethods: plugin.unsupportedMethods ? [...plugin.unsupportedMethods] : undefined }))
+    const next = snapshotPlugins(incoming)
+    cachedPlugins = next
     plugins.value = next
     loaded.value = true
     validateSelection()

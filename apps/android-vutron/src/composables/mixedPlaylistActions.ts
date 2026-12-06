@@ -97,7 +97,7 @@ export function mixedInputsFromPluginItems(items: readonly PluginItem[], hostPlu
     .filter((entry): entry is VutronMixedTrackInput => Boolean(entry))
 }
 
-export async function submitCreateMixedPlaylist(name: string, description: string, items?: VutronMixedTrackInput[]): Promise<boolean> {
+export async function submitCreateMixedPlaylist(name: string, description: string, items?: VutronMixedTrackInput[], cover?: string): Promise<boolean> {
   const store = useAndroidShellStore()
   const trimmed = name.trim()
   if (!trimmed || dialogBusy.value) return false
@@ -109,10 +109,13 @@ export async function submitCreateMixedPlaylist(name: string, description: strin
       name: trimmed,
       description: description.trim() || undefined,
       ...(items?.length ? { items } : {}),
+      ...(cover !== undefined ? { cover } : {}),
     })
     dialogError.value = ''
     dialogState.value = undefined
-    if (items?.length) {
+    if (result.changed && store.mixedError) {
+      store.queueNotice = t('mobile.mixed.refreshFailedHint')
+    } else if (items?.length) {
       const added = result.added ?? items.length
       const duplicates = result.duplicates ?? 0
       store.queueNotice = duplicates > 0
@@ -130,7 +133,7 @@ export async function submitCreateMixedPlaylist(name: string, description: strin
   }
 }
 
-export async function submitEditMixedPlaylist(playlist: VutronMixedPlaylist, name: string, description: string): Promise<boolean> {
+export async function submitEditMixedPlaylist(playlist: VutronMixedPlaylist, name: string, description: string, cover?: string): Promise<boolean> {
   const store = useAndroidShellStore()
   const trimmed = name.trim()
   if (!trimmed || dialogBusy.value) return false
@@ -143,9 +146,12 @@ export async function submitEditMixedPlaylist(playlist: VutronMixedPlaylist, nam
       expectedRevision: playlist.revision,
       name: trimmed,
       description: description.trim(),
+      ...(cover !== undefined ? { cover } : {}),
     })
     dialogState.value = undefined
-    store.queueNotice = result.changed ? t('mobile.mixed.updated') : t('mobile.mixed.unchanged')
+    store.queueNotice = result.changed && store.mixedError
+      ? t('mobile.mixed.refreshFailedHint')
+      : result.changed ? t('mobile.mixed.updated') : t('mobile.mixed.unchanged')
     return true
   } catch (cause) {
     if (extractErrorCode(cause) === 'MIXED_CONFLICT') {

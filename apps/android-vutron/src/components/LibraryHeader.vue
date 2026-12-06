@@ -59,4 +59,16 @@ const indicator = useNavigationIndicator(navigation, computed(() => props.positi
   white-space: nowrap;
   flex-shrink: 0;
 }
+@media (max-width: 340px) {
+  .library-heading {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .library-heading > div {
+    flex: 1 1 100%;
+  }
+  .library-heading h2 {
+    white-space: nowrap;
+  }
+}
 </style>

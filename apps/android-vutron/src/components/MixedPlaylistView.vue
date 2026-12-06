@@ -3,7 +3,9 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAndroidShellStore } from '../stores/androidShell'
 import { vutronPlugin, type VutronPlaylistProgress, type VutronTrack } from '../platform/vutronPlugin'
-import type { VutronMixedTrackSort } from '../platform/mixedPlaylistTypes'
+import type { VutronMixedPlaylist, VutronMixedTrackSort } from '../platform/mixedPlaylistTypes'
+import type { PluginContext } from '../plugins/protocol'
+import type { CoverTargetSnapshot } from '../platform/playlistCoverDraft'
 import { openEditMixedPlaylist } from '../composables/mixedPlaylistActions'
 import { extractErrorCode, localizeMixedError } from '../platform/featureErrors'
 import { useTrackSelection, type TrackBatchAction } from '../composables/trackSelection'
@@ -15,6 +17,7 @@ import AppSelect from './AppSelect.vue'
 import CoverImage from './CoverImage.vue'
 import OriginalIcon from './OriginalIcon.vue'
 import PluginArtwork from './PluginArtwork.vue'
+import PlaylistCoverSheet from './PlaylistCoverSheet.vue'
 import TrackMenuButton from './TrackMenuButton.vue'
 import TrackSelectionBar from './TrackSelectionBar.vue'
 import WindowedTrackList from './WindowedTrackList.vue'
@@ -71,7 +74,41 @@ let alive = true
 const displayedTracks = computed(() => reordering.value ? reorderDraft.value : store.mixedTracks)
 const currentEntryId = computed(() => store.playback.track?.mixedPlaylistId === playlist.value?.id ? store.playback.track?.mixedEntryId : undefined)
 const firstPlayableTrack = computed(() => store.mixedTracks.find(track => Boolean(track.mixedEntryId) && isPlayable(track)))
-const heroCoverTrack = computed(() => store.mixedTracks.find(track => Boolean(track.picLocalUri || track.picUrl)))
+const canEditCover = computed(() => Boolean(vutronPlugin.pickPlaylistCover && vutronPlugin.manageMixedPlaylist))
+const coverSheetRef = ref<{ handleBack(): boolean }>()
+const coverTarget = ref<{ playlist: VutronMixedPlaylist; snapshot: CoverTargetSnapshot }>()
+function openCoverSheet() {
+  const current = playlist.value
+  if (!current || !canEditCover.value) return
+  coverTarget.value = {
+    playlist: { ...current },
+    snapshot: {
+      playlistId: current.id,
+      name: current.name,
+      initialCover: current.coverUrl || '',
+      automaticCover: current.customCover ? '' : (current.coverUrl || ''),
+      initialCustomCover: Boolean(current.customCover),
+      coverPluginId: current.coverPluginId,
+      coverAccountScope: current.coverAccountScope,
+      coverSourceContext: current.coverSourceContext as PluginContext | undefined,
+      revision: current.revision,
+    },
+  }
+}
+async function saveMixedCover(cover: string): Promise<boolean> {
+  const target = coverTarget.value
+  if (!target) return false
+  refreshFailedAfterCommit.value = false
+  try {
+    const result = await store.setMixedPlaylistCover(target.playlist, cover)
+    if (result.changed && store.mixedError) refreshFailedAfterCommit.value = true
+    else if (result.changed) store.queueNotice = t('mobile.playlistCover.saved')
+    return true
+  } catch (cause) {
+    if (extractErrorCode(cause) === 'MIXED_CONFLICT') await reloadPlaylist()
+    throw cause
+  }
+}
 
 const batchActions = computed<TrackBatchAction[]>(() => [
   { id: 'next', label: t('mobile.trackActions.next') },
@@ -107,6 +144,7 @@ watch(() => playlist.value?.id, async id => {
   reorderPreparing.value = false
   reorderDraft.value = []
   refreshFailedAfterCommit.value = false
+  coverTarget.value = undefined
   savedProgress.value = undefined
   if (!id || !vutronPlugin.getPlaylistProgress) return
   try {
@@ -327,6 +365,7 @@ async function runBatch(action: string, rows: VutronTrack[]): Promise<boolean> {
 
 function handleBack(): boolean {
   if (reordering.value) { cancelReorder(); return true }
+  if (coverSheetRef.value?.handleBack()) return true
   if (selecting.value) { selection.close(); return true }
   return false
 }
@@ -339,8 +378,8 @@ defineExpose({ handleBack })
   <section v-if="playlist" class="page playlist-detail-page mixed-playlist-page">
     <div class="playlist-hero mixed-hero">
       <span class="mixed-hero-cover">
-        <PluginArtwork v-if="heroCoverTrack?.pluginId && heroCoverTrack?.picUrl" :plugin-id="heroCoverTrack.pluginId" :uri="heroCoverTrack.picUrl" :source-context="heroCoverTrack.pluginSourceContext" eager />
-        <CoverImage v-else-if="heroCoverTrack && coverFor(heroCoverTrack)" :src="coverFor(heroCoverTrack)" :remote-src="heroCoverTrack.picUrl" loading="eager" alt="" />
+        <PluginArtwork v-if="playlist.coverUrl && playlist.coverPluginId" :plugin-id="playlist.coverPluginId" :account-scope="playlist.coverAccountScope" :uri="playlist.coverUrl" :source-context="playlist.coverSourceContext as PluginContext | undefined" eager />
+        <CoverImage v-else-if="playlist.coverUrl" :src="playlist.coverUrl" :remote-src="/^https?:/i.test(playlist.coverUrl) ? playlist.coverUrl : undefined" loading="eager" alt="" />
         <span v-else class="mixed-cover-fallback"><OriginalIcon name="list" /></span>
       </span>
       <div class="mixed-hero-copy">
@@ -357,6 +396,7 @@ defineExpose({ handleBack })
         <OriginalIcon name="play" /><span>{{ $t('mobile.mixed.playAll') }}</span>
       </button>
       <div class="mixed-hero-actions">
+        <button v-if="canEditCover" type="button" class="secondary-button" :disabled="store.mixedMutationBusy" @click="openCoverSheet">{{ $t('mobile.playlistCover.action') }}</button>
         <button type="button" class="secondary-button" :disabled="store.mixedMutationBusy" @click="openEditMixedPlaylist(playlist)">{{ $t('mobile.mixed.edit') }}</button>
         <button type="button" class="text-button danger-text" :disabled="store.mixedMutationBusy" @click="deleteThisPlaylist">{{ $t('mobile.mixed.delete') }}</button>
       </div>
@@ -434,7 +474,7 @@ defineExpose({ handleBack })
             <span v-if="selecting" class="track-selection-check" :class="{ checked: selectedKeys.has(entryKey(track)) }" aria-hidden="true"><OriginalIcon v-if="selectedKeys.has(entryKey(track))" name="check" /></span>
             <span v-else class="track-index">{{ String(index + 1).padStart(2, '0') }}</span>
             <span class="mixed-row-cover">
-              <PluginArtwork v-if="track.pluginId && track.picUrl" :plugin-id="track.pluginId" :uri="track.picUrl" :source-context="track.pluginSourceContext" size="small" />
+              <PluginArtwork v-if="track.pluginId && track.picUrl" :plugin-id="track.pluginId" :account-scope="track.pluginAccountScope" :uri="track.picUrl" :source-context="track.pluginSourceContext" size="small" />
               <CoverImage v-else-if="coverFor(track)" :src="coverFor(track)" :remote-src="track.picUrl" size="small" alt="" />
               <span v-else class="cover-fallback"><OriginalIcon name="library" /></span>
             </span>
@@ -458,6 +498,7 @@ defineExpose({ handleBack })
     <div v-else-if="!store.mixedTracksLoading" class="empty-state">{{ $t('mobile.mixed.emptyTracks') }}</div>
     <p v-if="store.mixedTracksLoading && !store.mixedTracks.length" class="setting-note" role="status">{{ $t('mobile.mixed.loading') }}</p>
     <button v-if="store.mixedHasMore && !reordering" type="button" class="load-more-button" :disabled="store.mixedTracksLoading" @click="store.loadMoreMixedTracks()">{{ store.mixedTracksLoading ? $t('mobile.mixed.loading') : $t('mobile.mixed.moreTracks') }}</button>
+    <PlaylistCoverSheet ref="coverSheetRef" :open="Boolean(coverTarget)" :target="coverTarget?.snapshot" picker-mode="mixed" :busy="store.mixedMutationBusy" :save="saveMixedCover" @close="coverTarget = undefined" />
   </section>
 </template>
 

@@ -993,7 +993,8 @@
     "pluginDisabled": "Bilibili 收藏来源当前是关闭状态",
     "unsupported": "当前原生版本暂不支持该操作",
     "requestTimeout": "Bilibili 请求超时，请稍后重试",
-    "requestBusy": "Bilibili 当前请求较忙，请稍后再试"
+    "requestBusy": "Bilibili 当前请求较忙，请稍后再试",
+    "folderLimit": "收藏夹数量超出单次分页上限，为避免遗漏未显示不完整目录"
   },
   "radio": {
     "title": "网易云电台 / 播客",
@@ -1072,10 +1073,39 @@
     "goBackup": "先去备份数据",
     "channelHint_stable": "跟随正式发布版本，适合日常稳定使用。",
     "channelHint_preview": "提前体验新功能测试版；跨通道切换或回退时可能需要先备份再卸载重装。",
+    "channelQueryOnly": "当前仅可查看并切换更新通道以检查新版本；下载与安装需在支持应用内安装的正式构建或前往发布页完成。",
     "reinstallStepsTitle": "卸载重装步骤",
     "reinstallStep1": "先在上方「备份与恢复」导出当前歌单与设置。",
     "reinstallStep2": "下载校验完成后，将安装包导出到手机目录。",
     "reinstallStep3": "卸载当前版本，再手动安装导出的 APK 并导入备份。"
+  },
+  "playlistCover": {
+    "title": "歌单封面",
+    "action": "更换封面",
+    "chooseImage": "选择图片",
+    "picking": "正在选择…",
+    "restoreAuto": "恢复自动封面",
+    "save": "保存封面",
+    "saving": "保存中…",
+    "saved": "封面已更新",
+    "statusCustom": "当前使用本机自定义封面",
+    "statusAuto": "当前使用自动封面",
+    "statusPendingCustom": "已选择新封面，保存后生效",
+    "statusPendingAuto": "将恢复为自动封面，保存后生效",
+    "localOnlyHint": "自定义封面仅保存在本机并随备份导出，不会修改远端歌单。"
+  },
+  "coverErrors": {
+    "busy": "封面正在保存，请等待当前操作完成",
+    "unsupported": "当前版本或来源状态暂不支持自定义封面",
+    "invalidTarget": "目标歌单或来源已变化，请关闭后重新打开再试",
+    "accountChanged": "当前音乐来源账号已变化，请关闭后重新打开歌单",
+    "readFailed": "无法读取所选图片，请重新选择其他图片",
+    "invalidImage": "所选文件不是受支持的图片格式，请换一张图片",
+    "imageTooLarge": "图片过大或处理后超出限制，请换一张较小的图片",
+    "limit": "本机自定义封面数量或空间已达上限，请先将部分歌单恢复为自动封面",
+    "writeFailed": "未能保存封面到本机，已保留当前预览，请重试",
+    "cleanupFailed": "远端歌单已删除，但本机封面缓存未能清理，无需重复删除",
+    "offlineReadWarning": "本机自定义封面读取失败，已回退默认封面，不影响浏览与离线播放"
   },
   "updateWarnings": {
     "PREVIEW_UNSTABLE": "预览版包含还在测试的新改动，稳定性不如正式版。",

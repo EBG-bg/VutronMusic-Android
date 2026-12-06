@@ -1,16 +1,16 @@
 # Mobile 更新通道与歌单封面接入
 
-2026-12-06，交接分支 `handoff/platform-fixes-20261205`。本次提供原生、插件运行时、类型和状态接口，页面及三语文案仍待前端接入；这些接口尚未作为新版本发布。既有平台音乐库改动继续保留。
+2026-12-06，交接分支 `handoff/platform-fixes-20261205`。桌面回传的前端接线已合入本分支：预览通道、Bilibili/通用插件与整合歌单封面编辑、三语文案和页面状态均已接入现有原生接口。当前候选为 Mobile 1.4.2/code83；本地 Release 编译成功，但尚无签名 APK，未创建 tag 或公开 Release。
 
 ## 1. 更新通道显示
 
 `apps/android-vutron/src/platform/appUpdates.ts` 新增 `appUpdateChannelSupported: boolean`，表示桥接可查询并切换 stable/preview。它与 `appUpdateInstallAllowed: ComputedRef<boolean>` 分别管理通道选择与安装能力。
 
-`AppUpdateSettings.vue` 需要完成以下接线：
+`AppUpdateSettings.vue` 已完成以下接线：
 
-- 通道选择区、通道徽标、检查预览/检查正式的入口使用 `appUpdateChannelSupported`。现有第 82、92、151 行仍要求安装能力，会隐藏具备查询能力的入口。
+- 通道选择区、通道徽标、检查预览/检查正式的入口使用 `appUpdateChannelSupported`；下载、安装、回退确认仍受 `appUpdateInstallAllowed` 限制。
 - 继续使用 `setAppUpdateChannel('stable' | 'preview')`、`checkPreviewUpdates()`、`checkStableReturn()`，沿用 `appUpdateChannelChanging`、`appUpdateBusy` 和错误状态。
-- 下载、安装、回退风险确认仍按 `appUpdateInstallAllowed` 和已有状态判断。选择通道不等于取得安装能力；不绕过版本码、数据兼容及确认要求。
+- 选择通道不等于取得安装能力；不绕过版本码、数据兼容及确认要求。
 - 可复用 `mobile.updatePreview.*` 文案；说明应区分“查看/检查通道”与“下载安装”。
 
 ## 2. 自动封面和显示上下文
@@ -29,7 +29,7 @@ coverSourceContext?: Record<string, unknown>
 
 原生优先返回手动封面，否则从完整的已保存曲目中选取第一张有效图片，包含本地 `picLocalUri`，跳过默认占位图；无需加载下一页或请求远端。
 
-`LibraryPane.vue` 的整合歌单卡片和 `MixedPlaylistView.vue` 详情均应使用这个摘要。详情目前的 `heroCoverTrack` 只查当前已加载曲目，会遗漏首批 80 首之外的图片，也无法显示手动封面。
+`LibraryPane.vue` 的整合歌单卡片和 `MixedPlaylistView.vue` 详情均使用这个摘要，自动封面来自已保存的完整曲目，不依赖当前详情页已加载的 80 首。
 
 - 有 `coverPluginId` 的自动图片交给 `PluginArtwork`，同时传 `coverAccountScope` 和 `coverSourceContext`。
 - 其余 `coverUrl` 使用已有本地图/普通图组件；手动封面为内嵌 JPEG。空串或字段缺失才显示占位图。
@@ -53,7 +53,7 @@ coverSourceContext?: PluginContext
 
 图片上下文用 `item.coverSourceContext ?? item.sourceContext`。**图片上下文与分页上下文分开传递**，不要覆盖 `item.sourceContext`，否则继续加载或返回页面会使用错误游标。
 
-`PluginArtwork.vue` 还需增加可选 `accountScope` prop，并纳入 watch，传给：
+`PluginArtwork.vue` 已增加可选 `accountScope` prop，并纳入 watch，传给：
 
 ```ts
 musicPluginBridge.resolveMusicPluginArtwork({
@@ -127,10 +127,10 @@ setMusicPluginPlaylistCover?({
 
 原有 `MIXED_*`、`PLUGIN_*`、`REQUEST_*`、`BILIBILI_*` 映射继续保留，尤其取消不弹失败提示。
 
-## 5. 验证与回传
+## 5. 验证与边界
 
-本轮已运行前端 Node 测试 351 项、原生 JVM 测试 444 项（77 类）、插件运行时 Node 测试 100 项，均无失败和跳过；类型检查和 Web 构建通过。测试包含写入失败、旧账号/旧响应隔离、返回历史、卸载快照、离线索引、备份合并/回滚及占位图兜底。Web 大 chunk 和 Gradle 弃用警告仍在。
+本轮前端 Node 357、core 16、插件契约 3、插件运行时 Node 100、原生 JVM 444 项均通过且无跳过；TypeScript 检查通过。Mobile Web 使用 420 个模块构建，Capacitor 同步及 Android Release 编译成功。歌单库 8 个视觉场景在更新受影响基线后通过；保留的差异是本次要求的顶部结构精简，并修正了 320px 英文标题换行。
 
-这些结果不覆盖新增 UI、Android 选择器/图片解码的设备行为、Bilibili 私密账号真实图片或播放。前端回传前应检查：查询可用而安装不可用时的通道入口；目录/详情同图；选图后取消不写；恢复自动；翻页和返回不丢列表；账号切换不显示旧封面；保存成功但刷新失败的提示；三语文案；无图与离线状态。
+APK 为 `app-release-unsigned.apk`，身份为 Mobile 1.4.2/code83、原 applicationId、ARM64、非 debuggable，P16 ZIP 对齐通过。签名验证未完成，尚未复制为交付 APK；没有将未签名包作为正式测试包交付。Web chunk 超过 500 KiB 与 Gradle 弃用警告仍在。
 
-前端仅回传职责范围内源码及必要测试补丁，注明本分支基线。回传后由原生/接口负责人审查合并，再构建 Mobile 1.4.2 正式签名测试包；发布公告、tag 和公开 Release 仍按单独授权执行。
+浏览器视觉检查只覆盖音乐库列表布局，不代表 Android 原生文件选择器、图片解码或真实插件详情交互验收。Bilibili 扫码/私密收藏及真实账号图、其它媒体服务器和真机播放仍待设备验证。尚未运行远端 CI，也未创建 tag 或公开 Release。
