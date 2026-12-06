@@ -1,6 +1,6 @@
 # Mobile 更新通道与歌单封面接入
 
-2026-12-06，交接分支 `handoff/platform-fixes-20261205`。桌面回传的前端接线已合入本分支：预览通道、Bilibili/通用插件与整合歌单封面编辑、三语文案和页面状态均已接入现有原生接口。当前候选为 Mobile 1.4.2/code83；本地 Release 编译成功，但尚无签名 APK，未创建 tag 或公开 Release。
+2026-12-06，交接分支 `handoff/platform-fixes-20261205`。桌面回传的前端接线已合入本分支：预览通道、Bilibili/通用插件与整合歌单封面编辑、三语文案和页面状态均已接入现有原生接口。当前候选为 Mobile 1.4.2/code83；D879 签名 Release 测试包已在本机完成构建和核验，APK 未上传到仓库；未创建 tag 或公开 Release。
 
 ## 1. 更新通道显示
 
@@ -131,6 +131,6 @@ setMusicPluginPlaylistCover?({
 
 本轮前端 Node 357、core 16、插件契约 3、插件运行时 Node 100、原生 JVM 444 项均通过且无跳过；TypeScript 检查通过。Mobile Web 使用 420 个模块构建，Capacitor 同步及 Android Release 编译成功。歌单库 8 个视觉场景在更新受影响基线后通过；保留的差异是本次要求的顶部结构精简，并修正了 320px 英文标题换行。
 
-APK 为 `app-release-unsigned.apk`，身份为 Mobile 1.4.2/code83、原 applicationId、ARM64、非 debuggable，P16 ZIP 对齐通过。签名验证未完成，尚未复制为交付 APK；没有将未签名包作为正式测试包交付。Web chunk 超过 500 KiB 与 Gradle 弃用警告仍在。
+签名测试 APK：`Vutron-Music-Mobile-1.4.2-arm64.apk`，34,004,625 字节，SHA-256 `affc45f2cc01cd2bf53c7feeac4c154058e7ba709006c4931cd4c5400201ce33`。已核实 D879 证书、Mobile 1.4.2/code83、原 applicationId、ARM64、非 debuggable、P16 ZIP 对齐、4,070 个 ZIP 条目及 CRC；公开 Web 资源 46 项、运行时 3,267 项、legal 307 项与构建输入匹配。APK 和校验文件仅本机保留，未上传。Web chunk 超过 500 KiB 与 Gradle 弃用警告仍在。
 
 浏览器视觉检查只覆盖音乐库列表布局，不代表 Android 原生文件选择器、图片解码或真实插件详情交互验收。Bilibili 扫码/私密收藏及真实账号图、其它媒体服务器和真机播放仍待设备验证。尚未运行远端 CI，也未创建 tag 或公开 Release。
