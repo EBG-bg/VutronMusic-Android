@@ -1,9 +1,9 @@
 <div align="center">
   <img src="src/renderer/assets/images/vutronmusic-icon.png" width="84" height="84" alt="Vutron Music - Mobile 图标" />
   <h1>🎵 Vutron Music - Mobile</h1>
-  <p>基于 <a href="https://github.com/stark81/VutronMusic">VutronMusic</a> 的非官方 Android 音乐播放器，支持在线音乐库、本机文件与离线播放。</p>
+  <p>基于 <a href="https://github.com/stark81/VutronMusic">VutronMusic</a> 的非官方 Android 音乐播放器，支持在线音乐库、跨来源整合歌单、本机文件与离线播放。</p>
   <p>
-    <a href="https://github.com/EBG-bg/VutronMusic-Android/releases"><img src="https://img.shields.io/badge/Release-v1.4.1-2ea44f?style=flat-square" alt="Release v1.4.1" /></a>
+    <a href="https://github.com/EBG-bg/VutronMusic-Android/releases"><img src="https://img.shields.io/badge/Release-v1.4.2-2ea44f?style=flat-square" alt="Release v1.4.2" /></a>
     <img src="https://img.shields.io/badge/Android-6.0%2B%20(ARM64)-3ddc84?style=flat-square" alt="Android 6.0+ ARM64" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2B%20LGPL--3.0--only-blue?style=flat-square" alt="License" /></a>
   </p>
@@ -32,10 +32,12 @@
 | --- | --- |
 | ☁️ 在线音乐库 | 网易云扫码 / Cookie 登录、推荐、搜索、歌单与评论；支持弱网自动熔断、手动“重新检查网络”与歌单离线快照；可选酷狗及 Emby、Jellyfin、Navidrome 等来源，账号与服务器实例独立。 |
 | 📂 本机与离线 | 多文件夹（SAF 授权）、音频 ZIP、桌面歌单包、单文件 CUE 分轨；自动缓存歌曲、歌单资料、封面和歌词，支持容量管理；无需账号也可进入“仅本地模式”。 |
-| 📃 歌单与队列 | 列表 / 卡片布局、排序与续播；自定义顺序预览、命名和永久保留，长按拖选、多选入队、下一首插队、可撤销移除；支持指定单曲播放音源并选择立即重播或下次生效。 |
+| 📃 跨来源整合歌单 | 将网易云歌曲、电台 / 播客节目、Bilibili 收藏音频、本机曲目和其他已启用音源收入同一份整合歌单；支持拖动自定义顺序及歌名、歌手、专辑、时长、加入时间、来源等 7 种排序和正 / 倒序，支持歌单目录排序、自动与本机自定义封面、断点续播与备份。 |
 | 🎛️ 播放工具 | 循环 / 随机、倍速与音高调节、单曲和歌单独立音量、A/B 区间循环、睡眠定时及淡出、恢复播放进度。 |
 | 🎤 歌词与悬浮窗 | 原文与译文滚动、真实逐字、逐曲延迟；桌面悬浮歌词整轨上下滚动与边缘渐隐，可调位置、颜色、透明度与阴影；外观“完整动效”可绕过系统 `0x` 动画限制（估算逐字默认关闭）。 |
-| 🎨 界面与数据 | 简中 / 繁中 / 英文即时切换、主题强调色、大字号（100%–150%）与滑动导航；支持密码保护账号的 JSON / ZIP 备份（含大缓存空间校验与失败回退）、GitHub 更新检查。 |
+| 📻 电台与播客 | 浏览网易云订阅与推荐电台、搜索节目、管理订阅；支持单期或连续队列播放、直接收藏到整合歌单，完整缓存的节目可离线播放。 |
+| 📺 Bilibili 收藏 | 独立于网易云账号；支持 B 站扫码查看个人 / 私密收藏夹，或按 UP 主 UID 浏览公开收藏；多 P 视频可选分集音频、加入队列或整合歌单，仅播音轨不播视频画面，收藏夹支持自动与本机自定义封面。 |
+| 🎨 界面与数据 | 简中 / 繁中 / 英文即时切换、主题强调色、大字号（100%–150%）与滑动导航；支持账号、设置与歌单自定义封面备份；支持正式 / 预览更新通道选择；关于页可按需查看系统最近退出原因、时间与内存占用。 |
 
 ## 📱 设备与权限要求
 
@@ -57,9 +59,14 @@
 ## 📖 使用说明
 
 - **额外音乐来源**：在设置的“管理音乐来源”开启来源后，可从侧栏或顶部切换。酷狗默认可直接扫码；Emby、Jellyfin、Navidrome 需要自己的服务器和账号。各来源能力及音频、歌词、评论差异见[来源兼容说明](docs/PLUGIN_COMPATIBILITY.md)。
-- **本机与离线**：本机音乐只读取授权目录，“从应用移除”不会删除手机原音频。网络歌曲需完整缓存后才能离线播放；桌面歌单包使用[配套导出工具](tools/README.md)生成。
-- **备份与迁移**：JSON 备份默认保存设置与本地歌单资料；勾选敏感选项并二次确认后，可用密码加密保存账号和网络隐私设置（密码仅保护账号资料）。ZIP 备份可一并打包已完成的离线缓存；目录授权及本机原始音频不随备份导出，换机后需重新授权目录关联文件。
+- **歌单封面**：整合歌单、Bilibili 收藏夹及已启用的插件歌单均支持自动封面展示，也可从手机本地选图替换或随时恢复为自动封面；自定义封面仅保存在本机并随备份导出，不会修改远端歌单，也支持离线修改。
+- **本机与离线**：本机音乐只读取授权目录，“从应用移除”不会删除手机原音频。网络歌曲与电台节目需完整缓存后才能离线播放；桌面歌单包使用[配套导出工具](tools/README.md)生成。
+- **备份与迁移**：JSON 备份默认保存设置、歌单排序历史、整合歌单及本机自定义封面；勾选敏感选项并二次确认后，可用密码加密保存账号和网络隐私设置（密码仅保护账号资料）。ZIP 备份可一并打包已完成的离线缓存；目录授权及本机原始音频不随备份导出，换机后需重新授权目录关联文件。
 - **使用边界**：在线内容、音质及功能取决于账号权限和接口状态，本项目不提供音乐资源或会员权益。具体规范与数据处理见[使用说明](legal/USE_POLICY.md)及[隐私说明](legal/PRIVACY.md)。
+
+## 🧪 关于预览版更新通道
+
+设置中可查看并切换**正式版 / 预览版**更新通道。预览版用于提前体验尚未正式发布的新改动，功能与稳定性可能变化。跨通道切换前建议先导出 JSON / ZIP 备份；如果目标版本的 `versionCode` 低于或等于当前已安装版本，Android 会禁止直接覆盖安装，需按应用内引导先备份并卸载当前版本后再安装。能否保留数据仍以版本兼容检查结果为准。
 
 <a id="faq"></a>
 
@@ -83,9 +90,6 @@
 
 问题和建议请提交到 [Issues](https://github.com/EBG-bg/VutronMusic-Android/issues)，附上**版本号、手机型号 / Android 版本和复现步骤**；分享日志或截图前请务必移除账号凭据、媒体签名地址与本机个人路径。桌面版问题请反馈到上游仓库。
 
-## ❗ 关于预览版
-从1.4.2更新后正式版将降低更新频率约3-4周一更  您可体验预览版 但不对功能及前端做保证 回退或更新正式版失败可能有导出数据重新下载的风险  目前1.4.1版本还未评估
-
 ## 📄 许可与致谢
 
 基于 [stark81/VutronMusic](https://github.com/stark81/VutronMusic) 与 [jooy2/vutron](https://github.com/jooy2/vutron)，感谢上游作者及所有第三方组件贡献者。Android 适配与维护：**EBG-bg and contributors**。
@@ -94,4 +98,4 @@
 
 ## 🌐 English summary
 
-An unofficial Android port (Android 6.0+, ARM64) of [VutronMusic](https://github.com/stark81/VutronMusic) featuring online music libraries, local/offline playback, custom playlists, synchronized & floating desktop lyrics, and playback tools. Download the signed ARM64 APK from [Releases](https://github.com/EBG-bg/VutronMusic-Android/releases); see [Android documentation](apps/android-vutron/README.md) for architecture and build instructions. This project is not affiliated with music providers and supplies no music accounts, files or membership access.
+An unofficial Android port (Android 6.0+, ARM64) of [VutronMusic](https://github.com/stark81/VutronMusic) featuring online music libraries, local/offline playback, cross-source mixed playlists (combining Netease tracks, radio/podcast episodes, Bilibili favorites audio, local files, and enabled plugin sources), local playlist cover customization, stable/preview update channels, synchronized and floating lyrics, and playback tools. Download the signed ARM64 APK from [Releases](https://github.com/EBG-bg/VutronMusic-Android/releases); see [Android documentation](apps/android-vutron/README.md) for architecture and build instructions. This project is not affiliated with music providers and supplies no music accounts, files or membership access.
