@@ -65,7 +65,7 @@ test('expired or superseded QR codes cannot issue a polling request', async () =
 
 test('own public/private favourites retain read-only identity; requesting another user private folders is rejected', async () => {
   const f = fixture({ userId: '123', cookie: 'SESSDATA=test-session' })
-  f.reply('/x/v3/fav/folder/created/list-all', { list: [
+  f.reply('/x/v3/fav/folder/created/list', { list: [
     { id: 11, title: 'Public', attr: 0, media_count: 1 },
     { id: 12, title: 'Private', attr: 1, media_count: 2 }
   ] })
@@ -78,6 +78,33 @@ test('own public/private favourites retain read-only identity; requesting anothe
   const before = f.calls.length
   await assert.rejects(f.plugin.userPlaylist({ ownerId: '456', visibility: 'private' }), { code: 'BILIBILI_FORBIDDEN' })
   assert.equal(f.calls.length, before)
+})
+
+test('directory pages retain covers and private folders without fetching every folder detail', async () => {
+  const f = fixture({ userId: '123', cookie: 'SESSDATA=test-session' })
+  f.routes.set('/x/v3/fav/folder/created/list', ({ pn, ps }) => {
+    assert.equal(ps, 20)
+    return { code: 0, data: { count: 2, has_more: pn === 1, list: [{ id: pn, title: 'Folder', attr: pn === 2 ? 1 : 0,
+      cover: '//i0.hdslb.com/bfs/archive/test.jpg' }] } }
+  })
+  const result = await f.plugin.userPlaylist({ visibility: 'private' })
+  assert.equal(result.playlists.length, 1); assert.equal(result.playlists[0].id, '2')
+  assert.equal(f.calls.length, 2)
+  const image = await f.plugin.getPic({ url: new URL(result.playlists[0].picUrl).searchParams.get('url') })
+  assert.equal(image.url, 'https://i0.hdslb.com/bfs/archive/test.jpg')
+  assert.equal(image.headers.Referer, 'https://www.bilibili.com/')
+  assert.equal(image.headers.Cookie, undefined)
+  for (const url of ['http://i0.hdslb.com/a', 'https://i0.hdslb.com.evil.invalid/a', 'https://token@i0.hdslb.com/a', 'https://i0.hdslb.com:123/a'])
+    await assert.rejects(f.plugin.getPic({ url }), { code: 'BILIBILI_MEDIA_HOST' })
+})
+
+test('malformed or repeated directory pages fail without silently returning an incomplete catalogue', async () => {
+  const f = fixture()
+  f.reply('/x/v3/fav/folder/created/list', { count: 2, list: null })
+  await assert.rejects(f.plugin.userPlaylist({ ownerId: '123' }), { code: 'BILIBILI_INVALID_RESPONSE' })
+  f.reply('/x/v3/fav/folder/created/list', { count: 2, list: [{ id: 1, title: 'Same' }], has_more: true })
+  await assert.rejects(f.plugin.userPlaylist({ ownerId: '123' }), { code: 'BILIBILI_INVALID_RESPONSE' })
+  assert.equal(f.calls.length, 3)
 })
 
 test('favourite paging is 20 items and multipart expansion keeps P-specific stable IDs and durations', async () => {

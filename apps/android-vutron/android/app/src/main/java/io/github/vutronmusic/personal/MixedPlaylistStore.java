@@ -13,7 +13,7 @@ import java.util.*;
 final class MixedPlaylistStore {
     static final Object LOCK = new Object();
     private static final int MAX_PLAYLISTS = 250, MAX_TRACKS = 20000, MAX_BYTES = 32 * 1024 * 1024;
-    private static final String[] TRACK_FIELDS = {"id", "name", "artists", "album", "duration", "picUrl",
+    private static final String[] TRACK_FIELDS = {"id", "name", "artists", "album", "duration", "picUrl", "picLocalUri",
             "source", "neteaseId", "onlineOnly", "localUri", "localPath", "localFolderId", "localPlaylistId", "localEntryKey",
             "localFileName", "trackVolumeKey", "cueTrackNo", "cueOffsetMs", "cueDurationMs", "cueTitle", "cuePerformer", "cueAlbum",
             "pluginId", "pluginAccountScope", "pluginTrackId", "pluginSourceContext", "trackFingerprint",
@@ -31,8 +31,12 @@ final class MixedPlaylistStore {
         }
     }
     private static void save(Context c, JSONObject data) throws Exception {
-        JSONArray lists = data.getJSONArray("playlists"); int count = 0;
-        for (int i = 0; i < lists.length(); i++) count += lists.getJSONObject(i).getJSONArray("entries").length();
+        JSONArray lists = data.getJSONArray("playlists"); int count = 0, coverChars = 0;
+        for (int i = 0; i < lists.length(); i++) {
+            count += lists.getJSONObject(i).getJSONArray("entries").length();
+            coverChars += lists.getJSONObject(i).optString("customCover").length();
+        }
+        if (coverChars > PlaylistCoverImage.MAX_TOTAL_CHARS) throw new IOException("COVER_LIMIT");
         byte[] bytes = data.toString().getBytes(StandardCharsets.UTF_8);
         if (lists.length() > MAX_PLAYLISTS || count > MAX_TRACKS || bytes.length > MAX_BYTES) throw new Failure("MIXED_LIMIT");
         LibraryFiles.writeBytes(file(c), bytes);
@@ -42,12 +46,28 @@ final class MixedPlaylistStore {
         for (int i = 0; i < lists.length(); i++) if (id.equals(lists.getJSONObject(i).optString("id"))) return lists.getJSONObject(i);
         throw new Failure("MIXED_NOT_FOUND");
     }
-    private static JSONObject header(JSONObject list) throws Exception {
-        return new JSONObject().put("id", list.getString("id")).put("name", list.getString("name"))
+    static JSONObject header(JSONObject list) throws Exception {
+        JSONObject result = new JSONObject().put("id", list.getString("id")).put("name", list.getString("name"))
                 .put("description", list.optString("description")).put("revision", list.getLong("revision"))
                 .put("createTime", list.getLong("createTime")).put("updatedAt", list.getLong("updatedAt"))
                 .put("sortMode", list.optString("sortMode", "custom")).put("sortDescending", list.optBoolean("sortDescending"))
                 .put("trackCount", list.getJSONArray("entries").length());
+        String custom = list.optString("customCover");
+        result.put("coverUrl", custom).put("customCover", !custom.isEmpty());
+        if (!custom.isEmpty()) return result;
+        JSONArray entries = list.getJSONArray("entries");
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject track = entries.getJSONObject(i).getJSONObject("track");
+            String cover = track.optString("picLocalUri");
+            if (!PlaylistCoverImage.hasAutomaticArtwork(cover)) cover = track.optString("picUrl");
+            if (!PlaylistCoverImage.hasAutomaticArtwork(cover)) continue;
+            result.put("coverUrl", cover);
+            if (PluginMedia.isPlugin(track)) result.put("coverPluginId", track.optString("pluginId"))
+                    .put("coverAccountScope", track.optString("pluginAccountScope"))
+                    .put("coverSourceContext", track.optJSONObject("pluginSourceContext"));
+            break;
+        }
+        return result;
     }
     static JSONArray list(Context c) throws Exception {
         synchronized (LOCK) {
@@ -233,6 +253,10 @@ final class MixedPlaylistStore {
                 data.put("playlists", kept); save(c, data);
                 return new JSONObject().put("changed", true).put("deletedPlaylistId", id);
             } else throw new Failure("MIXED_INVALID_ACTION");
+            if (("create".equals(action) || "edit".equals(action)) && args.has("cover")) {
+                String cover = PlaylistCoverImage.validate(args.getString("cover"));
+                if (cover.isEmpty()) target.remove("customCover"); else target.put("customCover", cover);
+            }
             boolean changed = "create".equals(action) || !before.equals(target.toString());
             if (changed) {
                 if (!"create".equals(action)) target.put("revision", target.getLong("revision") + 1);
@@ -345,7 +369,7 @@ final class MixedPlaylistStore {
     }
     static JSONArray validateBackup(JSONArray input) throws Exception {
         if (input == null || input.length() > MAX_PLAYLISTS) throw new Failure("MIXED_FORMAT");
-        JSONArray out = new JSONArray(); int total = 0; Set<String> ids = new HashSet<>();
+        JSONArray out = new JSONArray(); int total = 0, coverChars = 0; Set<String> ids = new HashSet<>();
         for (int i = 0; i < input.length(); i++) {
             JSONObject row = input.getJSONObject(i); String id = row.getString("id");
             if (!id.matches("mixed:[a-f0-9-]{36}") || !ids.add(id)) throw new Failure("MIXED_FORMAT");
@@ -363,10 +387,14 @@ final class MixedPlaylistStore {
                 JSONObject track = cleanTrack(portable);
                 entries.put(new JSONObject().put("id", key).put("identity", identity(track)).put("track", track).put("addedAt", Math.max(0, item.optLong("addedAt"))));
             }
-            out.put(new JSONObject().put("id", id).put("name", name(row.getString("name"))).put("description", description(row.optString("description")))
+            String cover = PlaylistCoverImage.validate(row.optString("customCover"));
+            coverChars += cover.length(); if (coverChars > PlaylistCoverImage.MAX_TOTAL_CHARS) throw new IOException("COVER_LIMIT");
+            JSONObject cleaned = new JSONObject().put("id", id).put("name", name(row.getString("name"))).put("description", description(row.optString("description")))
                     .put("revision", 1).put("createTime", Math.max(0, row.optLong("createTime")))
                     .put("sortMode", sortMode).put("sortDescending", !"custom".equals(sortMode) && row.optBoolean("sortDescending"))
-                    .put("updatedAt", Math.max(0, row.optLong("updatedAt"))).put("entries", entries));
+                    .put("updatedAt", Math.max(0, row.optLong("updatedAt"))).put("entries", entries);
+            if (!cover.isEmpty()) cleaned.put("customCover", cover);
+            out.put(cleaned);
         }
         return out;
     }

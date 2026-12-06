@@ -14,7 +14,7 @@ function fixture() {
   }
   const plugin = { id: 'a', accountScope: 'account-a', type: 'stream', enabled: true, name: 'Fixture', methods: ['getAllTracks', 'search'] }
   const id = vue.ref('a'), view = vue.ref('library'), bridge = { listMusicPlugins: async () => ({ plugins: [plugin, { ...plugin, id: 'b' }] }), callMusicPlugin: async () => ({ code: 200, data: [] }) }
-  const factory = read('usePluginLibrary.ts', { './bridge': { musicPluginBridge: bridge }, './protocol': read('protocol.ts') }).usePluginLibrary
+  const factory = read('usePluginLibrary.ts', { './bridge': { musicPluginBridge: bridge }, './protocol': read('protocol.ts'), '../platform/libraryReadRequests': read('../platform/libraryReadRequests.ts') }).usePluginLibrary
   const api = scope.run(() => factory(id, vue.ref(false), bridge, view))
   return { api, scope, id, view, frames, scrolls, browser, flush() { for (const [id, callback] of [...frames]) { frames.delete(id); callback() } } }
 }

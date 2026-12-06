@@ -124,6 +124,8 @@ function fixture({ nativeMode = false, preference = false, sessionProfile, conne
   const store = load(path.join(appRoot, 'src/stores/androidShell.ts')).useAndroidShellStore(instance)
   return {
     store, count, argsFor, nativeState, timers, localStorageValues, listeners,
+    publishCover: change => load(path.join(appRoot, 'src/plugins/protocol.ts')).publishPlaylistCover(change),
+    publishCovers: changes => load(path.join(appRoot, 'src/plugins/protocol.ts')).publishPlaylistCovers(changes),
     async emitNetwork() { await listeners.get('musicNetworkChanged')?.({}) },
     pageRefresh: libraryMode => load(path.join(appRoot, 'src/composables/pageRefresh.ts')).usePageRefresh(store, libraryMode),
     libraryPresentation: load(path.join(appRoot, 'src/composables/libraryPresentation.ts')),
@@ -139,6 +141,46 @@ function assertLocalData(store) {
   assert.equal(store.overlaySettings.fontSize, 26)
   assert.equal(store.autoMatchSources, false)
 }
+
+test('local cover notifications refresh offline directory, current detail and back navigation without networking or stale results', async () => {
+  const pending = deferred()
+  let image = 'file:///automatic.jpg', reads = 0
+  const snapshot = () => ({ id: -71, name: 'Plugin playlist', pluginId: 'bilibili', pluginAccountScope: 'scope-a', pluginCacheKey: 'cache-a', coverLocalUri: image, trackCount: 1 })
+  const f = fixture({ nativeMode: true, handlers: {
+    getCachedPlaylists: async () => ++reads === 2 ? pending.promise : { playlists: [snapshot()] }
+  } })
+  const change = { pluginId: 'bilibili', accountScope: 'scope-a', playlistId: '11', cover: 'data:image/jpeg;base64,fixture' }
+  try {
+    f.store.syncOfflinePlaylistSources([{ id: 'bilibili', enabled: true, accountScope: 'scope-a' }])
+    await f.store.loadOfflinePlaylists()
+    f.store.selectedPlaylist = f.store.cachedPlaylists[0]
+    f.store.activeTab = 'playlist'; f.store.tracks = [cachedTrack]
+    const old = snapshot(), staleRead = f.store.loadOfflinePlaylists()
+    image = change.cover; f.publishCover(change)
+    await new Promise(setImmediate)
+    pending.resolve({ playlists: [old] }); await staleRead
+    assert.equal(f.store.cachedPlaylists[0].coverLocalUri, image)
+    assert.equal(f.store.selectedPlaylist.coverLocalUri, image)
+    assert.equal(f.store.tracks[0].id, cachedTrack.id)
+    f.store.navigateTo('settings')
+    image = 'file:///automatic.jpg'; f.publishCover({ ...change, cover: '' })
+    await new Promise(setImmediate)
+    f.store.navigateBack()
+    assert.equal(f.store.selectedPlaylist.coverLocalUri, image)
+    assert.equal(f.store.tracks[0].id, cachedTrack.id)
+    const beforeBatch = reads
+    image = 'data:image/jpeg;base64,restored'
+    f.publishCovers([{ ...change, cover: image }, { ...change, playlistId: '12', cover: 'second' }])
+    await new Promise(setImmediate)
+    assert.equal(reads, beforeBatch + 1, 'A backup batch rereads the local index once')
+    assert.equal(f.store.selectedPlaylist.coverLocalUri, image)
+    assert.equal(f.count('callMusicPlugin'), 0)
+    assert.equal(f.count('getPlaylists'), 0)
+  } finally { f.dispose() }
+  const finished = reads
+  f.publishCover(change); await new Promise(setImmediate)
+  assert.equal(reads, finished, 'Disposing the store releases its cover subscription')
+})
 
 test('failed folder scans retain rows, show the folder warning, and respect the automatic retry window', async () => {
   const f = fixture({ nativeMode: true, handlers: {

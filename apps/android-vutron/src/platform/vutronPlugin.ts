@@ -1,11 +1,11 @@
 import { registerPlugin, type Plugin } from '@capacitor/core'
 import type { VutronCommentTarget, VutronCommentQuery, VutronCommentPage } from './commentTypes'
-import type { PluginItem, PluginPlayback } from '../plugins/protocol'
+import type { PluginItem, PluginPlayback, PlaylistCoverChange } from '../plugins/protocol'
 import type { VutronMixedPlaylist, VutronMixedPlaylistPage, VutronMixedMutation, VutronMixedMutationResult } from './mixedPlaylistTypes'
 import type { VutronRadio, VutronRadioProgram, VutronRadioList, VutronRadioListKind, VutronRadioPrograms, VutronRadioSubscription } from './radioTypes'
 
 export interface VutronProfile { userId: number; nickname: string; avatarUrl?: string; isVip?: boolean }
-export interface VutronPlaylist { createTime?: number; id: number; name: string; coverImgUrl?: string; coverLocalUri?: string; trackCount?: number; copywriter?: string; creatorUserId?: number; subscribed?: boolean; privacy?: number; description?: string; tags?: string[]; specialType?: number; offlineSnapshot?: boolean; offlineReason?: 'system' | 'unreachable' | 'request'; cacheOwnerId?: number; tracksIncomplete?: boolean; tracksLoadError?: string; pluginCacheKey?: string; pluginId?: string; pluginAccountScope?: string; cacheProviderName?: string }
+export interface VutronPlaylist { createTime?: number; id: number; name: string; coverImgUrl?: string; coverLocalUri?: string; coverLoadError?: string; trackCount?: number; copywriter?: string; creatorUserId?: number; subscribed?: boolean; privacy?: number; description?: string; tags?: string[]; specialType?: number; offlineSnapshot?: boolean; offlineReason?: 'system' | 'unreachable' | 'request'; cacheOwnerId?: number; tracksIncomplete?: boolean; tracksLoadError?: string; pluginCacheKey?: string; pluginId?: string; pluginAccountScope?: string; cacheProviderName?: string }
 export interface VutronPlaylistProgress { trackId?: number; position?: number; duration?: number; cueTrackNo?: number; updatedAt?: number; localEntryKey?: string; mixedEntryId?: string }
 export interface VutronPlaylistTracksResult { tracks: VutronTrack[]; playlist?: VutronPlaylist; cached?: boolean; reused?: boolean; cacheSaved?: boolean; cacheSkipped?: boolean; incomplete?: boolean; message?: string }
 export interface VutronPlaylistTracksProgress { requestToken: string; userId: number; playlistId: number; offset: number; total: number; tracks: VutronTrack[]; playlist?: VutronPlaylist }
@@ -294,7 +294,7 @@ export interface VutronMusicPlugin extends Plugin {
   exportUserBackup?(options: { frontend: Record<string, string>; orders: Record<string, unknown>; includePrivacy?: boolean; includeCache?: boolean; language: string }): Promise<{ cancelled?: boolean; collectionCount?: number; mixedCollectionCount?: number; cacheItems?: number }>
   inspectUserBackup?(options?: Record<string, never>): Promise<{ cancelled?: boolean; requestId?: string; archive?: boolean; collectionCount?: number; mixedCollectionCount?: number; trackCount?: number; cacheItems?: number; audioItems?: number; cacheRequiredBytes?: number; cacheAvailableBytes?: number; hasAccounts?: boolean }>
   cancelUserBackupImport?(options: { requestId: string }): Promise<void>
-  completeUserBackupImport?(options: { requestId: string; includePrivacy: boolean; includeCache?: boolean; language: string }): Promise<{ cancelled?: boolean; frontend?: Record<string, string>; orders?: Record<string, unknown>; collectionCount?: number; collectionSkipped?: number; mixedCollectionCount?: number; mixedCollectionSkipped?: number; cacheItems?: number; cacheSkipped?: number; cacheIncomplete?: boolean; neteaseRestored?: boolean; pluginAccountsRestored?: number; pluginAccountsSkipped?: number }>
+  completeUserBackupImport?(options: { requestId: string; includePrivacy: boolean; includeCache?: boolean; language: string }): Promise<{ cancelled?: boolean; frontend?: Record<string, string>; orders?: Record<string, unknown>; collectionCount?: number; collectionSkipped?: number; mixedCollectionCount?: number; mixedCollectionSkipped?: number; cacheItems?: number; cacheSkipped?: number; cacheIncomplete?: boolean; neteaseRestored?: boolean; pluginAccountsRestored?: number; pluginAccountsSkipped?: number; pluginPlaylistCoversRestored?: PlaylistCoverChange[] }>
   reorderLocalPlaybackQueue?(options: { collectionId: string; keys: string[] }): Promise<VutronQueue>
   pause(): Promise<void>
   resume(): Promise<void>
@@ -304,6 +304,7 @@ export interface VutronMusicPlugin extends Plugin {
   seek?(options: { position: number }): Promise<void>
   getLyrics?(options: { trackId: number }): Promise<VutronLyricPayload>
   pickMusicFolder?(): Promise<{ uri?: string; name?: string }>
+  pickPlaylistCover?(): Promise<{ cancelled?: boolean; dataUri?: string }>
   scanLocalMusic?(options?: { folderId?: string }): Promise<{ tracks: VutronLocalTrack[]; cancelled?: boolean; complete?: boolean; warnings?: { folderId: string; message: string }[] }>
   getLocalMusicIndex?(): Promise<{ tracks: VutronLocalTrack[]; indexed: boolean; updatedAt: number; incomplete?: boolean; retryAfter?: number }>
   setPlaybackMode?(options: { mode: number }): Promise<{ mode: number }>

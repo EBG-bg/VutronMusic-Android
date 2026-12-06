@@ -37,6 +37,7 @@ export function createMixedLibrary(afterPlay: () => Promise<unknown>) {
       const page = await vutronPlugin.getMixedPlaylistTracks({ playlistId, limit: 80 })
       if (token !== pageGeneration) return
       selectedMixedPlaylist.value = page.playlist; mixedTracks.value = page.tracks
+      mixedPlaylists.value = mixedPlaylists.value.map(item => item.id === page.playlist.id ? page.playlist : item)
       mixedHasMore.value = page.hasMore; nextOffset = page.nextOffset
     } catch (cause) { if (token === pageGeneration) failure(cause); throw cause }
     finally { if (token === pageGeneration) mixedTracksLoading.value = false }
@@ -70,6 +71,7 @@ export function createMixedLibrary(afterPlay: () => Promise<unknown>) {
         const known = mixedPlaylists.value.some(item => item.id === header.id)
         mixedPlaylists.value = known ? mixedPlaylists.value.map(item => item.id === header.id ? header : item) : [...mixedPlaylists.value, header]
         if (selectedMixedPlaylist.value?.id === header.id) {
+          selectedMixedPlaylist.value = header
           // A committed write remains successful even if reloading the visible page fails.
           try { await openMixedPlaylist(header.id) } catch { /* mixedError exposes refresh failure. */ }
         }
@@ -101,7 +103,10 @@ export function createMixedLibrary(afterPlay: () => Promise<unknown>) {
     if ((current.sortMode || 'custom') === sortMode && Boolean(current.sortDescending) === reverse) return { changed: false }
     return manageMixedPlaylist({ action: 'sort', playlistId: current.id, expectedRevision: current.revision, sortMode, descending: reverse })
   }
+  async function setMixedPlaylistCover(playlist: VutronMixedPlaylist, cover: string) {
+    return manageMixedPlaylist({ action: 'edit', playlistId: playlist.id, expectedRevision: playlist.revision, cover })
+  }
   return { mixedPlaylists, selectedMixedPlaylist, mixedTracks, mixedPlaylistsLoading, mixedTracksLoading,
     mixedMutationBusy, mixedPlaybackBusy, mixedHasMore, mixedError, loadMixedPlaylists,
-    openMixedPlaylist, loadMoreMixedTracks, manageMixedPlaylist, playMixedEntry, closeMixedPlaylist, setMixedTrackSort }
+    openMixedPlaylist, loadMoreMixedTracks, manageMixedPlaylist, playMixedEntry, closeMixedPlaylist, setMixedTrackSort, setMixedPlaylistCover }
 }

@@ -2,7 +2,8 @@ import { onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { createLibraryReadScope, isLibraryReadCancelled } from '../../platform/libraryReadRequests'
 import { musicPluginBridge as api } from '../../plugins/bridge'
 import { notifyMusicSourcesChanged } from '../../plugins/useMusicSources'
-import { pluginItems, pluginParams, type MusicPlugin, type PluginContext, type PluginItem, type PluginResult } from '../../plugins/protocol'
+import { pluginItems, pluginParams, playlistArtwork, onPlaylistCoversChanged, publishPlaylistCover, withPlaylistCover,
+  type MusicPlugin, type PluginContext, type PluginItem, type PluginResult } from '../../plugins/protocol'
 import type { VutronMixedTrackInput } from '../../platform/mixedPlaylistTypes'
 
 export interface BilibiliProfile { userId: string; nickname: string; avatarUrl: string; isVip: boolean; signature: string }
@@ -63,6 +64,32 @@ export function createBilibiliLibrary(manualOffline: Ref<boolean>, connected: Re
     }
   }, { flush: 'sync' })
   onScopeDispose(suspendBilibiliRequests, true)
+  onScopeDispose(onPlaylistCoversChanged(changes => {
+    const matching = changes.filter(change => change.pluginId === bilibiliPlugin.value?.id && change.accountScope === bilibiliPlugin.value.accountScope)
+    if (!matching.length) return
+    reads.cancel('list'); reads.cancel('page'); ++listRequest; ++pageRequest
+    favoritesKey = openingFavorite = ''
+    bilibiliLoading.value = bilibiliTracksLoading.value = false
+    for (const change of matching) {
+      bilibiliFavorites.value = bilibiliFavorites.value.map(item => String(item.id) === change.playlistId ? withPlaylistCover(item, change.cover) : item)
+      if (selectedBilibiliFavorite.value && String(selectedBilibiliFavorite.value.id) === change.playlistId)
+        selectedBilibiliFavorite.value = withPlaylistCover(selectedBilibiliFavorite.value, change.cover)
+    }
+  }), true)
+  async function setBilibiliFavoriteCover(item: PluginItem, cover: string) {
+    if (bilibiliBusy.value) throw new Error('COVER_BUSY')
+    const plugin = bilibiliPlugin.value
+    if (!api.setMusicPluginPlaylistCover || !plugin?.enabled || !plugin.accountScope) throw new Error('COVER_UNSUPPORTED')
+    if (item.pluginId && item.pluginId !== plugin.id) throw new Error('COVER_INVALID_TARGET')
+    if (item.coverAccountScope && item.coverAccountScope !== plugin.accountScope) throw new Error('PLUGIN_ACCOUNT_CHANGED')
+    bilibiliBusy.value = true; bilibiliError.value = ''
+    try {
+      const result = await api.setMusicPluginPlaylistCover({ pluginId: plugin.id, accountScope: plugin.accountScope, playlistId: String(item.id), cover })
+      if (result.changed) publishPlaylistCover({ pluginId: plugin.id, accountScope: plugin.accountScope, playlistId: String(item.id), cover: result.cover })
+      return result
+    } catch (error) { if (bilibiliPlugin.value?.accountScope === plugin.accountScope) fail(error); throw error }
+    finally { bilibiliBusy.value = false }
+  }
   async function call(method: string, params: PluginContext = {}, offline = false, readSlot?: string): Promise<PluginResult> {
     if (!offline) gate()
     const selected = bilibiliPlugin.value
@@ -174,6 +201,7 @@ export function createBilibiliLibrary(manualOffline: Ref<boolean>, connected: Re
       const result = await call('getPlaylistDetail', params, false, 'page'), detail = result.data as PluginItem
       if (token !== pageRequest || epoch !== generation) return
       selectedBilibiliFavorite.value = detail; bilibiliTracks.value = detail.tracks || []; cursor = detail.sourceContext || {}
+      bilibiliFavorites.value = bilibiliFavorites.value.map(row => String(row.id) === String(detail.id) ? { ...row, ...playlistArtwork(detail) } : row)
       bilibiliHasMore.value = cursor.hasMore === true; bilibiliTotal.value = Number(detail.trackCount || 0)
     } catch (error) { if (token !== pageRequest || epoch !== generation || isLibraryReadCancelled(error)) return; fail(error); throw error }
     finally { if (token === pageRequest) bilibiliTracksLoading.value = false }
@@ -227,5 +255,5 @@ export function createBilibiliLibrary(manualOffline: Ref<boolean>, connected: Re
     selectedBilibiliFavorite, bilibiliHasMore, bilibiliTotal, bilibiliLoading, bilibiliTracksLoading, bilibiliPartsLoading,
     bilibiliBusy, bilibiliSessionLoading, bilibiliError, bilibiliQr, bilibiliQrStatus, bilibiliQrLoading, refreshBilibiliSession, setBilibiliEnabled,
     createBilibiliQrLogin, checkBilibiliQrLogin, cancelBilibiliQrLogin, logoutBilibili, loadBilibiliFavorites,
-    openBilibiliFavorite, loadMoreBilibiliTracks, loadBilibiliVideoParts, playBilibiliTrack, queueBilibiliTrack, bilibiliMixedInput, resetBilibiliLibrary }
+    openBilibiliFavorite, loadMoreBilibiliTracks, loadBilibiliVideoParts, playBilibiliTrack, queueBilibiliTrack, bilibiliMixedInput, resetBilibiliLibrary, setBilibiliFavoriteCover }
 }

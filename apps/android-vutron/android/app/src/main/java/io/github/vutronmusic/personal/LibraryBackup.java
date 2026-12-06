@@ -289,7 +289,7 @@ final class LibraryBackup {
         synchronizeMotionPreference(exportedSettings, exportedFrontend);
         return new JSONObject().put("format", 1).put("generator", GENERATOR).put("settings", exportedSettings).put("frontend", exportedFrontend).put("collections", collections)
                 .put("pluginSourcePriorities",PluginSourceRegistry.priorities(c)).put("trackSourceOverrides",TrackSourceOverrides.snapshot(c))
-                .put("mixedPlaylists", MixedPlaylistStore.backup(c));
+                .put("mixedPlaylists", MixedPlaylistStore.backup(c)).put("pluginPlaylistCovers", PluginPlaylistCovers.snapshot(c));
     }
     static JSONObject safeFrontend(JSONObject value) throws Exception {
         JSONObject result = new JSONObject();
@@ -409,6 +409,7 @@ final class LibraryBackup {
         synchronizeMotionPreference(result.getJSONObject("settings"), result.getJSONObject("frontend"));
         if (input.has("trackSourceOverrides")) result.put("trackSourceOverrides",TrackSourceOverrides.sanitize(input.getJSONObject("trackSourceOverrides")));
         if (input.has("mixedPlaylists")) result.put("mixedPlaylists", MixedPlaylistStore.validateBackup(input.getJSONArray("mixedPlaylists")));
+        if (input.has("pluginPlaylistCovers")) result.put("pluginPlaylistCovers", PluginPlaylistCovers.validate(input.getJSONObject("pluginPlaylistCovers")));
         return result;
     }
     static final class RestorePlan {
@@ -474,8 +475,10 @@ final class LibraryBackup {
                 synchronized (PluginSourceRegistry.LOCK) {
                     synchronized (TrackSourceOverrides.LOCK) {
                       synchronized (MixedPlaylistStore.LOCK) {
+                       synchronized (PluginPlaylistCovers.LOCK) {
                         try { return publishLibrary(c, plan, transaction); }
                         catch (Exception failure) { transaction.rollback(failure); throw failure; }
+                       }
                       }
                     }
                 }
@@ -534,6 +537,8 @@ final class LibraryBackup {
             int added = MixedPlaylistStore.restore(c, plan.safe.getJSONArray("mixedPlaylists"), transaction);
             receipt.put("mixedCollectionCount", added).put("mixedCollectionSkipped", plan.safe.getJSONArray("mixedPlaylists").length() - added);
         }
+        if (plan.safe.has("pluginPlaylistCovers")) receipt.put("pluginPlaylistCoversRestored",
+                PluginPlaylistCovers.restore(c, plan.safe.getJSONObject("pluginPlaylistCovers"), transaction));
         return receipt;
     }
     static void remove(Context c, String id, String entry) throws Exception {

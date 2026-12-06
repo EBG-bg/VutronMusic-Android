@@ -16,6 +16,10 @@ export interface PluginItem {
   isMine?: boolean; isPrivate?: boolean; subscribed?: boolean; followed?: boolean; description?: string
   tags?: string[]; tracks?: PluginItem[]; trackCount?: number; trackIds?: (string | number)[]
   playlistRole?: 'liked'
+  customCover?: boolean
+  automaticPicUrl?: string
+  coverSourceContext?: PluginContext
+  coverAccountScope?: string
   creator?: { userId: string | number; nickname?: string }; [field: string]: unknown
 }
 export interface PluginComment {
@@ -40,6 +44,33 @@ export function pluginParams(context: PluginContext = {}, fields: PluginContext 
 }
 export function pluginItems(value: unknown): PluginItem[] { return Array.isArray(value) ? value as PluginItem[] : [] }
 export function pluginItemKey(item: PluginItem): string { return JSON.stringify([item.pluginId || '', String(item.id)]) }
+export interface PlaylistCoverChange { pluginId: string; accountScope: string; playlistId: string; cover: string }
+const coverListeners = new Set<(changes: PlaylistCoverChange[]) => void>()
+export function onPlaylistCoverChanged(listener: (change: PlaylistCoverChange) => void) {
+  return onPlaylistCoversChanged(changes => changes.forEach(listener))
+}
+export function onPlaylistCoversChanged(listener: (changes: PlaylistCoverChange[]) => void) {
+  coverListeners.add(listener)
+  return () => { coverListeners.delete(listener) }
+}
+export function publishPlaylistCover(change: PlaylistCoverChange) { publishPlaylistCovers([change]) }
+export function publishPlaylistCovers(changes: PlaylistCoverChange[]) { if (changes.length) coverListeners.forEach(listener => listener(changes)) }
+export function withPlaylistCover(item: PluginItem, cover: string): PluginItem {
+  const automaticPicUrl = item.automaticPicUrl ?? (item.customCover ? '' : item.picUrl || '')
+  return { ...item, automaticPicUrl, picUrl: cover || automaticPicUrl, customCover: Boolean(cover) }
+}
+/** Copy artwork only, keeping directory metadata and paging contexts intact. */
+export function playlistArtwork(item: PluginItem) {
+  return { picUrl: item.picUrl, automaticPicUrl: item.automaticPicUrl, customCover: item.customCover, coverSourceContext: item.coverSourceContext, coverAccountScope: item.coverAccountScope }
+}
+/** Reuse tracks already returned by the provider; never fetch extra pages for artwork. */
+export function withAutomaticPlaylistCover(item: PluginItem, tracks: PluginItem[]): PluginItem {
+  const hasArtwork = (uri?: string) => Boolean(uri?.trim()) && !uri!.startsWith('vutron://get-default-pic') && !uri!.startsWith('http://localhost:41830/local-asset/default-cover')
+  if (hasArtwork(item.automaticPicUrl) || !item.customCover && hasArtwork(item.picUrl)) return item
+  const first = tracks.find(track => hasArtwork(track.picUrl))
+  return first ? { ...item, automaticPicUrl: first.picUrl, picUrl: item.customCover ? item.picUrl : first.picUrl,
+    coverSourceContext: first.sourceContext } : item
+}
 export function mergePluginItems(previous: PluginItem[], next: PluginItem[]): PluginItem[] {
   const seen = new Set(previous.map(pluginItemKey))
   return [...previous, ...next.filter(row => !seen.has(pluginItemKey(row)) && Boolean(seen.add(pluginItemKey(row))))]

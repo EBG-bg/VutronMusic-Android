@@ -8,54 +8,6 @@ const vue = require('vue')
 
 const root = path.resolve(__dirname, '../src')
 
-function createFallbackLibraryReadRequests() {
-  let seq = 0
-  return {
-    isLibraryReadCancelled(error) {
-      if (!error) return false
-      const code = typeof error === 'string' ? error : error.code || error.message || ''
-      return String(code).includes('REQUEST_CANCELLED')
-    },
-    createLibraryReadScope(prefix = 'read') {
-      const active = new Map()
-      return {
-        begin(slot = 'default', onCancel) {
-          const prev = active.get(slot)
-          if (prev) {
-            prev.cancelled = true
-            try { prev.onCancel?.(prev.requestId) } catch {}
-          }
-          const token = {
-            requestId: `${prefix}:${slot}:${++seq}`,
-            cancelled: false,
-            onCancel,
-            isActive() { return !this.cancelled && active.get(slot) === this },
-            finish() { if (active.get(slot) === this) active.delete(slot) },
-          }
-          active.set(slot, token)
-          return token
-        },
-        cancel(slot) {
-          if (slot === undefined) {
-            for (const entry of active.values()) {
-              entry.cancelled = true
-              try { entry.onCancel?.(entry.requestId) } catch {}
-            }
-            active.clear()
-            return
-          }
-          const entry = active.get(slot)
-          if (!entry) return
-          entry.cancelled = true
-          active.delete(slot)
-          try { entry.onCancel?.(entry.requestId) } catch {}
-        },
-        cancelAll() { this.cancel() },
-      }
-    },
-  }
-}
-
 function loadTs(relative, deps = {}, cache = new Map()) {
   const filename = path.join(root, relative)
   if (cache.has(filename)) return cache.get(filename).exports
@@ -70,9 +22,7 @@ function loadTs(relative, deps = {}, cache = new Map()) {
       if (name === suffix || name.endsWith(suffix)) return value
     }
     if (name.endsWith('/libraryReadRequests')) {
-      return fs.existsSync(path.join(root, 'platform/libraryReadRequests.ts'))
-        ? loadTs('platform/libraryReadRequests.ts', deps, cache)
-        : createFallbackLibraryReadRequests()
+      return loadTs('platform/libraryReadRequests.ts', deps, cache)
     }
     if (name.endsWith('/vutronPlugin')) return { vutronPlugin: {} }
     if (name.endsWith('/bridge')) return { musicPluginBridge: {} }
@@ -188,9 +138,12 @@ test('mixedLibrary setMixedTrackSort short-circuits unchanged sorts and forwards
 
 test('neteaseRadio tracks radioListKind/radioAscending and releases loading on suspend/close', async () => {
   const pending = deferred()
+  const requests = [], cancelled = []
   const profile = vue.ref({ userId: 7 }), online = vue.ref(true)
   const api = {
+    cancelLibraryRead: async req => { cancelled.push(req.requestToken); return { cancelled: true } },
     getNeteaseRadios: async req => {
+      requests.push(req)
       if (req.kind === 'search') return pending.promise
       return { userId: 7, radios: [{ id: 101, name: 'Rec Show' }], offset: 0, nextOffset: 1, total: 1, hasMore: false }
     },
@@ -213,6 +166,8 @@ test('neteaseRadio tracks radioListKind/radioAscending and releases loading on s
   assert.equal(store.radiosLoading.value, true)
   store.suspendNeteaseRadioRequests()
   assert.equal(store.radiosLoading.value, false)
+  assert.match(requests.at(-1).requestToken, /^radio:/)
+  assert.deepEqual(cancelled, [requests.at(-1).requestToken])
   pending.resolve({ userId: 7, radios: [{ id: 999, name: 'Stale' }], offset: 0, nextOffset: 1, total: 1, hasMore: false })
   await searchPromise
   assert.equal(store.radioListKind.value, 'recommended')
@@ -221,10 +176,13 @@ test('neteaseRadio tracks radioListKind/radioAscending and releases loading on s
 
 test('bilibiliLibrary updates bilibiliOwnerId/visibility only on success and suspend frees loading', async () => {
   const pending = deferred()
+  const requests = [], cancelled = []
   const manual = vue.ref(false), connected = vue.ref(true)
   const api = {
+    cancelLibraryRead: async req => { cancelled.push(req.requestToken); return { cancelled: true } },
     listMusicPlugins: async () => ({ plugins: [{ id: 'bilibili', enabled: true, accountScope: 'u1' }] }),
     callMusicPlugin: async req => {
+      requests.push(req)
       if (req.method === 'getAccount') return { code: 200, loggedIn: true, user: { userId: 'u1' } }
       if (req.method === 'userPlaylist' && req.params?.ownerId === '999') {
         return { code: 200, playlists: [{ id: 'f999', name: 'Other Fav' }] }
@@ -249,6 +207,9 @@ test('bilibiliLibrary updates bilibiliOwnerId/visibility only on success and sus
   assert.equal(store.bilibiliTracksLoading.value, true)
   store.suspendBilibiliRequests()
   assert.equal(store.bilibiliTracksLoading.value, false)
+  assert.equal(requests.at(-1).method, 'getPlaylistDetail')
+  assert.match(requests.at(-1).requestToken, /^bilibili:/)
+  assert.deepEqual(cancelled, [requests.at(-1).requestToken])
   pending.resolve({ code: 200, data: { id: 'f999', name: 'Late', tracks: [] } })
   await opening
   assert.equal(store.selectedBilibiliFavorite.value, undefined)

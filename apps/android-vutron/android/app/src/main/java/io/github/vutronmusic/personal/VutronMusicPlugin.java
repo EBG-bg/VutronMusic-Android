@@ -134,7 +134,8 @@ public final class VutronMusicPlugin extends Plugin {
                 JSONObject result = MixedPlaylistStore.mutate(getContext(), call.getData(), rows);
                 if (result.optBoolean("changed")) notifyListeners("mixedPlaylistsChanged", JSObject.fromJSONObject(result));
                 call.resolve(JSObject.fromJSONObject(result));
-            } catch (Exception failure) { call.reject(message(failure, "MIXED_WRITE_FAILED"), failure instanceof MixedPlaylistStore.Failure ? failure.getMessage() : "MIXED_WRITE_FAILED"); }
+            } catch (Exception failure) { call.reject(message(failure, "MIXED_WRITE_FAILED"), failure instanceof MixedPlaylistStore.Failure
+                    || String.valueOf(failure.getMessage()).startsWith("COVER_") ? failure.getMessage() : "MIXED_WRITE_FAILED"); }
         });
     }
 
@@ -1154,7 +1155,62 @@ public final class VutronMusicPlugin extends Plugin {
         Object result = AndroidPluginManager.invoke(getContext(), id, call.getString("method", ""),
                 call.getObject("params", new JSObject()), call.getString("accountScope", accountBefore));
         if (!accountBefore.equals(AndroidPluginManager.accountScope(getContext(), id))) AndroidPlaybackService.invalidatePluginSource(id);
-        return JSObject.fromJSONObject(result instanceof JSONObject ? (JSONObject) result : new JSONObject().put("result", result));
+        JSONObject response = result instanceof JSONObject ? (JSONObject) result : new JSONObject().put("result", result);
+        PluginPlaylistCovers.decorateResult(getContext(), id, accountBefore, call.getString("method", ""), call.getObject("params", new JSObject()), response);
+        if (response.optInt("code") == 200 && "deletePlaylist".equals(call.getString("method"))) {
+            JSONObject params = call.getObject("params", new JSObject());
+            String playlistId = params.optString("id");
+            if (!playlistId.isEmpty()) try { PluginPlaylistCovers.set(getContext(), id, accountBefore, playlistId, ""); }
+            catch (Exception failure) {
+                // The remote delete has committed; do not invite the caller to replay it.
+                response.put("coverCleanupFailed", true);
+                android.util.Log.w("VutronPlaylistCovers", "Remote playlist deleted; local cover cleanup failed");
+            }
+        }
+        return JSObject.fromJSONObject(response);
+    }
+
+    @PluginMethod public void pickPlaylistCover(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivityForResult(call, intent, "playlistCoverPicked");
+    }
+
+    @ActivityCallback private void playlistCoverPicked(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result == null || result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            call.resolve(new JSObject().put("cancelled", true)); return;
+        }
+        Uri uri = result.getData().getData();
+        worker.execute(() -> {
+            try { call.resolve(new JSObject().put("dataUri", PlaylistCoverImage.pick(getContext(), uri))); }
+            catch (Exception failure) {
+                String code = String.valueOf(failure.getMessage());
+                if (!code.startsWith("COVER_")) code = "COVER_INVALID_IMAGE";
+                call.reject(code, code);
+            }
+        });
+    }
+
+    @PluginMethod public void setMusicPluginPlaylistCover(PluginCall call) {
+        pluginWorker.execute(() -> {
+            try {
+                String id = call.getString("pluginId", ""), scope = call.getString("accountScope", ""), playlist = call.getString("playlistId", "");
+                AndroidPluginManager.requireEnabled(getContext(), id);
+                if (!scope.equals(AndroidPluginManager.accountScope(getContext(), id)))
+                    throw new AndroidPluginManager.PluginFailure("PLUGIN_ACCOUNT_CHANGED", "Plugin account changed");
+                String cover = PlaylistCoverImage.validate(call.getString("cover", ""));
+                boolean changed = PluginPlaylistCovers.set(getContext(), id, scope, playlist, cover);
+                JSObject result = new JSObject().put("changed", changed).put("pluginId", id).put("accountScope", scope)
+                        .put("playlistId", playlist).put("cover", cover).put("customCover", !cover.isEmpty());
+                if (changed) notifyListeners("playlistCoversChanged", result);
+                call.resolve(result);
+            } catch (Exception failure) {
+                String code = failure instanceof AndroidPluginManager.PluginFailure ? ((AndroidPluginManager.PluginFailure) failure).code
+                        : String.valueOf(failure.getMessage()).startsWith("COVER_") ? failure.getMessage() : "COVER_WRITE_FAILED";
+                call.reject(code, code);
+            }
+        });
     }
 
     @PluginMethod public void renderMusicPluginQr(PluginCall call) {
@@ -1168,10 +1224,20 @@ public final class VutronMusicPlugin extends Plugin {
     }
 
     @PluginMethod public void resolveMusicPluginArtwork(PluginCall call) {
-        PluginArtwork.request(getContext(), call.getString("pluginId", ""), call.getString("uri", ""), call.getObject("sourceContext",new JSObject()),call.getInt("size",512),new ArtworkCache.Result() {
-            @Override public void success(String uri) { call.resolve(new JSObject().put("uri", uri)); }
-            @Override public void failure(Exception error) { call.reject(message(error, "读取插件封面失败")); }
-        });
+        String id = call.getString("pluginId", ""), scope = call.getString("accountScope", "");
+        try {
+            if (!scope.isEmpty() && !scope.equals(AndroidPluginManager.accountScope(getContext(), id)))
+                throw new java.io.IOException("PLUGIN_ACCOUNT_CHANGED");
+            PluginArtwork.request(getContext(), id, call.getString("uri", ""), call.getObject("sourceContext",new JSObject()),call.getInt("size",512),new ArtworkCache.Result() {
+                @Override public void success(String uri) {
+                    try {
+                        if (!scope.isEmpty() && !scope.equals(AndroidPluginManager.accountScope(getContext(), id))) throw new java.io.IOException("PLUGIN_ACCOUNT_CHANGED");
+                        call.resolve(new JSObject().put("uri", uri));
+                    } catch (Exception failure) { call.reject("PLUGIN_ACCOUNT_CHANGED", "PLUGIN_ACCOUNT_CHANGED"); }
+                }
+                @Override public void failure(Exception error) { call.reject(message(error, "读取插件封面失败")); }
+            });
+        } catch (Exception failure) { call.reject("PLUGIN_ACCOUNT_CHANGED", "PLUGIN_ACCOUNT_CHANGED"); }
     }
 
     @PluginMethod public void resolveMusicPluginMedia(PluginCall call) {

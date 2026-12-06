@@ -11,6 +11,7 @@ import { undoText } from '../platform/undoMessages'
 import { askAction } from '../platform/actionDialog'
 import { defineStore } from 'pinia'
 import type { MusicPlugin, PluginItem, PluginPlayback } from '../plugins/protocol'
+import { onPlaylistCoversChanged } from '../plugins/protocol'
 import { createAuthSession } from './domains/authSession'
 import { createLocalLibrary } from './domains/localLibrary'
 import { createNeteaseLibrary } from './domains/neteaseLibrary'
@@ -235,10 +236,19 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     if (!vutronPlugin.getCachedPlaylists) return
     const request = ++offlineReadVersion
     cachedPlaylistsLoading.value = true
-    try { const result = await vutronPlugin.getCachedPlaylists(); if (request === offlineReadVersion) cachedPlaylists.value = (result.playlists ?? []).filter(visiblePlaylistSnapshot) }
+    try {
+      const result = await vutronPlugin.getCachedPlaylists()
+      if (request !== offlineReadVersion) return
+      cachedPlaylists.value = (result.playlists ?? []).filter(visiblePlaylistSnapshot)
+      const refreshed = (item: VutronPlaylist) => item.pluginCacheKey
+        ? cachedPlaylists.value.find(row => row.pluginCacheKey === item.pluginCacheKey) || item : item
+      if (selectedPlaylist.value) selectedPlaylist.value = refreshed(selectedPlaylist.value)
+      navigationHistory.value = navigationHistory.value.map(entry => entry.playlist ? { ...entry, playlist: refreshed(entry.playlist) } : entry)
+    }
     catch { /* Offline snapshots are optional on older builds. */ }
     finally { if (request === offlineReadVersion) cachedPlaylistsLoading.value = false }
   }
+  onScopeDispose(onPlaylistCoversChanged(() => { void loadOfflinePlaylists() }))
 
   async function refreshRestoredAccount() {
     // The backup can switch accounts while this WebView and its pending requests stay alive.

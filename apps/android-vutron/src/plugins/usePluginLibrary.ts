@@ -2,12 +2,23 @@ import { computed, nextTick, onScopeDispose, ref, shallowRef, toRaw, watch, type
 import { musicPluginBridge, type MusicPluginBridge } from './bridge'
 import { createLibraryReadScope, isLibraryReadCancelled } from '../platform/libraryReadRequests'
 import { pluginFeatures, pluginItems, pluginParams, mergePluginItems, hasPluginMethod,
+  onPlaylistCoversChanged, publishPlaylistCover, withPlaylistCover, playlistArtwork, withAutomaticPlaylistCover, type PlaylistCoverChange,
   type MusicPlugin, type PluginContext, type PluginEntityKind, type PluginItem, type PluginResult } from './protocol'
 
 type LibraryPage = { kind: PluginEntityKind; rows: PluginItem[]; count: number; more: boolean; context: PluginContext; detail?: PluginItem; method: string; params: PluginContext; scrollY: number; view: PluginContext; reload?: boolean; cachedRowCount?: number }
 type LibrarySnapshot = LibraryPage & { owner: string; accountScope: string; history: LibraryPage[]; status: string }
 // Short lived page state only: no mounted DOM, timers, plugin accounts or passwords.
 const snapshots = new Map<string, LibrarySnapshot>()
+function patchCoverPage(page: LibraryPage, change: PlaylistCoverChange) {
+  if (page.kind === 'playlists') page.rows = page.rows.map(item => String(item.id) === change.playlistId ? withPlaylistCover(item, change.cover) : item)
+  if (page.method === 'getPlaylistTracks' && page.detail && String(page.detail.id) === change.playlistId) page.detail = withPlaylistCover(page.detail, change.cover)
+}
+onPlaylistCoversChanged(changes => {
+  for (const change of changes) for (const snapshot of snapshots.values()) if (snapshot.owner === change.pluginId && snapshot.accountScope === change.accountScope) {
+    patchCoverPage(snapshot, change); snapshot.history.forEach(page => patchCoverPage(page, change))
+  }
+  trimLibraryPageCache([...snapshots.values()].reverse().flatMap(snapshot => [snapshot, ...[...snapshot.history].reverse()]))
+})
 const MAX_SNAPSHOTS = 6
 export const libraryCacheBudget = { items: 8_000, estimatedBytes: 12 * 1024 * 1024 } as const
 const itemCosts = new WeakMap<PluginItem, number>()
@@ -80,6 +91,34 @@ export function usePluginLibrary(pluginId: Ref<string>, localOnly: Ref<boolean>,
     return result
   }
   function cancelReads() { generation++; hydration++; reads.cancel(); loading.value = false }
+  const stopCoverChanges = onPlaylistCoversChanged(changes => {
+    if (disposed) return
+    const matching = changes.filter(change => pluginId.value === change.pluginId && plugin.value?.accountScope === change.accountScope)
+    if (!matching.length) return
+    cancelReads()
+    for (const change of matching) {
+      if (kind.value === 'playlists') rows.value = rows.value.map(item => String(item.id) === change.playlistId ? withPlaylistCover(item, change.cover) : item)
+      if (method.value === 'getPlaylistTracks' && detail.value && String(detail.value.id) === change.playlistId) detail.value = withPlaylistCover(detail.value, change.cover)
+      history.value = history.value.map(page => { const copy = { ...page }; patchCoverPage(copy, change); return copy })
+    }
+    trimCache()
+  })
+  async function setPlaylistCover(item: PluginItem, cover: string) {
+    if (busy.value) throw new Error('COVER_BUSY')
+    if (!api.setMusicPluginPlaylistCover || !plugin.value?.enabled || !plugin.value.accountScope) throw new Error('COVER_UNSUPPORTED')
+    const owner = pluginId.value, accountScope = plugin.value.accountScope
+    if (item.pluginId && item.pluginId !== owner) throw new Error('COVER_INVALID_TARGET')
+    if (item.coverAccountScope && item.coverAccountScope !== accountScope) throw new Error('PLUGIN_ACCOUNT_CHANGED')
+    busy.value = true; error.value = ''
+    try {
+      const result = await api.setMusicPluginPlaylistCover({ pluginId: owner, accountScope, playlistId: String(item.id), cover })
+      if (result.changed) publishPlaylistCover({ pluginId: owner, accountScope, playlistId: String(item.id), cover: result.cover })
+      return result
+    } catch (cause) {
+      if (!disposed && pluginId.value === owner && plugin.value?.accountScope === accountScope) error.value = fail(cause)
+      throw cause
+    } finally { busy.value = false }
+  }
   watch([allowed, () => plugin.value?.accountScope, pluginId, viewKey], ([enabled, account, owner, view], [, previousAccount, previousOwner, previousView]) => {
     // initialize has already cancelled the previous owner before hydrating new
     // metadata. Do not invalidate that very initialization when its account loads.
@@ -93,6 +132,13 @@ export function usePluginLibrary(pluginId: Ref<string>, localOnly: Ref<boolean>,
       // Apply before the next paint instead of presenting the old scroll first.
       window.scrollTo({ top: scrollY, behavior: 'instant' })
     })
+  }
+  function syncDetailArtwork() {
+    if (method.value !== 'getPlaylistTracks' || !detail.value) return
+    detail.value = withAutomaticPlaylistCover(detail.value, rows.value)
+    const selected = detail.value, artwork = playlistArtwork(selected)
+    history.value = history.value.map(page => page.kind === 'playlists'
+      ? { ...page, rows: page.rows.map(row => String(row.id) === String(selected.id) ? { ...row, ...artwork } : row) } : page)
   }
   function currentPage(): LibraryPage {
     return { kind: kind.value, rows: toRaw(rows.value), count: count.value, more: more.value, context: context.value,
@@ -166,6 +212,7 @@ export function usePluginLibrary(pluginId: Ref<string>, localOnly: Ref<boolean>,
       more.value = response.hasMore ?? (append ? rows.value.length > before : count.value > rows.value.length || incoming.length > 0 && Object.keys(context.value).length > 0)
       method.value = name; if (!append) requestParams.value = params
       if (!append) detail.value = undefined
+      else syncDetailArtwork()
       if (restoreToken === undefined) pendingRestore = undefined
       trimCache()
       return response
@@ -198,9 +245,10 @@ export function usePluginLibrary(pluginId: Ref<string>, localOnly: Ref<boolean>,
         const tracksGeneration = generation
         await pending
         if (disposed || tracksGeneration !== generation || pluginId.value !== owner) return
-        detail.value = {...item,...value}
+        detail.value = {...item,...value, pluginId: owner}
         if(Number.isFinite(detail.value.trackCount)){count.value=detail.value.trackCount!;more.value=typeof context.value.hasMore==='boolean'?context.value.hasMore:count.value>rows.value.length}
       }
+      syncDetailArtwork()
       if (restoreToken === undefined) pendingRestore = undefined
       trimCache()
       return true
@@ -212,13 +260,14 @@ export function usePluginLibrary(pluginId: Ref<string>, localOnly: Ref<boolean>,
     busy.value = true; error.value = ''
     const owner = pluginId.value,account=plugin.value?.accountScope,view=viewKey.value
     try {
-      await call(name, params)
+      const result = await call(name, params)
       if (pluginId.value !== owner || disposed || plugin.value?.accountScope!==account || viewKey.value!==view) return false
       if (refresh && method.value) {
         if (detail.value && method.value === 'getPlaylistTracks') await open(detail.value, 'playlists',false)
         else await list(method.value, kind.value, requestParams.value, false, false)
-        if (error.value) return false
+        if (error.value && name !== 'deletePlaylist') return false
       }
+      if (result.coverCleanupFailed) error.value = 'COVER_CLEANUP_FAILED'
       return true
     } catch (cause) { if(pluginId.value===owner&&plugin.value?.accountScope===account&&viewKey.value===view&&!disposed)error.value = fail(cause); return false }
     finally { busy.value = false }
@@ -251,7 +300,7 @@ export function usePluginLibrary(pluginId: Ref<string>, localOnly: Ref<boolean>,
       if (first) await list(first.method, first.kind, {reset:true,sort:'name',order:'ASC',pageSize:80}, false, false)
     } catch (cause) { if(token===generation&&owner===pluginId.value)error.value = fail(cause) }
   }
-  onScopeDispose(() => { saveSnapshot(); disposed = true; cancelReads() })
+  onScopeDispose(() => { saveSnapshot(); disposed = true; cancelReads(); stopCoverChanges() })
   return { plugin, plugins, allowed, busy, loading, error, status, profile, kind, rows, count, more, context, detail, method,
-    requestParams, history, features, call, refreshPlugins, list, open, mutate, initialize, back, backToRoot, cancelReads, viewState, restored, saveSnapshot }
+    requestParams, history, features, call, refreshPlugins, list, open, mutate, initialize, back, backToRoot, cancelReads, viewState, restored, saveSnapshot, setPlaylistCover }
 }

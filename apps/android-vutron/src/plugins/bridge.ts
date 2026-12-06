@@ -8,7 +8,9 @@ export interface MusicPluginBridge {
   callMusicPlugin(options: { pluginId: string; accountScope?:string;method: string; params: PluginContext; requestToken?: string }): Promise<PluginResult>
   cancelLibraryRead?(options: { requestToken: string }): Promise<{ cancelled: boolean }>
   renderMusicPluginQr?(options: { url: string }): Promise<{ imageData: string }>
-  resolveMusicPluginArtwork?(options: { pluginId: string; uri: string; sourceContext: PluginContext; size?: number }): Promise<{ uri: string }>
+  pickPlaylistCover?(): Promise<{ cancelled?: boolean; dataUri?: string }>
+  setMusicPluginPlaylistCover?(options: { pluginId: string; accountScope: string; playlistId: string; cover: string }): Promise<{ changed: boolean; cover: string; customCover: boolean }>
+  resolveMusicPluginArtwork?(options: { pluginId: string; accountScope?: string; uri: string; sourceContext: PluginContext; size?: number }): Promise<{ uri: string }>
   resolveMusicPluginMedia?(options: { pluginId: string; uri: string; sourceContext: PluginContext }): Promise<{ uri: string }>
   playMusicPlugin?(options: PluginPlayback & {index?: number; position?: number}): Promise<void>
   getMusicPluginPlaylistProgress?(options:{pluginId:string;accountScope?:string;playlistKey:string}):Promise<PluginPlaylistProgress>

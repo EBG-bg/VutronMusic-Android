@@ -16,9 +16,9 @@ function fixture() {
       { module, exports: module.exports, require: name => name === 'vue' ? vue : deps[name], window: browser, console, Error })
     return module.exports
   }
-  const exports = read('usePluginLibrary.ts', { './bridge': { musicPluginBridge: bridge }, './protocol': read('protocol.ts') })
+  const exports = read('usePluginLibrary.ts', { './bridge': { musicPluginBridge: bridge }, './protocol': read('protocol.ts'), '../platform/libraryReadRequests': read('../platform/libraryReadRequests.ts') })
   const id = vue.ref('a'), api = scope.run(() => exports.usePluginLibrary(id, vue.ref(false), bridge, vue.ref('library')))
-  return { ...exports, api, scope, id, scrolls, finish() { reload({ code: 200, data: first, count: first.length }) } }
+  return { ...exports, api, scope, id, scrolls, get calls() { return calls }, finish() { reload({ code: 200, data: first.slice(0, 80), count: first.length, hasMore: true, sourceContext: { next: 'page-2' } }) } }
 }
 const page = rows => ({ kind: 'tracks', rows, count: rows.length, more: false, context: {}, method: 'getAllTracks', params: {}, scrollY: 360, view: {} })
 const flush = async () => { for (let i = 0; i < 8; i++) await vue.nextTick() }
@@ -38,12 +38,16 @@ test('current page remains intact even if it alone exceeds the cache budget', ()
   assert.equal(current.rows.length, 20); assert.equal(current.reload, undefined); f.scope.stop()
 })
 
-test('an evicted history page reloads before restoring its deep scroll position', async () => {
+test('an evicted history page restores its first batch at the top without replaying pagination', async () => {
   const f = fixture(); await f.api.initialize(); await f.api.list('search', 'tracks', {})
   assert.equal(f.api.history.value[0].rows.length, 0); assert.equal(f.api.history.value[0].reload, true)
   assert.equal(f.api.back(), true); await vue.nextTick()
   assert.equal(f.api.rows.value.length, 0); assert.deepEqual(f.scrolls, [])
-  f.finish(); await flush(); assert.equal(f.api.rows.value.length, 5_000); assert.deepEqual(f.scrolls, [360]); f.scope.stop()
+  f.finish(); await flush()
+  assert.equal(f.api.rows.value.length, 80); assert.equal(f.api.rows.value[0].id, 'first0')
+  assert.equal(f.api.count.value, 5_000); assert.equal(f.api.more.value, true); assert.equal(f.api.context.value.next, 'page-2')
+  assert.equal(f.calls, 2, 'Restoring an evicted page must not replay the remaining pages')
+  assert.deepEqual(f.scrolls, [0]); f.scope.stop()
 })
 
 test('a stale reloaded page cannot repopulate or scroll a newly selected source', async () => {

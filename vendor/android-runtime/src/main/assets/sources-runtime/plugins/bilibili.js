@@ -21,6 +21,7 @@ function positive(value) {
 function pageNumber(value) { const n = Number(value || 1); if (!Number.isInteger(n) || n < 1 || n > 100000) fail('BILIBILI_INVALID_PAGE'); return n }
 function bv(value) { if (!/^BV[0-9A-Za-z]{10}$/.test(String(value))) fail('BILIBILI_INVALID_VIDEO'); return String(value) }
 function picture(url) { const value = String(url || '').replace(/^http:/, 'https:').replace(/^\/\//, 'https://'); return value.startsWith('https://') ? value : '' }
+function artwork(url) { const value = picture(url); return value ? `vutron://bilibili-artwork?url=${encodeURIComponent(value)}` : '' }
 function headers(cookie = '') { return { 'User-Agent': UA, Referer: 'https://www.bilibili.com/', ...(cookie ? { Cookie: cookie } : {}) } }
 async function account() { return await api.db.get('PluginData') || {} }
 async function request(path, params = {}, cookie, raw = false, passport = false) {
@@ -119,7 +120,7 @@ exports.systemPing = async () => {
 exports.doLogout = async () => { wbi = { key: '', expires: 0 }; await api.store.set('bilibiliPendingQr', null); await api.db.set('PluginData', {}); return { code: 200 } }
 function folder(row, owner, own) {
   const upper = row.upper || { mid: owner }, id = positive(row.id)
-  return { id, name: String(row.title || ''), picUrl: picture(row.cover), playCount: Number(row.cnt_info?.play || 0), copywriter: String(row.intro || ''),
+  return { id, name: String(row.title || ''), picUrl: artwork(row.cover), playCount: Number(row.cnt_info?.play || 0), copywriter: String(row.intro || ''),
     isMine: String(upper.mid || owner) === String(own), trackCount: Number(row.media_count || 0), isPrivate: (Number(row.attr) & 1) === 1,
     pluginId: '', creator: profile(upper), sourceContext: { mediaId: id, ownerId: String(upper.mid || owner), readOnly: true } }
 }
@@ -130,18 +131,28 @@ exports.userPlaylist = async (params = {}) => {
   const visibility = data.visibility || 'all'
   if (!['all', 'public', 'private'].includes(visibility)) fail('BILIBILI_INVALID_FILTER')
   if (visibility === 'private' && (!session.cookie || owner !== String(session.userId))) fail('BILIBILI_FORBIDDEN')
-  const response = await request('/x/v3/fav/folder/created/list-all', { up_mid: owner, type: 2, web_location: '333.1387' })
-  const playlists = (response?.list || []).map(row => folder(row, owner, session.userId)).filter(row => visibility === 'all' || row.isPrivate === (visibility === 'private'))
+  // Read directory pages with artwork, not one detail request per folder.
+  const rows = [], seen = new Set()
+  for (let pn = 1; ; pn++) {
+    if (pn > 100) fail('BILIBILI_FOLDER_LIMIT')
+    const response = await request('/x/v3/fav/folder/created/list', { up_mid: owner, pn, ps: 20, web_location: '333.1387' })
+    if (!response || !Array.isArray(response.list) && Number(response.count) !== 0) fail('BILIBILI_INVALID_RESPONSE')
+    let added = 0
+    for (const row of response.list || []) if (!seen.has(String(row.id))) { seen.add(String(row.id)); rows.push(row); added++ }
+    if (!response.has_more) break
+    if (!added) fail('BILIBILI_INVALID_RESPONSE')
+  }
+  const playlists = rows.map(row => folder(row, owner, session.userId)).filter(row => visibility === 'all' || row.isPrivate === (visibility === 'private'))
   return { code: 200, liked: null, playlists, albums: [], sourceContext: {}, hasMore: false, count: playlists.length }
 }
 function videoTrack(row, part = 1, page) {
   const bvid = String(row.bvid || row.bv_id || ''), available = /^BV[0-9A-Za-z]{10}$/.test(bvid) && (row.type === undefined || row.type === 2) && !(Number(row.attr) & 9)
-  const upper = row.upper || row.owner || {}, creator = { id: String(upper.mid || 0), name: String(upper.name || ''), picUrl: picture(upper.face), pluginId: '', sourceContext: {} }
+  const upper = row.upper || row.owner || {}, creator = { id: String(upper.mid || 0), name: String(upper.name || ''), picUrl: artwork(upper.face), pluginId: '', sourceContext: {} }
   // Favourite cards report the whole multipart video's duration, not P1's audio duration.
   const duration = page ? Number(page.duration || 0) : Number(row.page || row.videos || 1) > 1 ? 0 : Number(row.duration || 0)
   return { id: available ? `${bvid}:p${part}` : `unavailable:${row.id || row.aid || 0}`, name: page && part > 1 ? `${row.title} · P${part} ${page.part || ''}` : String(row.title || ''),
-    picUrl: picture(row.cover || row.pic), duration: duration * 1000, alias: [], createTime: Number(row.pubtime || row.pubdate || 0) * 1000,
-    album: { id: bvid, name: String(row.title || ''), picUrl: picture(row.cover || row.pic), pluginId: '', sourceContext: {} },
+    picUrl: artwork(row.cover || row.pic), duration: duration * 1000, alias: [], createTime: Number(row.pubtime || row.pubdate || 0) * 1000,
+    album: { id: bvid, name: String(row.title || ''), picUrl: artwork(row.cover || row.pic), pluginId: '', sourceContext: {} },
     no: part, artists: [creator], albumArtists: [creator], mvid: bvid, playCount: Number(row.cnt_info?.play || row.stat?.view || 0), pluginId: '',
     playable: available, reason: available ? '' : 'BILIBILI_UNAVAILABLE', type: 'library',
     sourceContext: { bvid, page: part, ...(page?.cid ? { cid: String(page.cid) } : {}), pageCount: Number(row.page || row.videos || 1),
@@ -201,4 +212,11 @@ exports.songUrl = async (params = {}) => {
 exports.getStream = async (params = {}) => {
   const data = context(params)
   return { url: audioUrl(data.url), headers: { ...headers(), ...(data.bvid ? { Referer: 'https://www.bilibili.com/video/' + bv(data.bvid) + '/' } : {}) } }
+}
+exports.getPic = async (params = {}) => {
+  let url
+  try { url = new URL(String(context(params).url || '')) } catch { fail('BILIBILI_MEDIA_HOST') }
+  if (url.protocol !== 'https:' || url.username || url.password || url.port
+    || !['hdslb.com', 'biliimg.com'].some(host => url.hostname === host || url.hostname.endsWith('.' + host))) fail('BILIBILI_MEDIA_HOST')
+  return { url: url.toString(), headers: headers() }
 }

@@ -6,9 +6,10 @@ test('export includes scoped online track orders and restore merges them with ex
  const store={flushLiveSettings:async()=>{},reloadManagedLibrary:async()=>{},loadOverlaySettings:async()=>{},loadSourceSettings:async()=>{},loadCacheStatus:async()=>{}}
  let offlineRefreshed=0;store.loadOfflinePlaylists=async()=>{offlineRefreshed++}
  let receipt={frontend:{[key]:JSON.stringify(restored)},orders:{'backup:new':{mode:'custom',keys:['restored']}},collectionCount:1,collectionSkipped:0,cacheItems:3,cacheSkipped:1}
- const translations=[]
+ const translations=[],coverBatches=[]
  const plugin={exportUserBackup:async value=>{captured.push(value);return{collectionCount:0}},inspectUserBackup,completeUserBackupImport:async()=>receipt}
  const deps={
+  '../plugins/protocol':{publishPlaylistCovers:changes=>coverBatches.push(changes)},
   '../platform/vutronPlugin':{vutronPlugin:plugin},'../platform/actionDialog':{askAction:async()=> 'confirm'},'../platform/i18n':{appLocale:vue.ref('zh'),translate:(key,values)=>{translations.push([key,values]);return key},setAppLocale:()=>{}},
   '../platform/appearance':{appearance:vue.ref('light'),accent:vue.ref('#000000')},'../platform/motion':{motionPreference:vue.ref('full')},'../platform/libraryLayout':{playlistView:vue.ref('cards'),playlistColumns:vue.ref(3)},
   './localTrackOrdering':{ORDER_STORAGE_KEY:key},'../platform/interfacePreferences':{INTERFACE_KEYS:[]},'./playlistOrdering':{PLAYLIST_ORDER_KEY:'vutron:playlist-orders:v1',sanitizePlaylistOrders:value=>value},
@@ -29,6 +30,13 @@ test('export includes scoped online track orders and restore merges them with ex
  assert.equal(state.message.value,'mobile.backup.imported · mobile.backup.importedDuplicates')
  assert.deepEqual(JSON.parse(JSON.stringify(translations.slice(-2))), [['mobile.backup.imported',{count:0}],['mobile.backup.importedDuplicates',{count:2}]])
  assert.equal(offlineRefreshed,1,'A metadata-only import must not refresh the cache list')
+ const changes=[{pluginId:'bilibili',accountScope:'a',playlistId:'11',cover:'manual-one'},{pluginId:'bilibili',accountScope:'a',playlistId:'12',cover:'manual-two'}]
+ receipt={frontend:{},orders:{},pluginPlaylistCoversRestored:changes}
+ await state.importBackup()
+ assert.deepEqual(coverBatches,[changes],'Committed cover restores publish one batch without requiring account restore or remote reads')
+ receipt={frontend:{},orders:{},pluginPlaylistCoversRestored:[]}
+ await state.importBackup()
+ assert.equal(coverBatches.length,1,'Duplicate-only restores do not invalidate loaded pages')
 })
 
 test('backup keeps named permanent history, merges duplicate sequences and refreshes per-account and restored local scopes',async()=>{

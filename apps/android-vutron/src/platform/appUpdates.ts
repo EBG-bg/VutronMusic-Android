@@ -8,6 +8,8 @@ import { vutronPlugin, type VutronAppUpdateState, type VutronReleaseChannel } fr
 import { isNewerAppVersion } from './appUpdatePresentation'
 
 export const appUpdatesSupported = Capacitor.isNativePlatform()
+/** Viewing/selecting a channel is also available in personal builds; installation is a separate capability. */
+export const appUpdateChannelSupported = appUpdatesSupported && typeof vutronPlugin.setAppUpdateChannel === 'function'
 export const appUpdateState = reactive<VutronAppUpdateState>({
   currentVersion: buildInfo.version, comparisonVersion: buildInfo.comparisonVersion, currentVersionCode: 0, autoCheck: false, status: 'idle',
   currentChannel: buildInfo.releaseChannel ?? 'stable', selectedChannel: 'stable', deliveryMode: 'unknown',
@@ -56,7 +58,7 @@ export async function checkAppUpdates(manual = true) {
 
 /** Called only from an explicit frontend choice; does not enable automatic checks. */
 export async function setAppUpdateChannel(channel: VutronReleaseChannel) {
-  if (!appUpdatesSupported || !vutronPlugin.setAppUpdateChannel) throw new Error('UPDATE_CHANNEL_UNSUPPORTED')
+  if (!appUpdateChannelSupported || !vutronPlugin.setAppUpdateChannel) throw new Error('UPDATE_CHANNEL_UNSUPPORTED')
   if (appUpdateBusy.value || appUpdateChannelChanging.value) throw new Error('UPDATE_BUSY')
   appUpdateChannelChanging.value = true
   try {

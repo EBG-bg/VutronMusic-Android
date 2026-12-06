@@ -3,6 +3,7 @@ import { vutronPlugin } from '../platform/vutronPlugin'
 import { askAction } from '../platform/actionDialog'
 import { appLocale, translate as t, setAppLocale } from '../platform/i18n'
 import { notifyMusicSourcesChanged } from '../plugins/useMusicSources'
+import { publishPlaylistCovers } from '../plugins/protocol'
 import { appearance, accent, type Appearance } from '../platform/appearance'
 import { motionPreference, type MotionPreference } from '../platform/motion'
 import { playlistView, playlistColumns } from '../platform/libraryLayout'
@@ -128,6 +129,7 @@ export function useUserBackup() {
       const cacheSpaceSkipped = Boolean(pendingImport?.cacheSpaceSkipped)
       pendingImport = undefined; retryImportAvailable.value = false
       if (result.cancelled) return
+      if (result.pluginPlaylistCoversRestored?.length) publishPlaylistCovers(result.pluginPlaylistCoversRestored)
       if (result.pluginAccountsRestored) notifyMusicSourcesChanged()
       if (result.neteaseRestored) await store.refreshRestoredAccount()
       for (const key of keys) if (typeof result.frontend?.[key] === 'string') {

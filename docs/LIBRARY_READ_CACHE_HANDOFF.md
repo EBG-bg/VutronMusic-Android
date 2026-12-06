@@ -28,6 +28,6 @@
 
 `src/platform/featureErrors.ts` 已为 Bilibili、电台和整合歌单补齐 `REQUEST_TIMEOUT` / `REQUEST_BUSY` 的简中、繁中、英文提示，并支持 `REQUEST_` 前缀及方括号归一化。`REQUEST_CANCELLED` 返回空字符串，已有页面按非空文案展示错误。自定义直接桥接调用仍须取消并忽略主动取消，或使用上述 scope；没有新增设置或备份字段。
 
-`platformLibraries.test.cjs` / `platformFixesFrontend.test.cjs` 的装载器已接入本仓库真实 `libraryReadRequests.ts`。静态发现其缺失 helper 时的备用实现仍提供 `begin/cancel/cancelAll`，与真实 `run/cancel/pending` 接口不一致；完整仓库不会进入该分支，缺文件的旧快照兼容性尚未修复。
+`platformLibraries.test.cjs` / `platformFixesFrontend.test.cjs` 的装载器已接入本仓库真实 `libraryReadRequests.ts`。后续测试维护移除了接口不一致的备用实现，缺失真实模块会直接失败；插件缓存、滚动生命周期和插件库三份测试也已补入该依赖。Bilibili/电台离页测试验证取消桥接收到本次读取的 `requestToken`；淘汰页测试验证只恢复首批 80 首、保留总量与下一页游标、回到顶部且不重放旧分页。
 
-本次实际完成类型检查、Web 构建与 Capacitor 同步；未运行单元测试、浏览器或设备验证。测试文件合入不等于测试通过，本文不表示已完成真实账号、流量或性能验收。
+前端补丁合入阶段仅完成类型检查、Web 构建与 Capacitor 同步。2026-12-06 后续按用户要求在本机运行：前端行为 344、共享核心 16、插件契约 3、插件运行时 98（15 套，宿主 Node 26.4.0）、Android 原生单元测试 436（76 类），均通过且无跳过；类型、Web、Capacitor 同步及签名 Release 构建通过。运行时测试不等同嵌入式 Node 或设备验收；本轮未做浏览器、真机、真实账号、流量或性能验证，播放与自动缓存仍独立取流。

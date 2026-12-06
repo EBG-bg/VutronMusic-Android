@@ -83,6 +83,11 @@ final class PluginPlaylistCache {
             if (snapshotFiles(directory).length == 0) return List.of();
             List<JSONObject> headers = headers(directory, currentOwners(context));
             for (JSONObject header : headers) withCover(context, header, "coverLocalUri");
+            try { PluginPlaylistCovers.decorateCached(PluginPlaylistCovers.snapshot(context), headers); }
+            catch (Exception unavailable) {
+                Log.w(TAG, "Local playlist covers unavailable; keeping cached playlists");
+                for (JSONObject header : headers) header.put("coverLoadError", "COVER_READ_FAILED");
+            }
             return headers;
         } catch (Exception unavailable) {
             Log.w(TAG, "Cannot inspect offline playlist owners");

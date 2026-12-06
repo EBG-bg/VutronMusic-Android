@@ -8,54 +8,6 @@ const vue = require('vue')
 const root = path.resolve(__dirname, '../src')
 const plain = value => JSON.parse(JSON.stringify(value))
 
-function createFallbackLibraryReadRequests() {
-  let seq = 0
-  return {
-    isLibraryReadCancelled(error) {
-      if (!error) return false
-      const code = typeof error === 'string' ? error : error.code || error.message || ''
-      return String(code).includes('REQUEST_CANCELLED')
-    },
-    createLibraryReadScope(prefix = 'read') {
-      const active = new Map()
-      return {
-        begin(slot = 'default', onCancel) {
-          const prev = active.get(slot)
-          if (prev) {
-            prev.cancelled = true
-            try { prev.onCancel?.(prev.requestId) } catch {}
-          }
-          const token = {
-            requestId: `${prefix}:${slot}:${++seq}`,
-            cancelled: false,
-            onCancel,
-            isActive() { return !this.cancelled && active.get(slot) === this },
-            finish() { if (active.get(slot) === this) active.delete(slot) },
-          }
-          active.set(slot, token)
-          return token
-        },
-        cancel(slot) {
-          if (slot === undefined) {
-            for (const entry of active.values()) {
-              entry.cancelled = true
-              try { entry.onCancel?.(entry.requestId) } catch {}
-            }
-            active.clear()
-            return
-          }
-          const entry = active.get(slot)
-          if (!entry) return
-          entry.cancelled = true
-          active.delete(slot)
-          try { entry.onCancel?.(entry.requestId) } catch {}
-        },
-        cancelAll() { this.cancel() },
-      }
-    },
-  }
-}
-
 function load(relative, native = {}, plugins = {}, cache = new Map()) {
   const filename = path.join(root, relative)
   if (cache.has(filename)) return cache.get(filename).exports
@@ -73,9 +25,7 @@ function load(relative, native = {}, plugins = {}, cache = new Map()) {
     if (name.endsWith('/protocol')) return load('plugins/protocol.ts', native, plugins, cache)
     if (name.endsWith('/i18n')) return { translate: key => key }
     if (name.endsWith('/libraryReadRequests')) {
-      return fs.existsSync(path.join(root, 'platform/libraryReadRequests.ts'))
-        ? load('platform/libraryReadRequests.ts', native, plugins, cache)
-        : createFallbackLibraryReadRequests()
+      return load('platform/libraryReadRequests.ts', native, plugins, cache)
     }
     if (name.startsWith('.')) {
       const resolved = path.resolve(path.dirname(filename), name.endsWith('.ts') ? name : name + '.ts')
@@ -95,6 +45,7 @@ function load(relative, native = {}, plugins = {}, cache = new Map()) {
     DOMException: globalThis.DOMException,
     crypto: globalThis.crypto,
     performance: globalThis.performance,
+    window: { scrollY: 0, scrollTo() {} },
   })
   return module.exports
 }
@@ -198,4 +149,138 @@ test('Bilibili depends on its own source/account, drops old-account favourites a
   const previous = calls
   await assert.rejects(store.loadBilibiliFavorites(), /BILIBILI_OFFLINE/)
   assert.equal(calls, previous)
+})
+
+test('local cover edits synchronize Bilibili, generic detail, history and unmounted snapshots without stale reads undoing them', async () => {
+  const modules = new Map(), pending = deferred(), offline = vue.ref(false)
+  const plugin = { id: 'bilibili', name: 'Bilibili', type: 'library', enabled: true, accountScope: 'account-a', methods: ['userPlaylist', 'getPlaylistDetail', 'getPlaylistTracks'] }
+  const folder = () => ({ id: '11', name: 'Folder', pluginId: 'bilibili', picUrl: 'automatic', automaticPicUrl: 'automatic', coverAccountScope: 'account-a', sourceContext: { mediaId: '11' } })
+  let delayed = false, writes = 0, calls = 0
+  const bridge = {
+    listMusicPlugins: async () => ({ plugins: [plugin] }),
+    callMusicPlugin: async ({ method }) => {
+      calls++
+      if (method === 'getAccount') return { code: 200, loggedIn: false, user: null }
+      if (method === 'userPlaylist') return { code: 200, playlists: [folder()], hasMore: false }
+      if (delayed) return pending.promise
+      return { code: 200, data: { ...folder(), tracks: [{ id: 'song', name: 'Song', sourceContext: {} }], trackCount: 1 } }
+    },
+    setMusicPluginPlaylistCover: async ({ cover }) => { writes++; return { changed: true, cover, customCover: Boolean(cover) } }
+  }
+  const factory = load('plugins/usePluginLibrary.ts', {}, bridge, modules).usePluginLibrary
+  const scope = vue.effectScope(), api = scope.run(() => factory(vue.ref('bilibili'), vue.ref(false), bridge))
+  const biliScope = vue.effectScope(), bili = biliScope.run(() => load('stores/domains/bilibiliLibrary.ts', {}, bridge, modules).createBilibiliLibrary(offline, vue.ref(true), async () => {}))
+  await api.initialize(true); await api.open(api.rows.value[0], 'playlists')
+  await bili.refreshBilibiliSession(); await bili.loadBilibiliFavorites(); await bili.openBilibiliFavorite(bili.bilibiliFavorites.value[0])
+  delayed = true
+  const oldRead = api.open(api.detail.value, 'playlists'), readsBefore = calls
+  offline.value = true
+  await bili.setBilibiliFavoriteCover(bili.selectedBilibiliFavorite.value, 'data:image/jpeg;base64,fixture')
+  assert.equal(calls, readsBefore, 'A local edit does not fetch remote playlists')
+  assert.equal(api.detail.value.picUrl, 'data:image/jpeg;base64,fixture')
+  assert.equal(api.history.value[0].rows[0].picUrl, api.detail.value.picUrl)
+  assert.equal(bili.bilibiliFavorites.value[0].picUrl, api.detail.value.picUrl)
+  assert.equal(bili.bilibiliTracks.value[0].id, 'song')
+  pending.resolve({ code: 200, data: { ...folder(), tracks: [] } }); await oldRead
+  assert.equal(api.detail.value.customCover, true)
+  scope.stop()
+  await bili.setBilibiliFavoriteCover(bili.selectedBilibiliFavorite.value, '')
+  const restoredScope = vue.effectScope(), restored = restoredScope.run(() => factory(vue.ref('bilibili'), vue.ref(false), bridge))
+  await restored.initialize(true)
+  assert.equal(restored.restored.value, true)
+  assert.equal(restored.detail.value.picUrl, 'automatic')
+  assert.equal(restored.detail.value.customCover, false)
+  restored.back()
+  assert.equal(restored.rows.value[0].picUrl, 'automatic')
+  assert.equal(writes, 2)
+  const afterRestore = calls
+  load('plugins/protocol.ts', {}, bridge, modules).publishPlaylistCovers([
+    { pluginId: 'bilibili', accountScope: 'account-a', playlistId: '11', cover: 'restored-cover' },
+    { pluginId: 'bilibili', accountScope: 'another-account', playlistId: '11', cover: 'private-other-account' }
+  ])
+  assert.equal(restored.rows.value[0].picUrl, 'restored-cover')
+  assert.equal(bili.selectedBilibiliFavorite.value.picUrl, 'restored-cover')
+  assert.equal(calls, afterRestore, 'Restored covers update matching account pages without remote reads')
+  restoredScope.stop(); biliScope.stop()
+})
+
+test('failed cover writes preserve the visible cover and late old-account writes cannot repaint a new account', async () => {
+  const pending = deferred(), plugin = { id: 'example', enabled: true, type: 'library', name: 'Example', accountScope: 'old', methods: ['userPlaylist'] }
+  let fail = true, writes = 0
+  const bridge = {
+    listMusicPlugins: async () => ({ plugins: [{ ...plugin }] }),
+    callMusicPlugin: async () => ({ code: 200, playlists: [{ id: 'same', name: 'Folder', picUrl: plugin.accountScope, coverAccountScope: plugin.accountScope, sourceContext: {} }] }),
+    setMusicPluginPlaylistCover: async () => { writes++; if (fail) throw new Error('COVER_WRITE_FAILED'); return pending.promise }
+  }
+  const scope = vue.effectScope(), api = scope.run(() => load('plugins/usePluginLibrary.ts', {}, bridge).usePluginLibrary(vue.ref('example'), vue.ref(false), bridge))
+  await api.initialize()
+  const oldItem = api.rows.value[0]
+  await assert.rejects(api.setPlaylistCover(oldItem, 'manual'), /COVER_WRITE_FAILED/)
+  assert.equal(api.rows.value[0].picUrl, 'old'); assert.equal(api.busy.value, false)
+  fail = false
+  const writing = api.setPlaylistCover(oldItem, 'manual')
+  plugin.accountScope = 'new'; await api.initialize()
+  pending.resolve({ changed: true, cover: 'manual', customCover: true }); await writing
+  assert.equal(api.rows.value[0].picUrl, 'new')
+  await assert.rejects(api.setPlaylistCover(oldItem, 'manual'), /PLUGIN_ACCOUNT_CHANGED/)
+  assert.equal(writes, 2); scope.stop()
+})
+
+test('an empty playlist detail reuses its already-requested track page artwork and preserves paging context', async () => {
+  const methods = [], folder = { id: '1', name: 'Folder', picUrl: '', automaticPicUrl: '', sourceContext: { folder: true } }
+  const bridge = {
+    listMusicPlugins: async () => ({ plugins: [{ id: 'source', enabled: true, type: 'library', name: 'Source', accountScope: 'a', methods: ['userPlaylist', 'getPlaylistTracks'] }] }),
+    callMusicPlugin: async ({ method }) => {
+      methods.push(method)
+      if (method === 'userPlaylist') return { code: 200, playlists: [folder] }
+      if (method === 'getPlaylistDetail') return { code: 200, data: { ...folder, tracks: [], trackCount: 2, sourceContext: { cursor: 1 } } }
+      return { code: 200, data: [{ id: 1, name: 'No image', picUrl: 'http://localhost:41830/local-asset/default-cover?v=1', sourceContext: {} },
+        { id: 2, name: 'Song', picUrl: 'vutron://track', sourceContext: { image: 2 } }], sourceContext: { cursor: 2 }, hasMore: true }
+    }
+  }
+  const scope = vue.effectScope(), api = scope.run(() => load('plugins/usePluginLibrary.ts', {}, bridge).usePluginLibrary(vue.ref('source'), vue.ref(false), bridge))
+  await api.initialize(); await api.open(api.rows.value[0], 'playlists')
+  assert.deepEqual(methods, ['userPlaylist', 'getPlaylistDetail', 'getPlaylistTracks'])
+  assert.equal(api.detail.value.picUrl, 'vutron://track')
+  assert.equal(api.detail.value.coverSourceContext.image, 2)
+  assert.equal(api.context.value.cursor, 2)
+  assert.equal(api.history.value[0].rows[0].picUrl, 'vutron://track')
+  assert.equal(api.history.value[0].rows[0].sourceContext.folder, true)
+  scope.stop()
+})
+
+test('a committed mixed cover remains in directory and detail when the follow-up reload fails', async () => {
+  let reads = 0, request
+  const initial = { ...header('mixed:one'), coverUrl: 'automatic' }
+  const api = {
+    getMixedPlaylistTracks: async () => { if (reads++) throw new Error('refresh unavailable'); return { playlist: initial, tracks: [{ id: 1 }], hasMore: false } },
+    manageMixedPlaylist: async options => { request = plain(options); return { changed: true, playlist: { ...initial, revision: 2, coverUrl: 'manual', customCover: true } } }
+  }
+  const store = load('stores/domains/mixedLibrary.ts', api).createMixedLibrary(async () => {})
+  await store.openMixedPlaylist(initial.id)
+  const result = await store.setMixedPlaylistCover(store.selectedMixedPlaylist.value, 'manual')
+  assert.equal(result.changed, true)
+  assert.deepEqual(request, { action: 'edit', playlistId: initial.id, expectedRevision: 1, cover: 'manual' })
+  assert.equal(store.selectedMixedPlaylist.value.coverUrl, 'manual')
+  assert.equal(store.mixedPlaylists.value[0].coverUrl, 'manual')
+  assert.equal(store.mixedError.value, 'refresh unavailable')
+  assert.equal(store.mixedMutationBusy.value, false)
+})
+
+test('a committed remote deletion remains successful when cover cleanup and follow-up refresh fail', async () => {
+  let deleted = false, writes = 0
+  const bridge = {
+    listMusicPlugins: async () => ({ plugins: [{ id: 'source', enabled: true, type: 'library', name: 'Source', accountScope: 'a', methods: ['userPlaylist'] }] }),
+    callMusicPlugin: async ({ method }) => {
+      if (method === 'deletePlaylist') { writes++; deleted = true; return { code: 200, coverCleanupFailed: true } }
+      if (deleted) throw new Error('refresh unavailable')
+      return { code: 200, playlists: [{ id: '1', name: 'Folder', sourceContext: {} }] }
+    }
+  }
+  const scope = vue.effectScope(), api = scope.run(() => load('plugins/usePluginLibrary.ts', {}, bridge).usePluginLibrary(vue.ref('source'), vue.ref(false), bridge))
+  await api.initialize()
+  assert.equal(await api.mutate('deletePlaylist', { id: '1' }), true)
+  assert.equal(api.error.value, 'COVER_CLEANUP_FAILED')
+  assert.equal(api.busy.value, false); assert.equal(writes, 1)
+  scope.stop()
 })

@@ -160,6 +160,21 @@ test('native channel denial also prevents installation in a public frontend', as
   f.controller.disposeAppUpdates()
 })
 
+test('personal builds can choose preview and stable while download and installation stay disabled', async () => {
+  const f = fixture({ edition: 'personal', state: availableState() })
+  await f.controller.initializeAppUpdates()
+  assert.equal(f.controller.appUpdateChannelSupported, true)
+  assert.equal(f.controller.appUpdateInstallAllowed.value, false)
+  await f.controller.checkPreviewUpdates()
+  assert.equal(f.controller.appUpdateState.selectedChannel, 'preview')
+  await f.controller.checkStableReturn()
+  assert.equal(f.controller.appUpdateState.selectedChannel, 'stable')
+  await f.controller.updateApp()
+  assert.equal(f.count('downloadAppUpdate'), 0)
+  assert.equal(f.count('installAppUpdate'), 0)
+  f.controller.disposeAppUpdates()
+})
+
 test('local mode skips automatic startup, resume and opt-in checks while an explicit manual check works', async () => {
   const f = fixture({ localOnly: true, state: { autoCheck: true } })
   await f.controller.initializeAppUpdates()
