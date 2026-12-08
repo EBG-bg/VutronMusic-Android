@@ -329,7 +329,7 @@ const server = http.createServer((request, response) => {
                 if (!item || !item.url) return { code:404 };
                 const source = { ...item, headers: { ...(item.headers || {}) } };
                 const hostname = new URL(source.url).hostname;
-                if (hostname.endsWith('.bilivideo.com') || hostname === 'bilivideo.com' || hostname.endsWith('.akamaized.net')) source.headers.Referer = 'https://www.bilibili.com/';
+                if (['bilivideo.com', 'bilivideo.cn', 'bilivideo.net', 'akamaized.net', 'solseed.cn'].some(name => hostname === name || hostname.endsWith('.' + name))) source.headers.Referer = 'https://www.bilibili.com/';
                 return { code:200,url:'http://127.0.0.1:' + port + mediaGateway.register(source) };
               } finally { operation.cancelled = true; for (const scope of operation.scopes) cancel(scope); }
             } });
@@ -464,7 +464,7 @@ const server = http.createServer((request, response) => {
       // that upstream match.js used when checking the returned audio URL.
       const result = { ...item, headers: { ...(item.headers || {}) } };
       const host = new URL(result.url).hostname;
-      if (host.endsWith('.bilivideo.com') || host === 'bilivideo.com' || host.endsWith('.akamaized.net')) {
+      if (['bilivideo.com', 'bilivideo.cn', 'bilivideo.net', 'akamaized.net', 'solseed.cn'].some(name => host === name || host.endsWith('.' + name))) {
         result.headers.Referer = 'https://www.bilibili.com/';
       }
       stage = 'match-ready';
