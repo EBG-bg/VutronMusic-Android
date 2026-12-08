@@ -68,6 +68,19 @@ const canNetwork = computed(() => !props.localOnly || selected.value?.type === '
 const canExecute=computed(()=>canNetwork.value&&Boolean(selected.value?.enabled))
 let generation = 0, timer: ReturnType<typeof setTimeout> | undefined, alive = true
 function message(cause: unknown) { return cause instanceof Error ? cause.message : t('mobile.plugins.failed') }
+function logPathText(value: string) {
+  // The host already redacts URLs and credentials, but a plugin message can still
+  // carry an Android file path. Replace only a path that starts at a boundary and
+  // stop before trailing punctuation, so "./data/x" or "and/or/data" stays untouched.
+  return value.replace(/(^|[^A-Za-z0-9._~/-])(?:file:\/\/|\/(?:data|storage|sdcard|mnt)\/)[^\s"'(),;，。；、）】.:?!\]}>：！？]*(?:\.[^\s"'(),;，。；、）】.:?!\]}>：！？]+)*/g, '$1[path]')
+}
+function logLine(entry: unknown) {
+  if (!entry || typeof entry !== 'object') return logPathText(String(entry ?? ''))
+  const row = entry as { time?: unknown; event?: unknown; message?: unknown }
+  const text = typeof row.message === 'string' ? row.message : row.message === undefined || row.message === null ? '' : JSON.stringify(row.message)
+  const time = typeof row.time === 'number' && Number.isFinite(row.time) && row.time > 0 ? new Date(row.time).toLocaleString() : ''
+  return [time, typeof row.event === 'string' ? row.event : '', logPathText(text)].filter(Boolean).join(' · ')
+}
 async function refresh() {
   if (loading.value || !alive) return
   loading.value = true; error.value = ''
@@ -150,7 +163,7 @@ async function openDialog(plugin: MusicPlugin, nextMode: 'account' | 'instance' 
   if (nextMode === 'logs') {
     const token=generation
     busy.value = true
-    try { const result = await bridge.manageMusicPlugin({ action: 'logs', id: plugin.id }); if(token===generation)logs.value = Array.isArray(result.logs) ? result.logs.join('\n') : String(result.logs || '') }
+    try { const result = await bridge.manageMusicPlugin({ action: 'logs', id: plugin.id }); if(token===generation)logs.value = Array.isArray(result.logs) ? result.logs.map(logLine).join('\n') : logPathText(String(result.logs || '')) }
     catch (cause) { if(token===generation)error.value = message(cause) }
     finally { if(token===generation)busy.value = false }
   } else if (nextMode === 'account' && canNetwork.value && hasPluginMethod(plugin, 'getAccount')) {

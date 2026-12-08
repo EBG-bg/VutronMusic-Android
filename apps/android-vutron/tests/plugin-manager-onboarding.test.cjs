@@ -6,7 +6,7 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../sr
 const original=parse(fs.readFileSync(component,'utf8')).descriptor.scriptSetup.content
 const source=ts.createSourceFile(component,original,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS)
 const script=source.statements.filter(node=>!ts.isImportDeclaration(node)).map(node=>node.getFullText(source)).join('\n')
-const exposed='plugins,sourceGroups,canExecute,selected,mode,baseUrl,userName,password,cookie,checked,nextId,nextPanel,busy,error,notice,qrStatus,sourceState,sourceHint,mark,profileConfirmed,toggle,remove,importPlugin,setupNext,nextLabel,checkSource,openDialog,saveAddress,submit,logout,createQr,close,refresh'
+const exposed='plugins,sourceGroups,canExecute,selected,mode,baseUrl,userName,password,cookie,checked,nextId,nextPanel,busy,error,notice,qrStatus,sourceState,sourceHint,mark,profileConfirmed,toggle,remove,importPlugin,setupNext,nextLabel,checkSource,openDialog,saveAddress,submit,logout,createQr,close,refresh,logs'
 function fixture(overrides={}){
  const calls=[],events=[],props={localOnly:false},data={plugins:[],catalog:[]},timers=[]
  const bridge={
@@ -73,4 +73,12 @@ test('a disabled source can save its address offline without executing plugin co
 })
 test('provided rows reset only after confirmation; switching on does not call plugin code',async()=>{
  const s=fixture(),p=plugin({enabled:false}),instance=plugin({id:'server:other',baseId:'server',builtIn:false});s.data.plugins=[p,instance];await s.api.toggle(p);assert.equal(p.enabled,true);assert.equal(s.calls[0].action,'enable');await s.api.remove(p);assert.equal(s.calls[1].action,'reset');assert.equal(p.enabled,false);assert.equal(s.data.plugins.length,2);assert.equal(instance.enabled,true)
+})
+
+test('runtime log entries render time, level and message without object placeholders or over-redacted text',async()=>{
+ const logs=[{time:1796730000000,event:'request-error',message:'getPlayUrl: HTTP 403'},'Safe runtime event',{time:1796730060000,event:'log',message:'相对路径 ./data/x 与 and/or/data/thing，本机 /data/user/0/io.github.vutronmusic.personal/files/a.js。'},'缓存 /storage/emulated/0/Download/a.flac 已过期','file:///storage/emulated/0/Music/a.flac','文件/data/user/0/x：读取失败','error at /data/x: denied']
+ const s=fixture({manageMusicPlugin:async()=>({logs})}),p=plugin({id:'bilibili',type:'library',methods:[]});await s.api.openDialog(p,'logs');const lines=s.api.logs.value.split('\n')
+ assert.equal(lines.length,7);assert.doesNotMatch(s.api.logs.value,/\[object Object\]/);assert.match(lines[0],/\d{1,2}:\d{2}:\d{2}/);assert.equal(lines[0].endsWith(' · request-error · getPlayUrl: HTTP 403'),true)
+ assert.equal(lines[1],'Safe runtime event');assert.equal(lines[2].endsWith(' · log · 相对路径 ./data/x 与 and/or/data/thing，本机 [path]。'),true);assert.doesNotMatch(lines[2],/io\.github|files\/a\.js/);assert.equal(lines[3],'缓存 [path] 已过期');assert.equal(lines[4],'[path]');assert.equal(lines[5],'文件[path]：读取失败');assert.equal(lines[6],'error at [path]: denied')
+ const empty=fixture({manageMusicPlugin:async()=>({logs:[]})});await empty.api.openDialog(p,'logs');assert.equal(empty.api.logs.value,'')
 })
