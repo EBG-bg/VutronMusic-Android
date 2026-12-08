@@ -186,7 +186,7 @@ exports.getTrackDetail = async (params = {}) => {
 }
 function audioUrl(value) {
   const url = new URL(value)
-  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.hash || !['bilivideo.com', 'bilivideo.cn', 'bilivideo.net', 'akamaized.net'].some(host => url.hostname === host || url.hostname.endsWith('.' + host))) fail('BILIBILI_MEDIA_HOST')
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.hash || !['bilivideo.com', 'bilivideo.cn', 'bilivideo.net', 'akamaized.net', 'solseed.cn'].some(host => url.hostname === host || url.hostname.endsWith('.' + host))) fail('BILIBILI_MEDIA_HOST')
   url.protocol = 'https:'
   return url.toString()
 }
@@ -204,9 +204,11 @@ exports.songUrl = async (params = {}) => {
     .sort((a, b) => Number(b.bandwidth || 0) - Number(a.bandwidth || 0))[0]
   if (!audio) fail('BILIBILI_AUDIO_UNAVAILABLE')
   // Prefer conventional CDNs over peer-delivered mcdn/PCDN endpoints, which often stall outside the web player.
-  const urls = [...new Set([audio.baseUrl || audio.base_url, ...(audio.backupUrl || audio.backup_url || [])].filter(Boolean).map(audioUrl))]
+  // A rejected host must not discard the whole track: keep every accepted candidate and fail only when none remain.
+  const candidates = [audio.baseUrl || audio.base_url, ...(audio.backupUrl || audio.backup_url || [])].filter(Boolean)
+  const urls = [...new Set(candidates.map(url => { try { return audioUrl(url) } catch { return '' } }).filter(Boolean))]
     .sort((a, b) => Number(new URL(a).hostname.endsWith('.mcdn.bilivideo.cn')) - Number(new URL(b).hostname.endsWith('.mcdn.bilivideo.cn'))).slice(0, 3)
-  if (!urls.length) fail('BILIBILI_AUDIO_UNAVAILABLE')
+  if (!urls.length) fail(candidates.length ? 'BILIBILI_MEDIA_HOST' : 'BILIBILI_AUDIO_UNAVAILABLE')
   return { code: 200, data: { url: urls.map(url => 'vutron://get-plugin-asset?type=stream&bvid=' + bvid + '&url=' + encodeURIComponent(url)), replayGain: -14, peak: 1 } }
 }
 exports.getStream = async (params = {}) => {
