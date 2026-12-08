@@ -161,6 +161,7 @@ public final class AndroidPlaybackService extends Service {
     private final ExecutorService urlWorker = Executors.newFixedThreadPool(2);
     private final ExecutorService artworkWorker = Executors.newSingleThreadExecutor();
     private final PlaybackPublication publication = new PlaybackPublication();
+    private LiveLyricNotification liveLyrics;
     private final Runnable progressTicker = new Runnable() {
         @Override public void run() {
             if (destroyed) return;
@@ -200,6 +201,13 @@ public final class AndroidPlaybackService extends Service {
     static boolean isActive() {
         AndroidPlaybackService service = activeInstance;
         return service != null && !service.destroyed;
+    }
+
+    /** Re-publishes playback state so the live lyric chip follows a settings change immediately. */
+    static void refreshLiveLyrics() {
+        AndroidPlaybackService service = activeInstance;
+        if (service == null || service.destroyed || service.progressHandler == null) return;
+        service.progressHandler.post(service::publish);
     }
 
     static void enforceLocalOnly() {
@@ -609,6 +617,10 @@ public final class AndroidPlaybackService extends Service {
         super.onCreate();
         activeInstance = this;
         progressHandler = new Handler(Looper.getMainLooper());
+        liveLyrics = new LiveLyricNotification(this, () -> {
+            try { return playerPrepared ? relativePosition() : 0L; }
+            catch (IllegalStateException expired) { return 0L; }
+        });
         sleepPlan = readSleepPlan(this);
         try {
             connectivity = new MusicConnectivity(this, () -> {
@@ -1821,6 +1833,9 @@ public final class AndroidPlaybackService extends Service {
         if ((trackId > 0 || playing || player != null || urlLookupPending)
                 && publication.notificationChanged(playing || urlLookupPending, playing || desiredPlayback))
             getSystemService(NotificationManager.class).notify(NOTIFICATION_ID, notification());
+        if (liveLyrics != null)
+            liveLyrics.onPlaybackChanged(playing && playerPrepared && !waitingForAudio() && !seeking && !urlLookupPending,
+                    trackId, trackMetadata, artist);
     }
 
     private Notification notification() {
@@ -1970,6 +1985,7 @@ public final class AndroidPlaybackService extends Service {
         if (connectivity != null) connectivity.close();
         connectivity = null;
         if (progressHandler != null) progressHandler.removeCallbacks(progressTicker);
+        if (liveLyrics != null) liveLyrics.release();
         persistPosition();
         stopPlayback();
         pluginPreparation.close();

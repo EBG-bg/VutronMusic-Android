@@ -15,7 +15,7 @@ final class LibraryBackup {
     static final int MAX_BYTES = 8 * 1024 * 1024;
     static final int MAX_STORE_BYTES = 64 * 1024 * 1024;
     private static final String[] PREFS = {"lyric_overlay", "playback_volume", "audio_cache_settings", "artwork_cache_settings", "audio_sources", "vutron_playback", "playback_tuning", "mobile_app_updates"};
-    private static final Set<String> LYRIC_BOOLEANS = new HashSet<>(Arrays.asList("locked", "touch_passthrough_priority", "translation", "wifi_validation", "next_line", "estimated_word_timing", "shadow_enabled", "reduced_motion"));
+    private static final Set<String> LYRIC_BOOLEANS = new HashSet<>(Arrays.asList("locked", "touch_passthrough_priority", "translation", "wifi_validation", "next_line", "estimated_word_timing", "live_lyrics", "shadow_enabled", "reduced_motion"));
     private static final Set<String> LYRIC_INTS = new HashSet<>(Arrays.asList("font_size", "played_color", "unplayed_color", "background_color", "shadow_color", "shadow_radius"));
     private LibraryBackup() { }
     private static File file(Context c) { return new File(c.getFilesDir(), "restored-playlists.json"); }
@@ -487,6 +487,7 @@ final class LibraryBackup {
                 ArtworkCache.trimRestoredCapacity(c, restoredArtworkCapacity);
         }
         AndroidLyricOverlayService.refreshSettings();
+        AndroidPlaybackService.refreshLiveLyrics();
         AndroidPlaybackService.onVolumeSettingsChanged(c);
         AndroidPlaybackService.onPlaybackTuningChanged(c, () -> {});
         return receipt;

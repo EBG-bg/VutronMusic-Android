@@ -2304,6 +2304,7 @@ public final class VutronMusicPlugin extends Plugin {
                 .put("shadowEnabled", LyricOverlaySettings.shadowEnabled(context))
                 .put("shadowRadius", LyricOverlaySettings.shadowRadius(context))
                 .put("touchPassthroughPriority", LyricOverlaySettings.touchPassthroughPriority(context))
+                .put("liveLyrics", LyricOverlaySettings.liveLyrics(context))
                 .put("temporaryHidden", AndroidLyricOverlayService.temporaryHiddenRemainingMs(context) > 0)
                 .put("temporaryHiddenRemainingMs", AndroidLyricOverlayService.temporaryHiddenRemainingMs(context))
                 .put("currentLyricOffsetMs", LyricOverlaySettings.lyricOffsetMs(context, current))
@@ -2329,7 +2330,9 @@ public final class VutronMusicPlugin extends Plugin {
         if (values.has("shadowEnabled")) LyricOverlaySettings.shadowEnabled(context, values.optBoolean("shadowEnabled"));
         if (values.has("shadowRadius")) LyricOverlaySettings.shadowRadius(context, values.optInt("shadowRadius"));
         if (values.has("touchPassthroughPriority")) LyricOverlaySettings.touchPassthroughPriority(context, values.optBoolean("touchPassthroughPriority"));
+        if (values.has("liveLyrics")) LyricOverlaySettings.liveLyrics(context, values.optBoolean("liveLyrics"));
         AndroidLyricOverlayService.refreshSettings();
+        AndroidPlaybackService.refreshLiveLyrics();
     }
 
     @PluginMethod

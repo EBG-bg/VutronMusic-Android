@@ -91,6 +91,20 @@ public class LibraryBackupTest {
         }
     }
 
+    @Test public void liveLyricsPreferenceSurvivesExportAndRestore() throws Exception {
+        JSONObject preferences = new JSONObject().put("lyric_overlay", new JSONObject()
+                .put("live_lyrics", true).put("next_line", false).put("unknown_live_flag", true));
+        JSONObject exported = LibraryBackup.exportPreferences(preferences, false);
+        JSONObject source = backup(new JSONArray()).put("settings", exported);
+        LibraryBackup.RestorePlan plan = LibraryBackup.planRestore(new JSONObject().put("collections", new JSONArray()), source);
+        JSONObject restored = plan.safe.getJSONObject("settings").getJSONObject("lyric_overlay");
+        assertTrue(restored.getBoolean("live_lyrics"));
+        assertFalse(restored.getBoolean("next_line"));
+        assertFalse(restored.has("unknown_live_flag"));
+        JSONObject invalid = LibraryBackup.safePreferences(new JSONObject().put("lyric_overlay", new JSONObject().put("live_lyrics", "true")));
+        assertFalse(invalid.getJSONObject("lyric_overlay").has("live_lyrics"));
+    }
+
     @Test public void legacyOverlayMotionRestoresToBothSidesAndOverridesAnExistingNewPreference() throws Exception {
         for (boolean reduced : new boolean[]{false, true}) {
             JSONObject source = backup(new JSONArray()).put("settings", new JSONObject().put("lyric_overlay",

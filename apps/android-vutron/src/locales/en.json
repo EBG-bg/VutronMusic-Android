@@ -315,6 +315,8 @@
     "validateLyrics": "Validate cached lyrics automatically on Wi-Fi",
     "estimateLyrics": "Estimate word timing when original timing is unavailable",
     "estimateHint": "For standard lyrics without per-word timestamps, estimates timing across each line (pauses or held notes may drift; original word-timed lyrics always win). Applies to both in-app and floating lyrics.",
+    "liveLyricsChip": "Live lyrics chip",
+    "liveLyricsChipHint": "Shows the current lyric in the status bar live update chip on Android 16 and later; takes effect immediately during playback.",
     "lyricColors": "Lyric colors and background",
     "lyricColorsHint": "Expand to adjust colors and opacity",
     "fontSize": "Lyric size",

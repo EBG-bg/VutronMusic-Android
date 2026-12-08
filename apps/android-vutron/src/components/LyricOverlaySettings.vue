@@ -17,6 +17,8 @@ const store = useAndroidShellStore()
           <label class="settings-detail"><span>{{ $t('mobile.settingsUi.validateLyrics') }}</span><input type="checkbox" :checked="store.overlaySettings.wifiValidation" @change="store.updateOverlayField('wifiValidation', ($event.target as HTMLInputElement).checked)" /></label>
           <label class="settings-detail"><span>{{ $t('mobile.settingsUi.estimateLyrics') }}</span><input type="checkbox" :checked="store.overlaySettings.estimatedWordTiming" @change="store.updateOverlayField('estimatedWordTiming', ($event.target as HTMLInputElement).checked)" /></label>
           <p class="setting-note">{{ $t('mobile.settingsUi.estimateHint') }}</p>
+          <label class="settings-detail"><span>{{ $t('mobile.settingsUi.liveLyricsChip') }}</span><input type="checkbox" :checked="store.overlaySettings.liveLyrics" @change="store.updateOverlayField('liveLyrics', ($event.target as HTMLInputElement).checked)" /></label>
+          <p class="setting-note">{{ $t('mobile.settingsUi.liveLyricsChipHint') }}</p>
           <h4 class="overlay-group">{{ $t('mobile.mobile150.display') }}</h4>
           <CollapsibleSettingsCard section-id="lyric-colors" :title="$t('mobile.settingsUi.lyricColors')" :subtitle="$t('mobile.settingsUi.lyricColorsHint')" :remember="false">
             <LyricColorPicker :settings="store.overlaySettings" @change="(key, value) => store.updateOverlayField(key, value)" @commit="store.flushLiveSettings()" />

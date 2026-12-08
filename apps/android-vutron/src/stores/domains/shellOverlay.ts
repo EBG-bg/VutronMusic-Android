@@ -35,7 +35,7 @@ export function createShellOverlay(options: ShellOverlayOptions) {
   // --- Overlay settings state -----------------------------------------------
 
   const overlaySettings = ref<VutronLyricOverlaySettings>({
-    enabled: false, locked: false, translation: true, nextLine: true, wifiValidation: true, estimatedWordTiming: false,
+    enabled: false, locked: false, translation: true, nextLine: true, wifiValidation: true, estimatedWordTiming: false, liveLyrics: false,
     fontSize: 22, playedColor: 0xff37cf88, unplayedColor: 0xffd2d2d2,
     backgroundColor: 0xff181920, shadowColor: 0x99000000, shadowEnabled: true,
     shadowRadius: 2, touchPassthroughPriority: true, permissionGranted: false,

@@ -315,6 +315,8 @@
     "validateLyrics": "Wi-Fi 下自动校验歌词缓存",
     "estimateLyrics": "无原始逐字时估算逐字歌词",
     "estimateHint": "普通 LRC 歌词没有逐字时间，开启后会按整句时长大致估算进度（遇到停顿或拖长音可能有偏差；有真实逐字歌词时不受影响）。同时对应用内和桌面歌词生效。",
+    "liveLyricsChip": "实况歌词胶囊",
+    "liveLyricsChipHint": "在 Android 16 及以上的状态栏实况通知胶囊中显示当前歌词，播放时立即生效。",
     "lyricColors": "歌词调色与背景",
     "lyricColorsHint": "展开后调整颜色与透明度",
     "fontSize": "歌词大小",
