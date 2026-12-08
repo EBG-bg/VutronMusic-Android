@@ -120,6 +120,14 @@ dns.lookup=(hostname,options,callback)=>hostname==='fsmobile.kugou.com'
     assert.equal((await request({action:'policy',allowNetwork:true})).code,200);
     assert.equal((await request({action:'configure',id:'kugou',baseUrl})).code,200);
     assert.equal((await registerKugou(kugouMedia)).watchStartFailure,undefined,'Custom KuGou servers do not use this watch');
+    assert.equal((await request({action:'enable',id:'bilibili'})).code,200);
+    const biliPath=async url=>(await request({action:'resolveMedia',id:'bilibili',allowNetwork:true,media:{url}})).path;
+    assert.match(await biliPath('https://upos-sz-mirrorcos.bilivideo.com/a.m4s'),/^\/plugin-media\/[a-f0-9]{48}$/);
+    const biliMedia=await biliPath('https://upos-lcdn-cqgl01.solseed.cn/a.m4s');
+    assert.match(biliMedia,/^\/plugin-media\/[a-f0-9]{48}$/,'A local CDN host keeps the revocable private stream');
+    assert.match(await biliPath('https://example.com/a.m4s'),/^\/media\/[a-f0-9]{48}$/,'A non-bilibili host still uses the generic gateway');
+    assert.equal((await request({action:'disable',id:'bilibili'})).code,200);
+    assert.equal((await fetch(origin+biliMedia)).status,404,'Disabling the source revokes its private stream');
     assert.equal(fs.readFileSync(path.join(directory,'runtime.log'),'utf8').includes('matcher-loaded'),false,
       'Plugin libraries and media registration do not initialize the fallback matcher');
   } finally {
