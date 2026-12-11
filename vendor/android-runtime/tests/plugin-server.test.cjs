@@ -120,6 +120,14 @@ dns.lookup=(hostname,options,callback)=>hostname==='fsmobile.kugou.com'
     assert.equal((await request({action:'policy',allowNetwork:true})).code,200);
     assert.equal((await request({action:'configure',id:'kugou',baseUrl})).code,200);
     assert.equal((await registerKugou(kugouMedia)).watchStartFailure,undefined,'Custom KuGou servers do not use this watch');
+    assert.equal((await request({action:'enable',id:'bilibili'})).code,200);
+    const biliPath=async url=>(await request({action:'resolveMedia',id:'bilibili',allowNetwork:true,media:{url}})).path;
+    assert.match(await biliPath('https://upos-sz-mirrorcos.bilivideo.com/a.m4s'),/^\/plugin-media\/[a-f0-9]{48}$/);
+    const biliMedia=await biliPath('https://upos-lcdn-cqgl01.solseed.cn/a.m4s');
+    assert.match(biliMedia,/^\/plugin-media\/[a-f0-9]{48}$/,'A local CDN host keeps the revocable private stream');
+    assert.match(await biliPath('https://example.com/a.m4s'),/^\/media\/[a-f0-9]{48}$/,'A non-bilibili host still uses the generic gateway');
+    assert.equal((await request({action:'disable',id:'bilibili'})).code,200);
+    assert.equal((await fetch(origin+biliMedia)).status,404,'Disabling the source revokes its private stream');
     assert.equal(fs.readFileSync(path.join(directory,'runtime.log'),'utf8').includes('matcher-loaded'),false,
       'Plugin libraries and media registration do not initialize the fallback matcher');
   } finally {
@@ -164,6 +172,51 @@ return original.apply(this,arguments)};`);
     assert.equal(fs.readFileSync(trace,'utf8'),'loaded\n');
     const events=fs.readFileSync(path.join(directory,'runtime.log'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
     assert.equal(events.filter(row=>row.event==='matcher-loaded').length,1);
+  }finally{
+    const exited=new Promise(resolve=>child.once('exit',resolve));
+    if(child.exitCode===null){child.kill();await exited}
+    fs.rmSync(directory,{recursive:true,force:true,maxRetries:5,retryDelay:50});
+  }
+});
+
+test('bilibili CDN hosts keep the required Referer on the matcher route', {timeout:15000}, async()=>{
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'vutron-bilibili-referer-'));
+  const runtime=path.resolve(__dirname,'../src/main/assets/sources-runtime');
+  const matcher=require.resolve('@unblockneteasemusic/server',{paths:[runtime]});
+  const requestPath=path.resolve(path.dirname(matcher),'../request.js');
+  const hosts={'1':'upos-sz-mirrorcos.bilivideo.com','2':'upos-hz-mirrorakam.akamaized.net',
+    '3':'upos-lcdn-cqgl01.solseed.cn','4':'xy.mcdn.bilivideo.cn','5':'upos-sz-mirrorhw.bilivideo.net',
+    '6':'solseed.cn','7':'example.com'};
+  const preload=path.join(directory,'matcher-fixture.cjs');
+  fs.writeFileSync(preload, [
+    "const Module=require('node:module'),original=Module._load;",
+    'const matcher=' + JSON.stringify(matcher) + ',request=' + JSON.stringify(requestPath) + ',hosts=' + JSON.stringify(hosts) + ';',
+    'Module._load=function(name,parent,main){',
+    '  const file=Module._resolveFilename(name,parent,main);',
+    "  if(file===matcher&&!Module._cache[file]){original.apply(this,arguments);Module._cache[file].exports=async id=>({url:'https://'+(hosts[String(id)]||'example.com')+'/audio.m4s',br:320000})}",
+    "  if(file===request&&!Module._cache[file]){original.apply(this,arguments);Module._cache[file].exports=async()=>({headers:{},json:async()=>({songs:[{name:'Song',artists:[{name:'Artist'}],album:'Album',duration:200000}]})})}",
+    '  return original.apply(this,arguments)',
+    '};'
+  ].join('\n'));
+  const port=await runtimePort(), origin='http://127.0.0.1:'+port, token='c'.repeat(64);
+  const child=spawn(process.execPath,['--require',preload,path.join(runtime,'server.js'),String(port),token,path.join(directory,'runtime.log')],{stdio:['ignore','ignore','pipe']});
+  let diagnostic='';child.stderr.on('data',chunk=>diagnostic=(diagnostic+String(chunk)).slice(-2000));
+  try{
+    let ready=false;
+    for(let attempt=0;attempt<100;attempt++){
+      try{ready=(await fetch(origin+'/health',{headers:{Authorization:'Bearer '+token}})).ok}catch{}
+      if(ready)break;
+      if(child.exitCode!==null)throw new Error('Runtime exited: '+diagnostic);
+      await new Promise(resolve=>setTimeout(resolve,25));
+    }
+    assert.equal(ready,true,diagnostic);
+    const song=async id=>(await fetch(origin+'/song?id='+id+'&source=pyncmd',{headers:{Authorization:'Bearer '+token}})).json();
+    for(const [id,expected] of [['1',true],['2',true],['3',true],['4',true],['5',true],['6',true],['7',false]]){
+      const value=await song(id);
+      assert.equal(value.code,200,'song '+id+' returned '+JSON.stringify(value));
+      assert.equal(new URL(value.data.url).hostname,hosts[id]);
+      assert.equal(value.data.headers.Referer,expected?'https://www.bilibili.com/':undefined,'song '+id+' host '+hosts[id]);
+    }
   }finally{
     const exited=new Promise(resolve=>child.once('exit',resolve));
     if(child.exitCode===null){child.kill();await exited}
