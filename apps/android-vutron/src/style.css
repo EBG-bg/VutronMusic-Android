@@ -1227,6 +1227,9 @@ label:has(> input[type='checkbox']) { min-height: 44px; }
 .cover-play .original-icon { font-size: 11px; }
 .play-all-button .original-icon { font-size: 15px; margin-right: 5px; }
 .settings-icon .original-icon, .shortcut-icon .original-icon { font-size: 19px; }
+/* explore.svg pads its 40px box by ~18%, so at the shared 19px em its ink is
+   12.5px where the other section glyphs paint 16-19px next to the title. */
+.settings-collapse > summary .settings-icon [data-original-icon='explore'] { font-size: 26px; }
 .cover-fallback .original-icon, .home-cover > .original-icon { font-size: 32px; }
 .home-track-fallback .original-icon, .entity-fallback .original-icon, .mini-cover-fallback .original-icon { font-size: 22px; }
 .original-cover-placeholder { width: 100%; height: 100%; display: block; object-fit: contain; }
