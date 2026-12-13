@@ -82,3 +82,53 @@ test('runtime log entries render time, level and message without object placehol
  assert.equal(lines[1],'Safe runtime event');assert.equal(lines[2].endsWith(' · log · 相对路径 ./data/x 与 and/or/data/thing，本机 [path]。'),true);assert.doesNotMatch(lines[2],/io\.github|files\/a\.js/);assert.equal(lines[3],'缓存 [path] 已过期');assert.equal(lines[4],'[path]');assert.equal(lines[5],'文件[path]：读取失败');assert.equal(lines[6],'error at [path]: denied')
  const empty=fixture({manageMusicPlugin:async()=>({logs:[]})});await empty.api.openDialog(p,'logs');assert.equal(empty.api.logs.value,'')
 })
+
+test('single and legacy log values retain context and redact Android paths in all displayed fields', async () => {
+ const s = fixture(), p = plugin()
+ const read = async logs => {
+  s.bridge.manageMusicPlugin = async () => ({ logs })
+  await s.api.openDialog(p, 'logs')
+  return s.api.logs.value
+ }
+ assert.equal(await read({ time: 1e30, event: 'open /mnt/cache/x', message: { path: '/data/user/0/a.js', code: 403 } }),
+  'open [path] · {"path":"[path]","code":403}')
+ assert.equal(await read('FILE:///sdcard/a.flac, see ../data/a and x/data/b.'), '[path], see ../data/a and x/data/b.')
+ assert.equal(await read('open "/storage/emulated/0/My Music/Album (1)/song.flac": denied'), 'open "[path]": denied')
+ assert.equal(await read({ message: { file: 'file:///sdcard/My Music/song.mp3', status: 'ok' } }), '{"file":"[path]","status":"ok"}')
+ assert.equal(await read([null, {}, 'old', { event: 'log', message: false }]), 'old\nlog · false')
+ assert.equal(await read(undefined), '')
+})
+
+test('closing or switching log panels clears previous entries and isolates failures and late replies', async () => {
+ const pending = []
+ const { api } = fixture({ manageMusicPlugin: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) })
+ const open = id => api.openDialog(plugin({ id }), 'logs')
+ const first = open('first')
+ pending[0].resolve({ logs: ['from first'] })
+ await first
+ assert.equal(api.logs.value, 'from first')
+ const failed = open('second')
+ assert.equal(api.logs.value, '')
+ pending[1].reject(new Error('open /storage/emulated/0/cache/a.log: denied'))
+ await failed
+ assert.equal(api.error.value, 'open [path]: denied')
+ assert.equal(api.logs.value, '')
+ const stale = open('first')
+ const current = open('second')
+ pending[2].resolve({ logs: ['stale'] })
+ await stale
+ assert.equal(api.busy.value, true)
+ assert.equal(api.logs.value, '')
+ pending[3].resolve({ logs: ['current'] })
+ await current
+ assert.equal(api.logs.value, 'current')
+ api.close()
+ assert.equal(api.logs.value, '')
+ const closed = open('first')
+ api.close()
+ pending[4].reject(new Error('late error'))
+ await closed
+ assert.equal(api.busy.value, false)
+ assert.equal(api.error.value, '')
+ assert.equal(api.logs.value, '')
+})

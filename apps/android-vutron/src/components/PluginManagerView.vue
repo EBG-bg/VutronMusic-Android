@@ -68,18 +68,18 @@ const canNetwork = computed(() => !props.localOnly || selected.value?.type === '
 const canExecute=computed(()=>canNetwork.value&&Boolean(selected.value?.enabled))
 let generation = 0, timer: ReturnType<typeof setTimeout> | undefined, alive = true
 function message(cause: unknown) { return cause instanceof Error ? cause.message : t('mobile.plugins.failed') }
-function logPathText(value: string) {
-  // The host already redacts URLs and credentials, but a plugin message can still
-  // carry an Android file path. Replace only a path that starts at a boundary and
-  // stop before trailing punctuation, so "./data/x" or "and/or/data" stays untouched.
-  return value.replace(/(^|[^A-Za-z0-9._~/-])(?:file:\/\/|\/(?:data|storage|sdcard|mnt)\/)[^\s"'(),;，。；、）】.:?!\]}>：！？]*(?:\.[^\s"'(),;，。；、）】.:?!\]}>：！？]+)*/g, '$1[path]')
+function redactLogPaths(text: string) {
+  // Quoted filenames can contain spaces and punctuation, including in JSON messages.
+  return text.replace(/(["'])(?:file:\/\/|\/(?:data|storage|sdcard|mnt)\/)[^\r\n]*?\1/gi, '$1[path]$1')
+    .replace(/(^|[^a-z0-9._~/-])(?:file:\/\/|\/(?:data|storage|sdcard|mnt)\/)[^\s"'(),;，。；、）】.:?!\]}>：！？]*(?:\.[^\s"'(),;，。；、）】.:?!\]}>：！？]+)*/gi, '$1[path]')
 }
-function logLine(entry: unknown) {
-  if (!entry || typeof entry !== 'object') return logPathText(String(entry ?? ''))
-  const row = entry as { time?: unknown; event?: unknown; message?: unknown }
-  const text = typeof row.message === 'string' ? row.message : row.message === undefined || row.message === null ? '' : JSON.stringify(row.message)
-  const time = typeof row.time === 'number' && Number.isFinite(row.time) && row.time > 0 ? new Date(row.time).toLocaleString() : ''
-  return [time, typeof row.event === 'string' ? row.event : '', logPathText(text)].filter(Boolean).join(' · ')
+function formatLogEntry(entry: unknown) {
+  if (!entry || typeof entry !== 'object') return redactLogPaths(String(entry ?? ''))
+  const { time, event, message } = entry as { time?: unknown; event?: unknown; message?: unknown }
+  const date = typeof time === 'number' && time > 0 ? new Date(time) : null
+  const timestamp = date && Number.isFinite(date.getTime()) ? date.toLocaleString() : ''
+  const text = typeof message === 'string' ? message : message == null ? '' : JSON.stringify(message)
+  return redactLogPaths([timestamp, typeof event === 'string' ? event : '', text].filter(Boolean).join(' · '))
 }
 async function refresh() {
   if (loading.value || !alive) return
@@ -89,7 +89,7 @@ async function refresh() {
   finally { loading.value = false }
 }
 function stopQr() { ++generation; clearTimeout(timer); timer = undefined }
-function close() { stopQr(); busy.value=false;mode.value = undefined; selected.value = undefined; password.value = ''; cookie.value = ''; qrImage.value = ''; qrUrl.value = ''; qrStatus.value = ''; error.value = '' }
+function close() { stopQr(); busy.value=false;mode.value = undefined; selected.value = undefined; password.value = ''; cookie.value = ''; qrImage.value = ''; qrUrl.value = ''; qrStatus.value = ''; error.value = ''; logs.value = '' }
 function handleBack() { if (!mode.value) return false; close(); return true }
 defineExpose({ handleBack, refresh })
 useModalFocus(panel, { close, enabled: () => Boolean(mode.value) && !actionDialog.value })
@@ -163,8 +163,12 @@ async function openDialog(plugin: MusicPlugin, nextMode: 'account' | 'instance' 
   if (nextMode === 'logs') {
     const token=generation
     busy.value = true
-    try { const result = await bridge.manageMusicPlugin({ action: 'logs', id: plugin.id }); if(token===generation)logs.value = Array.isArray(result.logs) ? result.logs.map(logLine).join('\n') : logPathText(String(result.logs || '')) }
-    catch (cause) { if(token===generation)error.value = message(cause) }
+    try {
+      const result = await bridge.manageMusicPlugin({ action: 'logs', id: plugin.id })
+      if (token !== generation) return
+      const entries = Array.isArray(result.logs) ? result.logs : [result.logs]
+      logs.value = entries.map(formatLogEntry).filter(Boolean).join('\n')
+    } catch (cause) { if (token === generation) error.value = redactLogPaths(message(cause)) }
     finally { if(token===generation)busy.value = false }
   } else if (nextMode === 'account' && canNetwork.value && hasPluginMethod(plugin, 'getAccount')) {
     const token = generation,initialAddress=baseUrl.value,initialUser=userName.value
