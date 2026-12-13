@@ -126,12 +126,17 @@ test('favourite paging is 20 items and multipart expansion keeps P-specific stab
     [[bvid + ':p1', 100000, '31'], [bvid + ':p2', 200000, '32']])
 })
 
-test('audio resolution selects AAC for the requested P and CDN requests never receive account cookies', async () => {
-  const f = fixture({ userId: '123', cookie: 'SESSDATA=test-session' })
+function playbackFixture(account) {
+  const f = fixture(account)
   f.reply('/x/web-interface/nav', { wbi_img: {
     img_url: 'https://i0.hdslb.com/bfs/wbi/' + 'a'.repeat(32) + '.png',
     sub_url: 'https://i0.hdslb.com/bfs/wbi/' + 'b'.repeat(32) + '.png'
   } })
+  return f
+}
+
+test('audio resolution selects AAC for the requested P and CDN requests never receive account cookies', async () => {
+  const f = playbackFixture({ userId: '123', cookie: 'SESSDATA=test-session' })
   f.reply('/x/player/wbi/playurl', { dash: { audio: [
     { codecs: 'ec-3', mimeType: 'audio/mp4', bandwidth: 500000, baseUrl: 'https://audio.bilivideo.com/unused' },
     { codecs: 'mp4a.40.2', mimeType: 'audio/mp4', bandwidth: 128000, baseUrl: 'https://audio.bilivideo.com/p2.m4s' }
@@ -150,11 +155,7 @@ test('audio resolution selects AAC for the requested P and CDN requests never re
 })
 
 test('the local CDN host stays playable and its accepted backups are retained', async () => {
-  const f = fixture()
-  f.reply('/x/web-interface/nav', { wbi_img: {
-    img_url: 'https://i0.hdslb.com/bfs/wbi/' + 'a'.repeat(32) + '.png',
-    sub_url: 'https://i0.hdslb.com/bfs/wbi/' + 'b'.repeat(32) + '.png'
-  } })
+  const f = playbackFixture()
   f.reply('/x/player/wbi/playurl', { dash: { audio: [{ codecs: 'mp4a.40.2', mimeType: 'audio/mp4', bandwidth: 228222,
     baseUrl: 'https://upos-lcdn-cqgl01.solseed.cn/a.m4s',
     backupUrl: ['https://upos-sz-mirrorcos.bilivideo.com/a.m4s'] }] } })
@@ -168,11 +169,7 @@ test('the local CDN host stays playable and its accepted backups are retained', 
 })
 
 test('an unknown primary CDN host falls back to the checked backups instead of failing the track', async () => {
-  const f = fixture()
-  f.reply('/x/web-interface/nav', { wbi_img: {
-    img_url: 'https://i0.hdslb.com/bfs/wbi/' + 'a'.repeat(32) + '.png',
-    sub_url: 'https://i0.hdslb.com/bfs/wbi/' + 'b'.repeat(32) + '.png'
-  } })
+  const f = playbackFixture()
   f.reply('/x/player/wbi/playurl', { dash: { audio: [{ codecs: 'mp4a.40.2', mimeType: 'audio/mp4', bandwidth: 228222,
     baseUrl: 'https://cdn.example-newnet.invalid/a.m4s',
     backupUrl: ['https://upos-sz-mirrorhw.bilivideo.com/a.m4s'] }] } })
@@ -185,11 +182,7 @@ test('an unknown primary CDN host falls back to the checked backups instead of f
 })
 
 test('AAC resolution exhausts one representation before falling back and never mixes mirrors across bitrates', async () => {
-  const f = fixture()
-  f.reply('/x/web-interface/nav', { wbi_img: {
-    img_url: 'https://i0.hdslb.com/bfs/wbi/' + 'a'.repeat(32) + '.png',
-    sub_url: 'https://i0.hdslb.com/bfs/wbi/' + 'b'.repeat(32) + '.png'
-  } })
+  const f = playbackFixture()
   const resolve = async audio => {
     f.reply('/x/player/wbi/playurl', { dash: { audio } })
     const result = await f.plugin.songUrl({ bvid: 'BV1234567890', cid: '32' })
@@ -207,4 +200,19 @@ test('AAC resolution exhausts one representation before falling back and never m
   await assert.rejects(resolve([high, { ...low, base_url: 'bad url' }]), { code: 'BILIBILI_MEDIA_HOST' })
   await assert.rejects(resolve([{ ...low, base_url: '' }, { ...high, codecs: 'ec-3' }]), { code: 'BILIBILI_AUDIO_UNAVAILABLE' })
   await assert.rejects(f.plugin.getStream({ url: 'bad url' }), { code: 'BILIBILI_MEDIA_HOST' })
+})
+
+test('late direct mirrors displace peers within the three unique URL limit', async () => {
+  const f = playbackFixture()
+  const peers = ['a', 'b', 'c', 'd'].map(id => 'https://' + id + '.mcdn.bilivideo.cn/track')
+  const direct = ['a', 'b', 'c', 'd'].map(id => 'https://' + id + '.bilivideo.net/track')
+  const resolve = async backupUrl => {
+    f.reply('/x/player/wbi/playurl', { dash: { audio: [{ codecs: 'mp4a.40.2', baseUrl: peers[0], backupUrl }] } })
+    const result = await f.plugin.songUrl({ bvid: 'BV1234567890', cid: '32' })
+    return plain(result.data.url.map(value => new URL(value).searchParams.get('url')))
+  }
+  assert.deepEqual(await resolve(peers), peers.slice(0, 3))
+  assert.deepEqual(await resolve([...peers, direct[0]]), [direct[0], peers[0], peers[1]])
+  assert.deepEqual(await resolve([...peers, direct[0].replace('https:', 'http:'), ...direct]), direct.slice(0, 3))
+  assert.deepEqual(await resolve(direct[0]), [direct[0], peers[0]])
 })

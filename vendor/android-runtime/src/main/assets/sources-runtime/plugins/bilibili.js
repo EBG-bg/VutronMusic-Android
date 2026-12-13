@@ -185,6 +185,7 @@ exports.getTrackDetail = async (params = {}) => {
   return { code: 200, data: (video.pages || []).map((page, index) => videoTrack(video, Number(page.page || index + 1), page)) }
 }
 const AUDIO_HOSTS = ['bilivideo.com', 'bilivideo.cn', 'bilivideo.net', 'akamaized.net', 'solseed.cn']
+const AUDIO_URL_LIMIT = 3
 function audioUrl(value) {
   if (typeof value !== 'string') return null
   let url
@@ -193,6 +194,30 @@ function audioUrl(value) {
       !AUDIO_HOSTS.some(host => url.hostname === host || url.hostname.endsWith('.' + host))) return null
   url.protocol = 'https:'
   return url
+}
+function audioMirrors(rows) {
+  const tracks = rows.filter(row => String(row?.codecs || '').startsWith('mp4a') && String(row.mimeType || row.mime_type || 'audio/mp4') === 'audio/mp4')
+    .sort((a, b) => Number(b.bandwidth || 0) - Number(a.bandwidth || 0))
+  const direct = new Set(), peers = new Set()
+  let rejected = false
+  function add(value) {
+    if (!value) return
+    const url = audioUrl(value)
+    if (!url) { rejected = true; return }
+    const group = url.hostname.endsWith('.mcdn.bilivideo.cn') ? peers : direct
+    if (group.size < AUDIO_URL_LIMIT) group.add(url.href)
+  }
+  // Prefer direct mirrors, but never splice different representations on retry.
+  for (const track of tracks) {
+    add(track.baseUrl || track.base_url)
+    const backups = track.backupUrl || track.backup_url || []
+    for (const backup of Array.isArray(backups) ? backups : [backups]) {
+      add(backup)
+      if (direct.size === AUDIO_URL_LIMIT) return [...direct]
+    }
+    if (direct.size || peers.size) return [...direct, ...peers].slice(0, AUDIO_URL_LIMIT)
+  }
+  fail(rejected ? 'BILIBILI_MEDIA_HOST' : 'BILIBILI_AUDIO_UNAVAILABLE')
 }
 exports.songUrl = async (params = {}) => {
   const data = context(params), bvid = bv(data.bvid), part = pageNumber(data.page)
@@ -204,32 +229,14 @@ exports.songUrl = async (params = {}) => {
   }
   const result = await request('/x/player/wbi/playurl', await signed({ bvid, cid: positive(cid), fnval: 16, fnver: 0, fourk: 0, qn: 64 }))
   if (result?.is_drm || result?.is_preview) fail('BILIBILI_RESTRICTED_AUDIO')
-  const tracks = (result?.dash?.audio || []).filter(row => String(row?.codecs || '').startsWith('mp4a') && String(row.mimeType || row.mime_type || 'audio/mp4') === 'audio/mp4')
-    .sort((a, b) => Number(b.bandwidth || 0) - Number(a.bandwidth || 0))
-  // Keep mirrors from one representation together. Never splice different bitrates on retry.
-  let rejected = false
-  const direct = new Set(), peers = new Set()
-  for (const audio of tracks) {
-    const backups = audio.backupUrl || audio.backup_url || []
-    for (const value of [audio.baseUrl || audio.base_url].concat(backups)) {
-      if (!value) continue
-      const url = audioUrl(value)
-      if (!url) { rejected = true; continue }
-      const group = url.hostname.endsWith('.mcdn.bilivideo.cn') ? peers : direct
-      group.add(url.toString())
-      if (direct.size === 3) break
-    }
-    if (direct.size || peers.size) break
-  }
-  const urls = [...direct, ...peers].slice(0, 3)
-  if (!urls.length) fail(rejected ? 'BILIBILI_MEDIA_HOST' : 'BILIBILI_AUDIO_UNAVAILABLE')
+  const urls = audioMirrors(result?.dash?.audio || [])
   return { code: 200, data: { url: urls.map(url => 'vutron://get-plugin-asset?type=stream&bvid=' + bvid + '&url=' + encodeURIComponent(url)), replayGain: -14, peak: 1 } }
 }
 exports.getStream = async (params = {}) => {
   const data = context(params)
   const url = audioUrl(data.url)
   if (!url) fail('BILIBILI_MEDIA_HOST')
-  return { url: url.toString(), headers: { ...headers(), ...(data.bvid ? { Referer: 'https://www.bilibili.com/video/' + bv(data.bvid) + '/' } : {}) } }
+  return { url: url.href, headers: { ...headers(), ...(data.bvid ? { Referer: 'https://www.bilibili.com/video/' + bv(data.bvid) + '/' } : {}) } }
 }
 exports.getPic = async (params = {}) => {
   let url
