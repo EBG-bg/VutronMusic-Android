@@ -47,6 +47,12 @@ for (const surface of ['settings', 'player', 'playlist-library', 'track-menu', '
       }
     }
     await settle(page)
+    if (surface === 'settings') {
+      const languageIcon = page.locator('[data-settings-section="language"] > summary .settings-icon [data-original-icon="explore"]')
+      await expect(languageIcon).toHaveCSS('font-size', '26px')
+      const otherIcons = page.locator('[data-settings-section]:not([data-settings-section="language"]) > summary .settings-icon .original-icon')
+      expect(await otherIcons.evaluateAll(icons => [...new Set(icons.map(icon => getComputedStyle(icon).fontSize))])).toEqual(['19px'])
+    }
     if (surface === 'player') {
       const controls = await page.locator('.transport-controls').evaluate(element => {
         const bar = document.querySelector('.bottom-nav').getBoundingClientRect()
