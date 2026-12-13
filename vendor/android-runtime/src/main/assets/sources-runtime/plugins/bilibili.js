@@ -184,11 +184,15 @@ exports.getTrackDetail = async (params = {}) => {
   const data = context(params), video = await request('/x/web-interface/view', { bvid: bv(data.bvid || String(data.id || '').split(':')[0]) })
   return { code: 200, data: (video.pages || []).map((page, index) => videoTrack(video, Number(page.page || index + 1), page)) }
 }
+const AUDIO_HOSTS = ['bilivideo.com', 'bilivideo.cn', 'bilivideo.net', 'akamaized.net', 'solseed.cn']
 function audioUrl(value) {
-  const url = new URL(value)
-  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.hash || !['bilivideo.com', 'bilivideo.cn', 'bilivideo.net', 'akamaized.net'].some(host => url.hostname === host || url.hostname.endsWith('.' + host))) fail('BILIBILI_MEDIA_HOST')
+  if (typeof value !== 'string') return null
+  let url
+  try { url = new URL(value) } catch { return null }
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.hash ||
+      !AUDIO_HOSTS.some(host => url.hostname === host || url.hostname.endsWith('.' + host))) return null
   url.protocol = 'https:'
-  return url.toString()
+  return url
 }
 exports.songUrl = async (params = {}) => {
   const data = context(params), bvid = bv(data.bvid), part = pageNumber(data.page)
@@ -200,18 +204,32 @@ exports.songUrl = async (params = {}) => {
   }
   const result = await request('/x/player/wbi/playurl', await signed({ bvid, cid: positive(cid), fnval: 16, fnver: 0, fourk: 0, qn: 64 }))
   if (result?.is_drm || result?.is_preview) fail('BILIBILI_RESTRICTED_AUDIO')
-  const audio = (result?.dash?.audio || []).filter(row => String(row.codecs || '').startsWith('mp4a') && String(row.mimeType || row.mime_type || 'audio/mp4') === 'audio/mp4')
-    .sort((a, b) => Number(b.bandwidth || 0) - Number(a.bandwidth || 0))[0]
-  if (!audio) fail('BILIBILI_AUDIO_UNAVAILABLE')
-  // Prefer conventional CDNs over peer-delivered mcdn/PCDN endpoints, which often stall outside the web player.
-  const urls = [...new Set([audio.baseUrl || audio.base_url, ...(audio.backupUrl || audio.backup_url || [])].filter(Boolean).map(audioUrl))]
-    .sort((a, b) => Number(new URL(a).hostname.endsWith('.mcdn.bilivideo.cn')) - Number(new URL(b).hostname.endsWith('.mcdn.bilivideo.cn'))).slice(0, 3)
-  if (!urls.length) fail('BILIBILI_AUDIO_UNAVAILABLE')
+  const tracks = (result?.dash?.audio || []).filter(row => String(row?.codecs || '').startsWith('mp4a') && String(row.mimeType || row.mime_type || 'audio/mp4') === 'audio/mp4')
+    .sort((a, b) => Number(b.bandwidth || 0) - Number(a.bandwidth || 0))
+  // Keep mirrors from one representation together. Never splice different bitrates on retry.
+  let rejected = false
+  const direct = new Set(), peers = new Set()
+  for (const audio of tracks) {
+    const backups = audio.backupUrl || audio.backup_url || []
+    for (const value of [audio.baseUrl || audio.base_url].concat(backups)) {
+      if (!value) continue
+      const url = audioUrl(value)
+      if (!url) { rejected = true; continue }
+      const group = url.hostname.endsWith('.mcdn.bilivideo.cn') ? peers : direct
+      group.add(url.toString())
+      if (direct.size === 3) break
+    }
+    if (direct.size || peers.size) break
+  }
+  const urls = [...direct, ...peers].slice(0, 3)
+  if (!urls.length) fail(rejected ? 'BILIBILI_MEDIA_HOST' : 'BILIBILI_AUDIO_UNAVAILABLE')
   return { code: 200, data: { url: urls.map(url => 'vutron://get-plugin-asset?type=stream&bvid=' + bvid + '&url=' + encodeURIComponent(url)), replayGain: -14, peak: 1 } }
 }
 exports.getStream = async (params = {}) => {
   const data = context(params)
-  return { url: audioUrl(data.url), headers: { ...headers(), ...(data.bvid ? { Referer: 'https://www.bilibili.com/video/' + bv(data.bvid) + '/' } : {}) } }
+  const url = audioUrl(data.url)
+  if (!url) fail('BILIBILI_MEDIA_HOST')
+  return { url: url.toString(), headers: { ...headers(), ...(data.bvid ? { Referer: 'https://www.bilibili.com/video/' + bv(data.bvid) + '/' } : {}) } }
 }
 exports.getPic = async (params = {}) => {
   let url

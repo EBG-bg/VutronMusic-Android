@@ -14,6 +14,11 @@ const fs = require('fs');
 const path = require('path');
 const { AsyncLocalStorage } = require('async_hooks');
 const tasks = new AsyncLocalStorage();
+// The plugin runs in isolation. Keep its AUDIO_HOSTS in sync with the gateway.
+const biliAudioHosts = ['bilivideo.com', 'bilivideo.cn', 'bilivideo.net', 'akamaized.net', 'solseed.cn'];
+function isBiliAudioHost(hostname) {
+  return biliAudioHosts.some(host => hostname === host || hostname.endsWith('.' + host));
+}
 const { compareValidatedSources, describeQuality, probedAudioDuration } = require('./quality-selection.cjs');
 const { selectCandidate } = require('./strict-identity.cjs');
 let plugins;
@@ -329,7 +334,7 @@ const server = http.createServer((request, response) => {
                 if (!item || !item.url) return { code:404 };
                 const source = { ...item, headers: { ...(item.headers || {}) } };
                 const hostname = new URL(source.url).hostname;
-                if (hostname.endsWith('.bilivideo.com') || hostname === 'bilivideo.com' || hostname.endsWith('.akamaized.net')) source.headers.Referer = 'https://www.bilibili.com/';
+                if (isBiliAudioHost(hostname)) source.headers.Referer = 'https://www.bilibili.com/';
                 return { code:200,url:'http://127.0.0.1:' + port + mediaGateway.register(source) };
               } finally { operation.cancelled = true; for (const scope of operation.scopes) cancel(scope); }
             } });
@@ -341,8 +346,7 @@ const server = http.createServer((request, response) => {
           if (!configured) throw Object.assign(new Error('Plugin is disabled or not installed'), { code:'PLUGIN_DISABLED' });
           const media = input.media || {};
           const remote = new URL(media.url), base = configured.baseUrl ? new URL(configured.baseUrl) : null;
-          const bili = configured.baseId === 'bilibili' && remote.protocol === 'https:'
-            && ['bilivideo.com', 'bilivideo.cn', 'bilivideo.net', 'akamaized.net'].some(host => remote.hostname === host || remote.hostname.endsWith('.' + host));
+          const bili = configured.baseId === 'bilibili' && remote.protocol === 'https:' && isBiliAudioHost(remote.hostname);
           // Keep private-favourite streams tied to the provider lifecycle; disable/logout revokes them.
           const registered = bili ? pluginMedia.register(input.id, remote.origin, media) : base && remote.origin === base.origin
             ? pluginMedia.register(input.id, configured.baseUrl, media)
@@ -464,7 +468,7 @@ const server = http.createServer((request, response) => {
       // that upstream match.js used when checking the returned audio URL.
       const result = { ...item, headers: { ...(item.headers || {}) } };
       const host = new URL(result.url).hostname;
-      if (host.endsWith('.bilivideo.com') || host === 'bilivideo.com' || host.endsWith('.akamaized.net')) {
+      if (isBiliAudioHost(host)) {
         result.headers.Referer = 'https://www.bilibili.com/';
       }
       stage = 'match-ready';

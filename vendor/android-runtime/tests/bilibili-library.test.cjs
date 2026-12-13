@@ -148,3 +148,63 @@ test('audio resolution selects AAC for the requested P and CDN requests never re
   f.reply('/x/player/wbi/playurl', { is_preview: true })
   await assert.rejects(f.plugin.songUrl({ bvid: 'BV1234567890', cid: '32' }), { code: 'BILIBILI_RESTRICTED_AUDIO' })
 })
+
+test('the local CDN host stays playable and its accepted backups are retained', async () => {
+  const f = fixture()
+  f.reply('/x/web-interface/nav', { wbi_img: {
+    img_url: 'https://i0.hdslb.com/bfs/wbi/' + 'a'.repeat(32) + '.png',
+    sub_url: 'https://i0.hdslb.com/bfs/wbi/' + 'b'.repeat(32) + '.png'
+  } })
+  f.reply('/x/player/wbi/playurl', { dash: { audio: [{ codecs: 'mp4a.40.2', mimeType: 'audio/mp4', bandwidth: 228222,
+    baseUrl: 'https://upos-lcdn-cqgl01.solseed.cn/a.m4s',
+    backupUrl: ['https://upos-sz-mirrorcos.bilivideo.com/a.m4s'] }] } })
+  const result = await f.plugin.songUrl({ bvid: 'BV1234567890', cid: '32' })
+  const candidates = result.data.url.map(value => new URL(value).searchParams.get('url'))
+  assert.deepEqual(plain(candidates.map(value => new URL(value).hostname)),
+    ['upos-lcdn-cqgl01.solseed.cn', 'upos-sz-mirrorcos.bilivideo.com'])
+  const stream = await f.plugin.getStream({ url: candidates[0], bvid: 'BV1234567890' })
+  assert.equal(new URL(stream.url).hostname, 'upos-lcdn-cqgl01.solseed.cn')
+  assert.equal(stream.headers.Referer, 'https://www.bilibili.com/video/BV1234567890/')
+})
+
+test('an unknown primary CDN host falls back to the checked backups instead of failing the track', async () => {
+  const f = fixture()
+  f.reply('/x/web-interface/nav', { wbi_img: {
+    img_url: 'https://i0.hdslb.com/bfs/wbi/' + 'a'.repeat(32) + '.png',
+    sub_url: 'https://i0.hdslb.com/bfs/wbi/' + 'b'.repeat(32) + '.png'
+  } })
+  f.reply('/x/player/wbi/playurl', { dash: { audio: [{ codecs: 'mp4a.40.2', mimeType: 'audio/mp4', bandwidth: 228222,
+    baseUrl: 'https://cdn.example-newnet.invalid/a.m4s',
+    backupUrl: ['https://upos-sz-mirrorhw.bilivideo.com/a.m4s'] }] } })
+  const result = await f.plugin.songUrl({ bvid: 'BV1234567890', cid: '32' })
+  assert.deepEqual(plain(result.data.url.map(value => new URL(new URL(value).searchParams.get('url')).hostname)),
+    ['upos-sz-mirrorhw.bilivideo.com'])
+  f.reply('/x/player/wbi/playurl', { dash: { audio: [{ codecs: 'mp4a.40.2', mimeType: 'audio/mp4', bandwidth: 228222,
+    baseUrl: 'https://cdn.example-newnet.invalid/a.m4s' }] } })
+  await assert.rejects(f.plugin.songUrl({ bvid: 'BV1234567890', cid: '32' }), { code: 'BILIBILI_MEDIA_HOST' })
+})
+
+test('AAC resolution exhausts one representation before falling back and never mixes mirrors across bitrates', async () => {
+  const f = fixture()
+  f.reply('/x/web-interface/nav', { wbi_img: {
+    img_url: 'https://i0.hdslb.com/bfs/wbi/' + 'a'.repeat(32) + '.png',
+    sub_url: 'https://i0.hdslb.com/bfs/wbi/' + 'b'.repeat(32) + '.png'
+  } })
+  const resolve = async audio => {
+    f.reply('/x/player/wbi/playurl', { dash: { audio } })
+    const result = await f.plugin.songUrl({ bvid: 'BV1234567890', cid: '32' })
+    return plain(result.data.url.map(value => new URL(value).searchParams.get('url')))
+  }
+  const low = { codecs: 'mp4a.40.2', bandwidth: 64000, base_url: 'https://audio.bilivideo.net/low.m4s' }
+  const high = { codecs: 'mp4a.40.2', bandwidth: 192000, baseUrl: 'https://notsolseed.cn/a.m4s' }
+  const peer = 'https://xy.mcdn.bilivideo.cn/hi.m4s'
+  const direct = 'https://cdn.solseed.cn/hi.m4s'
+  const mirror = 'https://audio.bilivideo.com/hi.m4s'
+  assert.deepEqual(await resolve([low, { ...high, backup_url: [peer, 'bad url', direct, direct, mirror] }]),
+    [direct, mirror, peer])
+  assert.deepEqual(await resolve([low, { ...high, backupUrl: ['bad url', 'https://solseed.cn.invalid/x'] }]), [low.base_url])
+  assert.deepEqual(await resolve([high, { ...high, baseUrl: direct }, low]), [direct])
+  await assert.rejects(resolve([high, { ...low, base_url: 'bad url' }]), { code: 'BILIBILI_MEDIA_HOST' })
+  await assert.rejects(resolve([{ ...low, base_url: '' }, { ...high, codecs: 'ec-3' }]), { code: 'BILIBILI_AUDIO_UNAVAILABLE' })
+  await assert.rejects(f.plugin.getStream({ url: 'bad url' }), { code: 'BILIBILI_MEDIA_HOST' })
+})
