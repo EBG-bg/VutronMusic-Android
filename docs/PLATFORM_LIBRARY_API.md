@@ -1,8 +1,6 @@
-# 平台音乐库与更新接口交接
+# 平台音乐库与更新接口
 
-2026-12-04 的问题修复、新增排序/生命周期/退出诊断接口及前端待接项见 [PLATFORM_FIXES_20261204_HANDOFF.md](PLATFORM_FIXES_20261204_HANDOFF.md)。本文保留首次接口说明，后续变更以该交接为准。
-
-本文合并整合歌单、预览更新、Bilibili 收藏音频、网易云电台四项接口。代码尚未发布；界面、三语文案及交互由前端接入。`src/` 路径均相对 `apps/android-vutron/`。现有 Vue、CSS、文案和版本号未调整。
+`src/` 路径相对 `apps/android-vutron/`。相关接口包括[音乐库排序、查询状态与退出诊断](LIBRARY_STATE_API.md)、[整合歌单与预览更新](MIXED_PLAYLISTS_UPDATES_API.md)和[更新通道与歌单封面](PLAYLIST_COVERS_CHANNEL_API.md)。
 
 ## 1. 入口与能力
 
@@ -10,8 +8,8 @@
 | --- | --- | --- |
 | 整合歌单 | `src/stores/domains/mixedLibrary.ts` | `androidShell.loadMixedPlaylists/openMixedPlaylist/manageMixedPlaylist/playMixedEntry` |
 | 预览更新与回正式 | `src/platform/appUpdates.ts` | `checkPreviewUpdates/checkStableReturn/acknowledgeAppUpdate/downloadSelectedAppUpdate/exportAppUpdateInstaller` |
-| Bilibili | `src/stores/domains/bilibiliLibrary.ts` | 已合入 `androidShell`，下述 `*Bilibili*` actions |
-| 网易云电台/播客 | `src/stores/domains/neteaseRadio.ts` | 已合入 `androidShell`，下述 `*NeteaseRadio*` / `*NeteaseProgram*` actions |
+| Bilibili | `src/stores/domains/bilibiliLibrary.ts` | `androidShell` 中的 `*Bilibili*` 方法 |
+| 网易云电台/播客 | `src/stores/domains/neteaseRadio.ts` | `androidShell` 中的 `*NeteaseRadio*` 和 `*NeteaseProgram*` 方法 |
 
 整合歌单和更新的完整类型、事件与错误码见 [MIXED_PLAYLISTS_UPDATES_API.md](MIXED_PLAYLISTS_UPDATES_API.md)。Bilibili 使用现有 `callMusicPlugin` / `playMusicPlugin` / `queueMusicPlugin`；网易云电台使用原生 `NeteaseApi`，不启动 Node 插件。所有功能均不在初始化 Store 时请求网络。
 
@@ -77,9 +75,9 @@ Store：`loadNeteaseRadios(kind?,keywords?)`、`loadMoreNeteaseRadios()`、`open
 
 节目 `program.id` 是节目 ID，`radioId` 是电台 ID，`program.track.id` 和 `mainSongId` 才是音频 ID。**播放、缓存、整合歌单传完整 `program.track`**，不要用节目 ID 构造歌曲。`canAttemptPlayback` 只表示存在音频身份，不承诺已购买或可播放；`track` 可能缺失，需显示不可用。音频继续经过原队列和缓存，但关闭同名音乐匹配、指定其它音乐音源与下一曲音乐预取，避免跨节目匹配。播放失败仍按实际权限/网络错误反馈。
 
-`radioProgramId/radioId` 已贯通曲目类型、播放序列化、整合歌单、资料备份和音频缓存备份。电台订阅由服务端维护，不重复放入本地设置备份。节目页不要调用歌曲“喜欢/添加到网易云歌单/指定音源”动作；添加到整合歌单和队列可以复用。节目评论需要对应线程类型，本轮没有新增节目评论入口。
+`radioProgramId/radioId` 已贯通曲目类型、播放序列化、整合歌单、资料备份和音频缓存备份。电台订阅由服务端维护，不重复放入本地设置备份。节目页不要调用歌曲“喜欢/添加到网易云歌单/指定音源”动作；添加到整合歌单和队列可以复用。节目评论需要对应线程类型，当前没有节目评论入口。
 
-三语码至少补 `RADIO_LOGIN_REQUIRED/ACCOUNT_CHANGED/OFFLINE/BUSY/REQUEST_FAILED/AUDIO_UNAVAILABLE/UNSUPPORTED`，其余 `RADIO_INVALID_*` 统一参数错误。空列表与错误分开展示，网络失败允许重试；账号变化应重新加载。
+三语错误提示包括 `RADIO_LOGIN_REQUIRED/ACCOUNT_CHANGED/OFFLINE/BUSY/REQUEST_FAILED/AUDIO_UNAVAILABLE/UNSUPPORTED`，其余 `RADIO_INVALID_*` 统一参数错误。空列表与错误分开展示，网络失败允许重试；账号变化应重新加载。
 
 ## 4. 与整合歌单、更新的连接
 
@@ -97,8 +95,6 @@ await store.manageMixedPlaylist({
 
 预览入口请用 `checkPreviewUpdates()`，回正式用 `checkStableReturn()`。先展示 `warningCodes/acknowledgementRequired`，再以当次 token 调 `acknowledgeAppUpdate`。`deliveryMode:'inPlace'` 才走安装；`reinstallRequired` 需用户备份后自行卸载重装，使用 `exportAppUpdateInstaller()` 将安装包存到外部目录。本后端不自动清数据、不强制降级，不能承诺无损回退。设置入口、确认和风险说明需要简中/繁中/英文。
 
-## 5. 核验范围与后续
+## 5. 协议参考
 
-本轮只做插件契约生成、JS 语法检查、Vue/TS 类型检查、Web 构建、Capacitor 同步和原生 Java 编译；未跑单测/浏览器/设备测试，未实际登录 Bilibili 或读取用户私密收藏，也未实测电台播放权限。前端接入后再由用户实测；公开前再按授权做完整回归。当前不升版本、不出最终 APK、不提交、不上传。
-
-协议依据：本机锁定的 `@neteasecloudmusicapienhanced/api` 4.36.1 的 `dj_sublist/dj_detail/dj_program/dj_program_detail/dj_sub/dj_recommend` 模块；Bilibili 扫码与收藏字段核对 `bilibili-api-python` 17.4.2 分发源码，音轨/WBI 对照 `yt-dlp` 的 Bilibili extractor。只参考协议，未添加这些工具为运行时依赖；外部平台接口可变化，编译通过不代表服务端调用已验收。
+网易云电台使用 `@neteasecloudmusicapienhanced/api` 的 `dj_sublist`、`dj_detail`、`dj_program`、`dj_program_detail`、`dj_sub` 和 `dj_recommend` 模块。Bilibili 扫码与收藏字段参考 `bilibili-api-python` 17.4.2，音轨和 WBI 参考 `yt-dlp` 的 Bilibili 提取器。后两者仅供协议参考。

@@ -1,12 +1,12 @@
-# Mobile 更新通道与歌单封面接入
+# 更新通道与歌单封面接口
 
-2026-12-06，交接分支 `handoff/platform-fixes-20261205`。桌面回传的前端接线已合入本分支：预览通道、Bilibili/通用插件与整合歌单封面编辑、三语文案和页面状态均已接入现有原生接口。当前候选为 Mobile 1.4.2/code83；D879 签名 Release 测试包已在本机完成构建和核验，APK 未上传到仓库；未创建 tag 或公开 Release。
+通道选择与安装权限分别判断。版本兼容、安装确认和回退流程见[整合歌单与预览更新接口](MIXED_PLAYLISTS_UPDATES_API.md)。
 
 ## 1. 更新通道显示
 
 `apps/android-vutron/src/platform/appUpdates.ts` 新增 `appUpdateChannelSupported: boolean`，表示桥接可查询并切换 stable/preview。它与 `appUpdateInstallAllowed: ComputedRef<boolean>` 分别管理通道选择与安装能力。
 
-`AppUpdateSettings.vue` 已完成以下接线：
+`AppUpdateSettings.vue` 按功能区分权限。
 
 - 通道选择区、通道徽标、检查预览/检查正式的入口使用 `appUpdateChannelSupported`；下载、安装、回退确认仍受 `appUpdateInstallAllowed` 限制。
 - 继续使用 `setAppUpdateChannel('stable' | 'preview')`、`checkPreviewUpdates()`、`checkStableReturn()`，沿用 `appUpdateChannelChanging`、`appUpdateBusy` 和错误状态。
@@ -49,7 +49,7 @@ coverSourceContext?: PluginContext
 
 目录、推荐、分类、排行榜、歌单搜索及详情统一装饰封面。Bilibili 收藏目录已改用有封面信息的分页列表接口，最多 100 页，每页 20 项；完整收集、去重后按可见性过滤，异常分页明确报错。
 
-网易云、酷狗、Navidrome、Emby、Jellyfin、本地插件原有 `picUrl` 字段继续使用。没有有效目录图时，在打开详情、取得已有曲目后回填第一张有效图片；不会为了填满目录图片而后台遍历所有歌单。Emby/Jellyfin 的默认占位图不阻止此兜底。这是静态链路核对及模拟测试结论，尚无这些服务的真实账号验收。
+网易云、酷狗、Navidrome、Emby、Jellyfin 和本地插件沿用 `picUrl` 字段。目录图缺失时，打开详情后从已读取的曲目中选用第一张有效图片，无需在后台遍历所有歌单。Emby 和 Jellyfin 的默认占位图也按缺少封面处理。
 
 图片上下文用 `item.coverSourceContext ?? item.sourceContext`。**图片上下文与分页上下文分开传递**，不要覆盖 `item.sourceContext`，否则继续加载或返回页面会使用错误游标。
 
@@ -111,7 +111,7 @@ setMusicPluginPlaylistCover?({
 - 离线歌单通过 `pluginCacheKey` 匹配手动图；恢复自动后继续显示缓存中的原图。若本机封面库读失败，保留离线曲目目录，摘要的 `coverLoadError: 'COVER_READ_FAILED'` 供页面显示非阻断提示。
 - 无需另加前端 localStorage 图片或备份字段。不要把 data URI、原始账号、源图片 URI 打到日志。
 
-前端需补简体、繁体、英文入口及状态文案。以下错误码需映射为可读提示：
+入口与状态提示支持简体中文、繁体中文和英文。错误码与显示含义见下表。
 
 | 错误 | 含义/操作 |
 | --- | --- |
@@ -126,11 +126,3 @@ setMusicPluginPlaylistCover?({
 | `BILIBILI_FOLDER_LIMIT` | 超出收藏目录分页上限，不把部分目录当成完整成功 |
 
 原有 `MIXED_*`、`PLUGIN_*`、`REQUEST_*`、`BILIBILI_*` 映射继续保留，尤其取消不弹失败提示。
-
-## 5. 验证与边界
-
-本轮前端 Node 357、core 16、插件契约 3、插件运行时 Node 100、原生 JVM 444 项均通过且无跳过；TypeScript 检查通过。Mobile Web 使用 420 个模块构建，Capacitor 同步及 Android Release 编译成功。歌单库 8 个视觉场景在更新受影响基线后通过；保留的差异是本次要求的顶部结构精简，并修正了 320px 英文标题换行。
-
-签名测试 APK：`Vutron-Music-Mobile-1.4.2-arm64.apk`，34,004,625 字节，SHA-256 `affc45f2cc01cd2bf53c7feeac4c154058e7ba709006c4931cd4c5400201ce33`。已核实 D879 证书、Mobile 1.4.2/code83、原 applicationId、ARM64、非 debuggable、P16 ZIP 对齐、4,070 个 ZIP 条目及 CRC；公开 Web 资源 46 项、运行时 3,267 项、legal 307 项与构建输入匹配。APK 和校验文件仅本机保留，未上传。Web chunk 超过 500 KiB 与 Gradle 弃用警告仍在。
-
-浏览器视觉检查只覆盖音乐库列表布局，不代表 Android 原生文件选择器、图片解码或真实插件详情交互验收。Bilibili 扫码/私密收藏及真实账号图、其它媒体服务器和真机播放仍待设备验证。尚未运行远端 CI，也未创建 tag 或公开 Release。

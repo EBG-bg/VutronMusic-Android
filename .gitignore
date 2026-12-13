@@ -117,5 +117,8 @@ packages/ui/src/*.vue.d.ts
 # Local assistant instructions and session state do not belong in release source.
 AGENTS.md
 CLAUDE.md
+*.local.md
+*_HANDOFF.md
+RELEASE_READINESS_*.md
 .codex/
 .claude/

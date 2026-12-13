@@ -1,8 +1,6 @@
-# 整合歌单与预览更新接口（计划接入 1.4.2）
+# 整合歌单与预览更新接口
 
-本轮只增加原生、类型、Store 与构建协议。界面入口、三语文案及交互由前端接入；当前公开版本号保持不变。
-
-与后续 Bilibili 收藏音频、网易云电台的合并交接见 [PLATFORM_LIBRARY_HANDOFF.md](PLATFORM_LIBRARY_HANDOFF.md)。整合歌单接收 Bilibili 原始插件条目或网易云节目的完整 `program.track`；节目 ID 不能作为音频 ID。
+整合歌单可接收 Bilibili 原始插件条目或网易云节目的完整 `program.track`。节目 ID 不能作为音频 ID。平台入口见[平台音乐库与更新接口](PLATFORM_LIBRARY_API.md)。
 
 ## 整合歌单
 
@@ -77,7 +75,7 @@ Store 方法：`loadMixedPlaylists`、`openMixedPlaylist(id)`、`loadMoreMixedTr
 
 | 方法 | 用途 |
 | --- | --- |
-| `setAppUpdateChannel('stable' | 'preview')` | 保存通道选择，不主动检查 |
+| `setAppUpdateChannel('stable' \| 'preview')` | 保存通道选择，不主动检查 |
 | `checkPreviewUpdates()` | 手动选择预览通道并检查（含较新的正式版） |
 | `checkStableReturn()` | 手动选择正式通道并检查，包括预览版返回已发布正式版 |
 | `acknowledgeAppUpdate(token)` | 前端展示全部风险、用户明确同意后提交当前 token |
@@ -109,8 +107,6 @@ Store 方法：`loadMixedPlaylists`、`openMixedPlaylist(id)`、`loadMoreMixedTr
 
 `package.json` 版本后缀决定通道；`mobile-release.json.releaseChannel` 可显式声明且必须与后缀一致。构建工具和 Gradle 校验这些字段，生成 `BuildConfig.RELEASE_CHANNEL`、`APP_DATA_SCHEMA` 与签名 APK 内的 `assets/release-compatibility.json`。`dataSchema/minReadableSchema/maxReadableSchema` 默认均为 1。只有经核对的兼容范围才能填写，破坏性迁移必须升级 schema。
 
-若希望预览用户不卸载就返回上一条稳定功能线，需要另发同签名、更高 code、声明兼容的正式构建；不能靠 APK 下载器绕过系统版本码约束。此次未改发布版本、未生成最终安装包、未提交或上传。
+要让预览用户保留数据回到稳定功能线，需要发布签名相同、版本码更高且明确兼容现有数据的正式构建。
 
-前端接入后再做按钮和风险文案验证；本轮按工作区规则只做类型检查、Web 构建、Capacitor 同步和 Java 编译，没有单测、浏览器测试或实机升级/降级结果。
-
-协议依据：Android 官方版本控制文档 `https://developer.android.com/studio/publish/versioning`（versionCode 的防降级规则）；GitHub Releases REST 文档 `https://docs.github.com/en/rest/releases/releases`（draft/prerelease/asset digest）。本轮已读取官方页面，不以发布说明中的文字替代 APK 签名与版本码校验。
+兼容规则参考 [Android 版本控制](https://developer.android.com/studio/publish/versioning) 和 [GitHub Releases REST API](https://docs.github.com/en/rest/releases/releases)。安装前须校验 APK 签名和版本码。
