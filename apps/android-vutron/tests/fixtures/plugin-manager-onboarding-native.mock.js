@@ -32,6 +32,10 @@ export const musicPluginBridge={
  async manageMusicPlugin(query){
   onboardingBackend.calls.push(clone(query));let plugin=onboardingBackend.plugins.find(row=>row.id===query.id)
   if(query.action==='install')return onboardingBackend.snapshot()
+  if(query.action==='logs'){
+   if(onboardingBackend.holdLogs)return new Promise((resolve,reject)=>{onboardingBackend.pendingLogs={resolve,reject}})
+   return {logs:[]}
+  }
   if(query.action==='enable'||query.action==='disable')plugin.enabled=query.action==='enable'
   if(query.action==='configure')plugin.baseUrl=query.baseUrl
   if(query.action==='reset'){plugin.enabled=false;plugin.baseUrl='';plugin.status='logout';plugin.accountScope='reset-'+ ++onboardingBackend.scope}

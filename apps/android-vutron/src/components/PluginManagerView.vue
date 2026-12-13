@@ -321,7 +321,10 @@ onUnmounted(() => { alive = false; stopQr(); password.value = ''; cookie.value =
     </component>
     <Teleport to="body"><div v-if="mode" class="plugin-dialog-layer" :inert="Boolean(actionDialog)" @click.self="!busy && close()"><section ref="panel" class="plugin-dialog" role="dialog" aria-modal="true" :aria-label="selected?.name" tabindex="-1"><SheetDragHandle @close="!busy && close()" /><header><h3>{{ selected?.name }} · {{ dialogCaption }}</h3><button type="button" class="icon-button" :aria-label="$t('mobile.common.close')" @click="close"><OriginalIcon name="close" /></button></header>
       <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
-      <pre v-if="mode === 'logs'" class="plugin-log">{{ logs || $t('mobile.plugins.noLogs') }}</pre>
+      <template v-if="mode === 'logs'">
+        <pre v-if="logs" class="plugin-log">{{ logs }}</pre>
+        <p v-else-if="!error" class="setting-note" role="status">{{ $t(busy ? 'mobile.plugins.loading' : 'mobile.plugins.noLogs') }}</p>
+      </template>
       <form v-else @submit.prevent="mode==='account'&&selected&&isKugou(selected)?createQr():submit(mode === 'account')">
         <FloatingField v-if="mode === 'instance'" :label="$t('mobile.plugins.instanceName')" :value="name"><input v-model="name" required maxlength="80" autocomplete="off" /></FloatingField>
         <template v-else>
