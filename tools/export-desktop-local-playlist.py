@@ -99,10 +99,10 @@ def cached_remote_path(db, schema, ident):
     return next((r[0] for r in db.execute(query, (ident,)) if Path(r[0]).is_file()), "")
 
 
-def export(db_path: Path, playlist_id: str, output: Path, overwrite: bool = False,
-           account: DesktopAccount | None = None, selection: dict | None = None,
-           include_online: bool = True, progress=None, cancel=None) -> dict:
-    if not db_path.is_file(): raise ValueError("Desktop database not found; pass --db with its path")
+def _prepare(db_path: Path, playlist_id: str, account: DesktopAccount | None = None,
+             selection: dict | None = None, include_online: bool = True, cancel=None) -> dict:
+    check_cancel(cancel)
+    if not db_path.is_file(): raise ValueError("找不到桌面版数据库，请重新选择")
     db = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True); db.row_factory = sqlite3.Row
     try:
         db.execute('PRAGMA query_only=ON'); db.execute('BEGIN')
@@ -117,11 +117,12 @@ def export(db_path: Path, playlist_id: str, output: Path, overwrite: bool = Fals
         elif remote:
             rows = []
             for value in selected.get("trackIds", []):
+                check_cancel(cancel)
                 ident = str(value.get("id")) if isinstance(value, dict) else str(value)
                 row = db.execute('SELECT json FROM Track WHERE id=?', (ident,)).fetchone()
                 rows.append((ident, normalize_track(json.loads(row[0]), ident) if row else {"name": "网易云歌曲 " + ident, "neteaseId": int(ident), "path": "", "artist": "", "album": "", "duration": 0}))
         else:
-            rows = list(track_rows(db, schema, selected))
+            rows = track_rows(db, schema, selected)
         tracks, missing, paths = [], [], []
         for position, (ident, item) in enumerate(rows):
             check_cancel(cancel)
@@ -145,10 +146,9 @@ def export(db_path: Path, playlist_id: str, output: Path, overwrite: bool = Fals
         if not tracks: raise ValueError("歌单没有可导出的音频；在线歌单可勾选包含未下载歌曲的信息")
         if len(tracks) >= 20000 or sum(p.stat().st_size for p in paths if p) > MAX_AUDIO_BYTES:
             raise ValueError("Playlist exceeds the mobile import limit; split it before exporting")
-        if output.suffix.lower() != '.zip' or output.resolve() in {db_path.resolve(), *(p.resolve() for p in paths if p)}:
-            raise ValueError("Output must be a separate ZIP, never the database or original audio")
         lyric_assets, skipped_lyrics = [], []
         for track, source in zip(tracks, paths):
+            check_cancel(cancel)
             if source is None: continue
             for extension in [".eslrc", ".lrc"]:
                 sibling = source.with_suffix(extension)
@@ -158,42 +158,78 @@ def export(db_path: Path, playlist_id: str, output: Path, overwrite: bool = Fals
                 lyric_assets.append((sibling, Path(track["fileName"]).with_suffix(extension).as_posix()))
         assets = [(source, track["fileName"]) for track, source in zip(tracks, paths) if source] + lyric_assets
         if len(assets) + 1 > 20000: raise ValueError("音频与歌词文件数量超过手机导入限制，请拆分歌单")
-        manifest = {"format": 1, "generator": GENERATOR, "name": selected["name"], "description": selected["description"], "tracks": tracks}
+        manifest = {"format": 1, "generator": GENERATOR, "name": selected["name"], "description": selected.get("description", ""), "tracks": tracks}
         manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode('utf-8')
-        if len(manifest_bytes) > 4 * 1024 ** 2 or len(manifest_bytes) + sum(p.stat().st_size for p, _ in assets) > MAX_AUDIO_BYTES:
+        sizes = [p.stat().st_size for p, _ in assets]
+        total = sum(sizes)
+        if len(manifest_bytes) > 4 * 1024 ** 2 or len(manifest_bytes) + total > MAX_AUDIO_BYTES:
             raise ValueError("歌单清单或总内容超过手机导入限制，请拆分后导出")
-        output.parent.mkdir(parents=True, exist_ok=True)
-        if output.exists() and not overwrite: raise FileExistsError("Output exists; choose another path or explicitly pass --overwrite")
-        handle, staged_name = tempfile.mkstemp(prefix=output.name + '.', suffix='.tmp', dir=output.parent)
-        os.close(handle)
-        staged = Path(staged_name); created = False
-        try:
-            with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_STORED) as archive:
-                archive.writestr("manifest.json", manifest_bytes)
-                total = sum(p.stat().st_size for p, _ in assets); done = 0
-                for source, archive_name in assets:
-                    check_cancel(cancel)
-                    with source.open('rb') as stream, archive.open(archive_name, 'w', force_zip64=True) as target:
-                        while chunk := stream.read(1024 * 1024):
-                            check_cancel(cancel); target.write(chunk); done += len(chunk)
-                            if progress: progress(done, total, source.name)
+        summary = {"name": selected["name"], "tracks": len(tracks), "audioTracks": sum(p is not None for p in paths),
+                   "onlineTracks": sum(p is None for p in paths), "lyricFiles": len(lyric_assets),
+                   "skippedLyrics": skipped_lyrics, "missing": missing, "schema": schema,
+                   "estimatedBytes": total + len(manifest_bytes) + sum(96 + 2 * len(name.encode("utf-8")) for _, name in assets) + 256}
+        return {"summary": summary, "assets": assets, "manifest": manifest_bytes, "sizes": sizes}
+    finally:
+        db.close()
+
+
+def preview(db_path: Path, playlist_id: str, **options) -> dict:
+    return _prepare(db_path, playlist_id, **options)["summary"]
+
+
+def export(db_path: Path, playlist_id: str, output: Path, overwrite: bool = False,
+           account: DesktopAccount | None = None, selection: dict | None = None,
+           include_online: bool = True, progress=None, cancel=None) -> dict:
+    plan = _prepare(db_path, playlist_id, account, selection, include_online, cancel)
+    summary, assets, manifest_bytes = plan["summary"], plan["assets"], plan["manifest"]
+    if output.suffix.lower() != '.zip' or output.resolve() in {db_path.resolve(), *(p.resolve() for p, _ in assets)}:
+        raise ValueError("Output must be a separate ZIP, never the database or original audio")
+    check_cancel(cancel)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if output.exists() and not overwrite: raise FileExistsError("Output exists; choose another path or explicitly pass --overwrite")
+    if shutil.disk_usage(output.parent).free < summary["estimatedBytes"]:
+        raise OSError("保存位置空间不足，请更换位置或拆分歌单")
+    handle, staged_name = tempfile.mkstemp(prefix=output.name + '.', suffix='.tmp', dir=output.parent)
+    os.close(handle)
+    staged = Path(staged_name); created = False
+    try:
+        with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_STORED) as archive:
+            archive.writestr("manifest.json", manifest_bytes)
+            total = sum(plan["sizes"])
+            done = 0
+            for (source, archive_name), expected in zip(assets, plan["sizes"]):
                 check_cancel(cancel)
-            if overwrite:
-                os.replace(staged, output)
-            else:
-                try: os.link(staged, output)
-                except FileExistsError: raise
-                except OSError:
-                    with output.open('xb') as destination:
-                        created = True
-                        with staged.open('rb') as source: shutil.copyfileobj(source, destination)
-        except Exception:
-            if created and output.exists(): output.unlink()
-            raise
-        finally:
-            staged.unlink(missing_ok=True)
-        return {"output": str(output.resolve()), "name": selected["name"], "tracks": len(tracks), "audioTracks": sum(p is not None for p in paths), "onlineTracks": sum(p is None for p in paths), "lyricFiles": len(lyric_assets), "skippedLyrics": skipped_lyrics, "missing": missing, "schema": schema}
-    finally: db.close()
+                copied = 0
+                with source.open('rb') as stream, archive.open(archive_name, 'w', force_zip64=True) as target:
+                    while chunk := stream.read(1024 * 1024):
+                        check_cancel(cancel)
+                        copied += len(chunk)
+                        if copied > expected: raise OSError("文件大小已变化，请重新导出")
+                        target.write(chunk)
+                        done += len(chunk)
+                        if progress: progress(done, total, source.name)
+                    if copied != expected: raise OSError("文件大小已变化，请重新导出")
+            check_cancel(cancel)
+        if overwrite:
+            os.replace(staged, output)
+        else:
+            try: os.link(staged, output)
+            except FileExistsError: raise
+            except OSError:
+                with output.open('xb') as destination:
+                    created = True
+                    with staged.open('rb') as source:
+                        while chunk := source.read(1024 * 1024):
+                            check_cancel(cancel)
+                            destination.write(chunk)
+                    check_cancel(cancel)
+    except Exception:
+        if created and output.exists(): output.unlink()
+        raise
+    finally:
+        staged.unlink(missing_ok=True)
+    return {"output": str(output.resolve()), **summary}
+
 
 def main() -> None:
     default = default_database()

@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,6 +42,26 @@ class DesktopExportTest(unittest.TestCase):
             self.assertEqual(archive.read(manifest["tracks"][0]["fileName"]),b"original-b")
         self.assertEqual(self.a.read_bytes(),b"original-a"); self.assertEqual(self.b.read_bytes(),b"original-b")
         with self.assertRaises(FileExistsError): tool.export(self.db,"p",output)
+    def test_preview_and_out_of_space_do_not_modify_files(self):
+        with sqlite3.connect(self.db) as db:
+            db.executescript("CREATE TABLE Playlist(id INTEGER,isLocal INTEGER,json TEXT); CREATE TABLE Track(id INTEGER,json TEXT)")
+            db.execute("INSERT INTO Playlist VALUES(1,1,?)", (json.dumps({'name':'Demo', 'trackIds':[1, 2]}),))
+            db.execute("INSERT INTO Track VALUES(1,?)", (json.dumps({'name':'One', 'filePath':str(self.a)}),))
+        db.close()
+        expected = self.db.read_bytes()
+        result = tool.preview(self.db, '1')
+        self.assertEqual(result['audioTracks'], 1)
+        self.assertEqual(result['missing'], ['2'])
+        self.assertGreater(result['estimatedBytes'], self.a.stat().st_size)
+        output = self.root / 'old.zip'
+        output.write_bytes(b'old')
+        with patch.object(tool.shutil, 'disk_usage', return_value=type('Space', (), {'free': 0})()):
+            with self.assertRaisesRegex(OSError, '空间不足'):
+                tool.export(self.db, '1', output, overwrite=True)
+        self.assertEqual(output.read_bytes(), b'old')
+        self.assertEqual(expected, self.db.read_bytes())
+        self.assertEqual(list(self.root.glob('*.tmp')), [])
+
     def test_matching_lyrics_use_audio_basename_and_respect_size_limit(self):
         enhanced = "[00:01]<00:01>One<00:02>two<00:03>"
         self.a.with_suffix('.eslrc').write_text(enhanced, encoding='utf-8')
