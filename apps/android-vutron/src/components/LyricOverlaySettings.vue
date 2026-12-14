@@ -13,9 +13,11 @@ const store = useAndroidShellStore()
           <div class="settings-detail"><span>{{ $t('mobile.settingsUi.showOverlay') }}</span><button class="switch" :class="{ on: store.overlayEnabled }" type="button" role="switch" :aria-checked="store.overlayEnabled" :aria-label="$t('mobile.settingsUi.showOverlay')" @click="store.toggleLyricOverlay()"><i></i></button></div>
           <p class="setting-note">{{ $t('mobile.settingsUi.overlayPermission') }}</p>
           <div class="timer-actions"><button class="secondary-button" type="button" :disabled="!store.overlayEnabled" @click="store.temporarilyHideOverlay()">{{ $t('mobile.settingsUi.hideOverlay') }}</button><button class="secondary-button" type="button" :disabled="!store.overlayEnabled" @click="store.restoreOverlay()">{{ $t('mobile.settingsUi.restoreOverlay') }}</button></div>
+          <h4 class="overlay-group">{{ $t('mobile.mobile150.content') }}</h4>
           <label class="settings-detail"><span>{{ $t('mobile.settingsUi.validateLyrics') }}</span><input type="checkbox" :checked="store.overlaySettings.wifiValidation" @change="store.updateOverlayField('wifiValidation', ($event.target as HTMLInputElement).checked)" /></label>
           <label class="settings-detail"><span>{{ $t('mobile.settingsUi.estimateLyrics') }}</span><input type="checkbox" :checked="store.overlaySettings.estimatedWordTiming" @change="store.updateOverlayField('estimatedWordTiming', ($event.target as HTMLInputElement).checked)" /></label>
           <p class="setting-note">{{ $t('mobile.settingsUi.estimateHint') }}</p>
+          <h4 class="overlay-group">{{ $t('mobile.mobile150.display') }}</h4>
           <CollapsibleSettingsCard section-id="lyric-colors" :title="$t('mobile.settingsUi.lyricColors')" :subtitle="$t('mobile.settingsUi.lyricColorsHint')" :remember="false">
             <LyricColorPicker :settings="store.overlaySettings" @change="(key, value) => store.updateOverlayField(key, value)" @commit="store.flushLiveSettings()" />
           </CollapsibleSettingsCard>
@@ -24,9 +26,11 @@ const store = useAndroidShellStore()
             <ThumbRange class="settings-slider" min="16" max="34" :value="store.overlaySettings.fontSize" :aria-label="$t('mobile.settingsUi.fontSize')" @input="store.updateOverlayField('fontSize', Number(($event.target as HTMLInputElement).value))" @change="store.flushLiveSettings()" />
             <label class="settings-detail compact"><span>{{ $t('mobile.settingsUi.translation') }}</span><input type="checkbox" :checked="store.overlaySettings.translation" @change="store.updateOverlayField('translation', ($event.target as HTMLInputElement).checked)" /></label>
           <label class="settings-detail compact"><span>{{ $t('mobile.settingsUi.nextLine') }}</span><input type="checkbox" :checked="store.overlaySettings.nextLine" @change="store.updateOverlayField('nextLine', ($event.target as HTMLInputElement).checked)" /></label>
+          <h4 class="overlay-group">{{ $t('mobile.mobile150.touch') }}</h4>
           <label class="settings-detail compact"><span>{{ $t('mobile.settingsUi.lockOverlay') }}</span><input type="checkbox" :checked="store.overlaySettings.locked" @change="store.updateOverlayField('locked', ($event.target as HTMLInputElement).checked)" /></label>
           <label class="settings-detail compact"><span>{{ $t('mobile.settingsUi.opaqueOverlay') }}</span><input type="checkbox" :checked="!store.overlaySettings.touchPassthroughPriority" :disabled="!store.overlaySettings.locked" @change="store.updateOverlayField('touchPassthroughPriority', !($event.target as HTMLInputElement).checked)" /></label>
           <p class="setting-note">{{ $t('mobile.settingsUi.opaqueHint') }}</p>
+            <h4 class="overlay-group">{{ $t('mobile.mobile150.shadow') }}</h4>
             <label class="settings-detail compact"><span>{{ $t('mobile.settingsUi.shadow') }}</span><input type="checkbox" :checked="store.overlaySettings.shadowEnabled" @change="store.updateOverlayField('shadowEnabled', ($event.target as HTMLInputElement).checked)" /></label>
           <label>{{ $t('mobile.settingsUi.shadowBlur') }} <b>{{ store.overlaySettings.shadowRadius }} dp</b></label>
           <ThumbRange class="settings-slider" min="0" max="8" :value="store.overlaySettings.shadowRadius" :aria-label="$t('mobile.settingsUi.shadowBlur')" @input="store.updateOverlayField('shadowRadius', Number(($event.target as HTMLInputElement).value))" @change="store.flushLiveSettings()" />

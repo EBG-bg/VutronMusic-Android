@@ -89,6 +89,8 @@ module.exports = async ({ page, evaluate, wait, delay, root }) => {
     'Dismissed help stays dismissed after reload')
   await click('.playlist-finish-order')
   await navigate('settings')
+  const localSettings = '[data-settings-section="local"] > summary'
+  if (await evaluate(`document.querySelector('${localSettings}').getAttribute('aria-expanded') === 'false'`)) await click(localSettings)
   await wait(`Array.from(document.querySelectorAll('.settings-page label')).some(e=>e.textContent.includes('显示歌单排序提示'))`)
   await evaluate(`(()=>{const label=Array.from(document.querySelectorAll('.settings-page label'))
     .find(e=>e.textContent.includes('显示歌单排序提示'));if(!label)throw new Error('Missing sort hint preference');

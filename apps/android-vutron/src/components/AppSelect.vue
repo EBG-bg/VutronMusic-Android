@@ -4,7 +4,7 @@ import { activeAppSelect, closeAppSelect } from '../platform/appSelect'
 import OriginalIcon from './OriginalIcon.vue'
 import { useModalIsolation } from '../composables/modalIsolation'
 
-const props = defineProps<{ modelValue: T; options: readonly { value: T; label: string; disabled?: boolean }[]; label: string; id?: string; disabled?: boolean }>()
+const props = defineProps<{ modelValue: T; options: readonly { value: T; label: string; disabled?: boolean }[]; label: string; triggerLabel?: string; id?: string; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [value: T] }>()
 const uid = useId(), expanded = ref(false), trigger = ref<HTMLButtonElement>(), panel = ref<HTMLElement>()
 const selected = computed(() => props.options.find(option => option.value === props.modelValue))
@@ -68,7 +68,7 @@ onBeforeUnmount(close)
 <template>
   <div class="app-select">
     <button :id="id" ref="trigger" class="app-select-trigger secondary-button" type="button" :disabled="disabled" :aria-label="label + ': ' + (selected?.label || '')" aria-haspopup="listbox" :aria-expanded="expanded" :aria-controls="expanded ? uid + '-options' : undefined" :data-value="modelValue" @click="open">
-      <span>{{ selected?.label }}</span><OriginalIcon name="down" />
+      <span>{{ triggerLabel ?? selected?.label }}</span><OriginalIcon name="down" />
     </button>
     <Teleport to="body"><Transition name="app-select">
       <div v-if="expanded" class="app-select-layer" @click.self="close">

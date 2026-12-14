@@ -1,12 +1,10 @@
-export type ProcessExitReason =
-  | 'crash'
-  | 'native_crash'
-  | 'anr'
-  | 'low_memory'
-  | 'signal'
-  | 'user_requested'
-  | 'permission_change'
-  | 'other'
+const reasons = [
+  'unknown', 'exit_self', 'signal', 'low_memory', 'crash', 'native_crash', 'anr',
+  'initialization_failure', 'permission_change', 'resource', 'user_requested',
+  'user_stopped', 'dependency', 'other', 'freezer', 'package_state', 'updated',
+] as const
+export type ProcessExitReason = typeof reasons[number]
+const KNOWN_REASONS = new Set<string>(reasons)
 
 export interface ProcessExitEntry {
   timestamp: number
@@ -17,6 +15,8 @@ export interface ProcessExitEntry {
   pssKb: number
   rssKb: number
   mainProcess: boolean
+  lastPause?: { timestamp: number; playbackActive: boolean; overlayAttached: boolean }
+  crash?: { type: string; frame: string; build: number }
 }
 
 export interface ProcessRendererExit {
@@ -27,23 +27,13 @@ export interface ProcessRendererExit {
 
 export interface ProcessExitDiagnosticsPayload {
   supported: boolean
+  overlayDetachedAt?: number
   lastRendererExit?: ProcessRendererExit
   entries: ProcessExitEntry[]
 }
 
-const KNOWN_REASONS = new Set<ProcessExitReason>([
-  'crash',
-  'native_crash',
-  'anr',
-  'low_memory',
-  'signal',
-  'user_requested',
-  'permission_change',
-  'other',
-])
-
 export function normalizeExitReason(reason: unknown): ProcessExitReason {
-  if (typeof reason === 'string' && KNOWN_REASONS.has(reason as ProcessExitReason)) {
+  if (typeof reason === 'string' && KNOWN_REASONS.has(reason)) {
     return reason as ProcessExitReason
   }
   return 'other'

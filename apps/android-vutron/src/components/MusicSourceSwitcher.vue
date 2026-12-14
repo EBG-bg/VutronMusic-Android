@@ -8,7 +8,6 @@ const props = defineProps<{
   modelValue: string
   sources: MusicPlugin[]
   onlineAvailable: boolean
-  showMixed?: boolean
   discoverBilibili?: boolean
 }>()
 
@@ -65,7 +64,7 @@ function isSelected(value: string): boolean {
 .music-source-switcher {
   --source-accent-ink: color-mix(in srgb, var(--accent) 45%, var(--ink));
   --source-muted: color-mix(in srgb, var(--muted) 75%, var(--ink));
-  margin: 4px 0 2px;
+  margin: 0 0 2px;
 }
 .source-row {
   display: flex;
@@ -89,10 +88,10 @@ function isSelected(value: string): boolean {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 34px;
+  min-height: 38px;
   padding: 5px 12px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 999px;
   color: var(--source-muted);
   background: var(--surface-card);
   font: inherit;
@@ -114,9 +113,9 @@ function isSelected(value: string): boolean {
 .source-strip button:active { transform: scale(.97); }
 .source-strip button:disabled { opacity: .45; }
 .source-manage-btn {
-  flex: 0 0 36px;
-  width: 36px;
-  height: 36px;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
   color: var(--source-accent-ink);
 }
 @media (hover: hover) {

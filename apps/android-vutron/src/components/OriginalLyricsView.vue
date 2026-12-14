@@ -421,7 +421,17 @@ if (!preview) {
 </template>
 
 <style scoped>
-.original-lyrics-view { width: 100%; min-width: 0; color: var(--color-text); }
+.original-lyrics-view {
+  --player-lyric-highlight: #08724b;
+  --player-lyric-secondary: #696b70;
+  width: 100%;
+  min-width: 0;
+  color: var(--color-text);
+}
+html[data-theme="dark"] .original-lyrics-view {
+  --player-lyric-highlight: #37cf88;
+  --player-lyric-secondary: #b0b2b8;
+}
 .original-lyrics-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 36px; margin: 0 8px 6px; }
 .original-lyrics-heading b { font-size: calc(15px * var(--ui-font-scale, 1)); font-weight: 700; letter-spacing: -.01em; }
 .original-lyrics-source { font-size: calc(11px * var(--ui-font-scale, 1)); font-weight: 600; color: var(--muted); padding: 2px 6px; border-radius: 6px; background: var(--surface); }

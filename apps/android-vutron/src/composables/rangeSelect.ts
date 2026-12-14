@@ -1,4 +1,5 @@
 import type { ObjectDirective } from 'vue'
+import { listControls, listEdge, listScrollTarget } from './listEdge'
 
 export interface RangeSelection {
   order(): readonly string[]
@@ -74,30 +75,23 @@ function bind(element: HTMLElement, value: Binding) {
     range.order = latest
     return true
   }
-  function hit() {
+  function hit(y = pointY) {
     if (!extendOrder()) { if (range) finish(true); return }
-    const row = document.elementFromPoint(pointX, pointY)?.closest<HTMLElement>(rowSelector)
+    const row = document.elementFromPoint(pointX, y)?.closest<HTMLElement>(rowSelector)
     if (row && element.contains(row) && range) apply(range.positions.get(row.dataset.rangeKey!) ?? -1)
   }
   function edge(timestamp: number) {
     frame = 0
     if (!range || !scrollTarget) return
     if (!extendOrder()) { finish(true); return }
-    const viewport = scrollTarget === document.scrollingElement ? { top: 0, bottom: innerHeight } : scrollTarget.getBoundingClientRect()
-    const list = element.getBoundingClientRect()
-    let top = Math.max(list.top, viewport.top, 0), bottom = Math.min(list.bottom, viewport.bottom, innerHeight)
-    // The last reachable track sits above the player and navigation; in landscape the nav sits beside the list.
-    controls ??= [...document.querySelectorAll('.mini-player, .bottom-nav'), ...element.querySelectorAll('.track-selection-bar')]
-    for (const control of controls) {
-      const rect = control.getBoundingClientRect()
-      if (pointX < rect.left || pointX > rect.right || !rect.height) continue
-      if (control.matches('.track-selection-bar')) top = Math.max(top, rect.bottom)
-      else if (rect.top > viewport.top) bottom = Math.min(bottom, rect.top)
-    }
-    if (pointX < list.left || pointX > list.right || pointY < top) return
-    const zone = Math.min(52, (bottom - top) / 5)
-    const bottomEdge = pointY > bottom - zone
-    if (bottomEdge && list.bottom - bottom <= zone * 2 && !loadingMore && source?.loadMore && lastRequestedOrder !== range.order) {
+    if (pointY < 0 || pointY >= innerHeight) return
+    controls ??= listControls(element)
+    const bounds = listEdge(element, scrollTarget, pointX, pointY, controls)
+    if (!bounds) return
+    const { depth, hitY } = bounds
+    hit(hitY)
+    if (!range || !scrollTarget) return
+    if (bounds.nearEnd && !loadingMore && source?.loadMore && lastRequestedOrder !== range.order) {
       const revision = ++loadRevision
       lastRequestedOrder = range.order
       loadingMore = true
@@ -110,15 +104,13 @@ function bind(element: HTMLElement, value: Binding) {
         if (!frame) frame = requestAnimationFrame(edge)
       }).catch(() => { if (revision === loadRevision) loadingMore = false })
     }
-    if (pointY > bottom) return
-    const depth = pointY < top + zone ? (top + zone - pointY) / zone : pointY > bottom - zone ? (pointY - bottom + zone) / zone : 0
     if (!depth) { lastFrameAt = 0; return }
     const elapsed = lastFrameAt ? Math.min(48, timestamp - lastFrameAt) : 16.7
     lastFrameAt = timestamp
-    const speed = Math.sign(pointY < top + zone ? -1 : 1) * Math.max(1, Math.round(520 * Math.min(1, depth) * elapsed / 1000))
+    const speed = Math.sign(depth) * Math.max(1, Math.round(520 * Math.abs(depth) * elapsed / 1000))
     const prev = scrollTarget.scrollTop
     scrollTarget.scrollTop += speed
-    if (prev !== scrollTarget.scrollTop) { hit(); frame = requestAnimationFrame(edge) }
+    if (prev !== scrollTarget.scrollTop) { hit(hitY); frame = requestAnimationFrame(edge) }
   }
   function activate() {
     if (!touch || !source || touch.source !== source || !touch.row.isConnected || element.closest('[inert]')) return finish(false)
@@ -129,10 +121,7 @@ function bind(element: HTMLElement, value: Binding) {
     range = { initial, current: new Set(initial), order, positions, anchor, end: -1, low: anchor, high: anchor, adding: !initial.has(touch.startKey) }
     element.dataset.rangeSelecting = ''; suppressReleaseClick = true
     source.start?.(); apply(anchor)
-    for (let node: Element | null = element; node; node = node.parentElement) {
-      if (node.scrollHeight > node.clientHeight && /auto|scroll/.test(getComputedStyle(node).overflowY)) { scrollTarget = node; break }
-    }
-    scrollTarget ??= document.scrollingElement || undefined
+    scrollTarget = listScrollTarget(element)
   }
   function start(event: TouchEvent) {
     finish(true)

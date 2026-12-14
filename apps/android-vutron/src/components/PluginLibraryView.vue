@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { listControls, listEdge, listScrollTarget } from '../composables/listEdge'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, onUnmounted, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { musicPluginBridge } from '../plugins/bridge'
@@ -35,12 +36,22 @@ import { activeAppSelect } from '../platform/appSelect'
 import { openAddToMixedPlaylist, mixedInputFromPluginItem, mixedInputsFromPluginItems } from '../composables/mixedPlaylistActions'
 const CollectionOrderHistorySheet = defineAsyncComponent(() => import('./CollectionOrderHistorySheet.vue'))
 
-const props = withDefaults(defineProps<{ pluginId: string; localOnly: boolean; integrated?:boolean;section?:'home'|'library'|'search'; entryEdge?: 'start' | 'end' }>(),{integrated:false,section:'library'})
-const emit = defineEmits<{ back: []; manage: []; play: [value: PluginPlayback]; next: [value: PluginPlayback]; append: [value: PluginPlayback]; radioTrash:[value:PluginPlayback]; openSource:[value:Omit<PluginNavigation,'key'>];viewState:[value:{isDetail:boolean;canGoBack:boolean;caption:string;loading:boolean}]; consumeEntryEdge: [] }>()
+const props = withDefaults(defineProps<{ pluginId: string; localOnly: boolean; initialSearch?: string; integrated?:boolean;section?:'home'|'library'|'search'; entryEdge?: 'start' | 'end' }>(),{integrated:false,section:'library'})
+const emit = defineEmits<{ updateSearch: [value: string]; back: []; manage: []; play: [value: PluginPlayback]; next: [value: PluginPlayback]; append: [value: PluginPlayback]; radioTrash:[value:PluginPlayback]; openSource:[value:Omit<PluginNavigation,'key'>];viewState:[value:{isDetail:boolean;canGoBack:boolean;caption:string;loading:boolean}]; consumeEntryEdge: [] }>()
 const pageKey=computed(()=>props.integrated?'integrated:'+props.section:'standalone')
 const { t } = useI18n(), library = usePluginLibrary(toRef(props, 'pluginId'), toRef(props, 'localOnly'),musicPluginBridge,pageKey)
 const { plugin, loading, busy, error, rows, kind, detail, features, allowed, count, more, context } = library
 const keywords = ref(''), searchTab = ref<PluginEntityKind>('tracks'), visibleCount = ref(80)
+const searchDraft = computed({
+  get: () => keywords.value,
+  set(value: string) {
+    keywords.value = value
+    if (props.integrated && props.section === 'search') {
+      emit('updateSearch', value)
+      library.clearSearch()
+    }
+  },
+})
 const searchKinds: PluginEntityKind[] = ['tracks', 'playlists', 'albums', 'artists', 'mvs']
 const selectedFeature = ref(''), comments = ref<{ item: PluginItem; plugin:MusicPlugin; type: 'track' | 'playlist' | 'album' | 'mv'; trigger?: HTMLElement }>()
 const subTabHistory = ref<Array<{ kind: 'search'; value: PluginEntityKind } | { kind: 'feature'; value: string }>>([])
@@ -271,7 +282,7 @@ useNavigationDraft({
   save: syncPlaylistOrder,
   discard: discardPlaylistOrder,
   question: () => ({ title: t('mobile.orderDraft.title'), message: t('mobile.orderDraft.message'), confirmLabel: t('mobile.orderDraft.save'), secondaryLabel: t('mobile.orderDraft.discard'), cancelLabel: t('mobile.ordering.continueEditing') }),
-  cancelInteraction: () => { if (historyOpen.value) { if (!historySheet.value?.handleBack()) historyOpen.value = false; return true }; if (!drag.value) return false;cancelAnimationFrame(dragFrame);dragFrame=0;drag.value=undefined;return true }
+  cancelInteraction: () => { if (historyOpen.value) { if (!historySheet.value?.handleBack()) historyOpen.value = false; return true }; if (!drag.value) return false;cancelAnimationFrame(dragFrame);dragFrame=0;drag.value=undefined;dragViewport=undefined;return true }
 })
 function discardPlaylistOrder(){cancelOrder();playlistOrder.discardDraft();trackNotice.value=''}
 watch(playlistOrderKey, () => { historyOpen.value = false; historyError.value = '' })
@@ -535,7 +546,7 @@ async function selectArtistCategory() {
   await library.list('artistsList','artists',{query,reset:true},false,!props.integrated);visibleCount.value=80
 }
 async function startOrder() { if (more.value && !await completePlaylist()) return; if(sortablePlaylist.value){selection.close();orderDraft.value=sortedPlaylistRows.value.slice()} }
-function cancelOrder() { cancelAnimationFrame(dragFrame);dragFrame=0;drag.value=undefined;orderDraft.value=undefined }
+function cancelOrder() { cancelAnimationFrame(dragFrame);dragFrame=0;drag.value=undefined;dragViewport=undefined;orderDraft.value=undefined }
 async function saveOrder() {
   if(!orderDraft.value||!detail.value)return
   try {
@@ -549,21 +560,29 @@ function moveOrder(id:string,target:string) {
   if(from<0||to<0)return
   const copy=list.slice(),[item]=copy.splice(from,1);copy.splice(to,0,item);orderDraft.value=copy
 }
+let dragViewport: { scroll: Element; controls: Element[] } | undefined
 function dragScroll() {
   const state=drag.value;if(!state)return
-  const direction=state.y<100?-Math.min(18,(100-state.y)/3):state.y>innerHeight-100?Math.min(18,(state.y-innerHeight+100)/3):0
-  if(direction){window.scrollBy({top:direction,behavior:'instant'});if(visibleCount.value<(orderDraft.value?.length||0)&&listElement.value&&listElement.value.getBoundingClientRect().bottom<innerHeight+120)visibleCount.value+=80}
-  const target=document.elementFromPoint(state.x,state.y)?.closest<HTMLElement>('[data-plugin-track-id]')
+  if (!listElement.value || !dragViewport) return
+  const { scroll, controls } = dragViewport
+  const edge = listEdge(listElement.value, scroll, state.x, state.y, controls)
+  if (edge?.depth) {
+    scroll.scrollTop += edge.depth * 10
+    if (edge.nearEnd && visibleCount.value < (orderDraft.value?.length || 0)) visibleCount.value += 80
+  }
+  const target=edge && document.elementFromPoint(state.x,edge.hitY)?.closest<HTMLElement>('[data-plugin-track-id]')
   if(target&&listElement.value?.contains(target))moveOrder(state.id,target.dataset.pluginTrackId||'')
   dragFrame=requestAnimationFrame(dragScroll)
 }
 function startDrag(event:PointerEvent,track:PluginItem) {
   if(!orderDraft.value||event.button!==0||!event.isPrimary)return
-  event.preventDefault();listElement.value?.setPointerCapture(event.pointerId);drag.value={pointer:event.pointerId,id:pluginItemKey(track),x:event.clientX,y:event.clientY};dragFrame=requestAnimationFrame(dragScroll)
+  if (!listElement.value) return
+  dragViewport = { scroll: listScrollTarget(listElement.value), controls: listControls(listElement.value) }
+  event.preventDefault();listElement.value.setPointerCapture(event.pointerId);drag.value={pointer:event.pointerId,id:pluginItemKey(track),x:event.clientX,y:event.clientY};dragFrame=requestAnimationFrame(dragScroll)
 }
 function moveDrag(event:PointerEvent){if(drag.value?.pointer===event.pointerId){drag.value.x=event.clientX;drag.value.y=event.clientY}}
-function endDrag(event:PointerEvent){if(drag.value?.pointer===event.pointerId){cancelAnimationFrame(dragFrame);dragFrame=0;drag.value=undefined}}
-function visibilityChanged(){if(document.visibilityState==='hidden'){cancelAnimationFrame(dragFrame);dragFrame=0;drag.value=undefined}}
+function endDrag(event:PointerEvent){if(drag.value?.pointer===event.pointerId){cancelAnimationFrame(dragFrame);dragFrame=0;drag.value=undefined;dragViewport=undefined}}
+function visibilityChanged(){if(document.visibilityState==='hidden'){cancelAnimationFrame(dragFrame);dragFrame=0;drag.value=undefined;dragViewport=undefined}}
 function keyboardMove(event:KeyboardEvent,index:number){if(!orderDraft.value||!['ArrowUp','ArrowDown'].includes(event.key))return;event.preventDefault();const row=orderDraft.value[index],other=orderDraft.value[index+(event.key==='ArrowUp'?-1:1)];if(other)moveOrder(pluginItemKey(row),pluginItemKey(other))}
 async function trashRadio(track:PluginItem){
   if(await library.mutate('fmTrash',pluginParams(track.sourceContext,{id:track.id}),false)){
@@ -626,10 +645,15 @@ async function initializeSurface(restore=true){
   resetTrackActions()
   subTabHistory.value=[];comments.value = undefined;coverTarget.value = undefined;banners.value=[];closeDialog();cancelOrder();playlistPreparing.value=false;visibleCount.value = 80;trackNotice.value=''
   initializing.value=true;readyPluginId.value=''
-  const token=++generation;await library.initialize(restore,!props.integrated&&pendingPluginNavigation.value?.pluginId!==props.pluginId)
+  const initialSearch = props.initialSearch
+  const token=++generation;await library.initialize(restore && initialSearch === undefined,!props.integrated&&pendingPluginNavigation.value?.pluginId!==props.pluginId)
   if(token!==generation)return
   initializing.value=false;readyPluginId.value=props.pluginId
   restoreView()
+  if (props.integrated && props.section === 'search') {
+    if (initialSearch !== undefined) keywords.value = initialSearch
+    emit('updateSearch', keywords.value)
+  }
   if(await followNavigation())return
   const edge = props.integrated ? props.entryEdge : undefined
   if (edge) emit('consumeEntryEdge')
@@ -674,7 +698,7 @@ onUnmounted(() => { ++generation;++videoGeneration;++progressGeneration;cancelOr
       <button v-if="integrated && isDetail" type="button" class="text-button plugin-detail-back" @click="handleBack"><OriginalIcon name="back" />{{ $t('mobile.common.back') }}</button>
       <div :key="String(detail?.id || '') + ':' + library.method.value" class="plugin-library-content">
       <div v-if="banners.length&&rootTools" class="plugin-banners"><template v-for="banner in banners" :key="String(banner.id)"><a v-if="banner.type==='activity'&&/^https?:\/\//.test(String(banner.url||''))" :href="String(banner.url)" target="_blank" rel="noopener noreferrer" class="plugin-banner"><PluginArtwork :plugin-id="pluginId" :account-scope="plugin?.accountScope" :uri="banner.picUrl" :source-context="banner.sourceContext" /><span>{{ banner.typeTitle }}</span></a><button v-else type="button" class="plugin-banner" :aria-label="String(banner.typeTitle||$t('mobile.plugins.banner'))" @click="openBanner(banner)"><PluginArtwork :plugin-id="pluginId" :account-scope="plugin?.accountScope" :uri="banner.picUrl" :source-context="banner.sourceContext" /><span>{{ banner.typeTitle }}</span></button></template></div>
-      <form v-if="rootTools&&supported('search')&&(!integrated||section==='search')" class="remote-search-box plugin-search" @submit.prevent="search"><span><OriginalIcon name="search" /></span><input v-model="keywords" type="search" :placeholder="$t('mobile.plugins.searchHint')" :aria-label="$t('mobile.plugins.searchHint')" /><button type="submit" :disabled="loading || !keywords.trim()">{{ $t('mobile.plugins.search') }}</button></form>
+      <form v-if="rootTools&&supported('search')&&(!integrated||section==='search')" class="remote-search-box plugin-search" @submit.prevent="search"><span><OriginalIcon name="search" /></span><input v-model="searchDraft" type="search" :placeholder="$t('mobile.plugins.searchHint')" :aria-label="$t('mobile.plugins.searchHint')" /><button type="submit" :disabled="loading || !keywords.trim()">{{ $t('mobile.plugins.search') }}</button></form>
       <section v-if="rootTools&&supported('search')&&(!integrated||section==='search')" class="plugin-section"><div class="plugin-section-title"><span class="eyebrow">{{ $t('mobile.plugins.searchType') }}</span></div><div ref="searchTabs" class="search-categories navigation-tabs plugin-search-tabs" :data-swiping="swipeSearch && localSwipe.holding.value ? '' : undefined" role="group" :aria-label="$t('mobile.plugins.searchType')"><span class="navigation-tab-indicator" :style="searchIndicator" aria-hidden="true"></span><button v-for="value in searchKinds" :key="value" type="button" :class="{selected:searchTab===value}" :aria-pressed="searchTab===value" @click="selectSearchTab(value)">{{ $t('mobile.plugins.' + value) }}</button></div></section>
       <section v-if="rootTools&&sectionFeatures.length" class="plugin-section"><div class="plugin-section-title"><span class="eyebrow">{{ $t('mobile.plugins.browse') }}</span></div><div ref="featureTabs" class="search-categories navigation-tabs plugin-feature-tabs" :data-swiping="!swipeSearch && localSwipe.holding.value ? '' : undefined" role="group" :aria-label="$t('mobile.plugins.browse')"><span class="navigation-tab-indicator" :style="featureIndicator" aria-hidden="true"></span><button v-for="item in sectionFeatures" :key="item.method" type="button" :class="{selected:(selectedFeature||library.method.value)===item.method}" :aria-pressed="(selectedFeature||library.method.value)===item.method" :disabled="loading" @click="chooseFeature(item.method)">{{ $t('mobile.plugins.'+item.label) }}</button><button v-if="supported('createPlaylist')&&(!integrated||section==='library')" type="button" :disabled="busy" @click="editPlaylist('create')">{{ $t('mobile.plugins.createPlaylist') }}</button></div></section>
       <section v-if="discoveryTools&&(supported('catlist')||supported('getTrackCatlist')||supported('getAlbumCatlist')||supported('getArtistCatlist'))" class="plugin-section"><div class="plugin-section-title"><span class="eyebrow">{{ $t('mobile.plugins.category') }}</span></div><div class="search-categories" role="group" :aria-label="$t('mobile.plugins.category')"><button v-if="supported('catlist')" type="button" :disabled="loading" @click="loadCategories('playlists')">{{ $t('mobile.plugins.playlistCategories') }}</button><button v-if="supported('getTrackCatlist')" type="button" :disabled="loading" @click="loadCategories('tracks')">{{ $t('mobile.plugins.trackCategories') }}</button><button v-if="supported('getAlbumCatlist')" type="button" :disabled="loading" @click="loadCategories('albums')">{{ $t('mobile.plugins.albumCategories') }}</button><button v-if="supported('getArtistCatlist')" type="button" :disabled="loading" @click="loadCategories('artists')">{{ $t('mobile.plugins.artistCategories') }}</button></div></section><div v-if="discoveryTools&&categories.length" class="plugin-filter-card"><AppSelect :model-value="category" :label="$t('mobile.plugins.category')" :options="categories.map((item,index)=>({value:index,label:item.label}))" @update:model-value="selectCategory" /></div>
@@ -740,7 +764,8 @@ onUnmounted(() => { ++generation;++videoGeneration;++progressGeneration;cancelOr
 .plugin-playlist-order { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:10px 0; }
 .plugin-playlist-order :deep(.app-select) { flex:1 1 140px; min-width:0; max-width:220px; }
 .plugin-library-content { animation:plugin-content-enter var(--motion-page,300ms) cubic-bezier(.2,.75,.25,1) both; }
-@keyframes plugin-content-enter { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
+/* Keep the list origin fixed while a restored window measures its first visible row. */
+@keyframes plugin-content-enter { from { opacity: 0; } to { opacity: 1; } }
 html[data-motion='reduced'] .plugin-library-content { animation:none; }
 .plugin-standalone-header{flex-wrap:wrap;align-items:flex-start}
 .plugin-standalone-header h2{overflow-wrap:anywhere}

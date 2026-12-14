@@ -21,12 +21,14 @@ final class PlaybackRequest {
     }
     static Intent prepare(Context context, JSONObject supplied, boolean autoPlay, JSONObject prefetched) throws Exception {
         if (supplied == null || supplied.optLong("id") <= 0) throw new IOException("歌曲信息无效");
-        JSONObject song = new JSONObject(supplied.toString());
+        JSONObject song = LocalAudioChoice.restore(context, new JSONObject(supplied.toString()));
         MixedPlaylistStore.requirePlayable(context, song);
         if (song.optString("trackVolumeKey", "").isEmpty()) {
             song.put("trackVolumeKey", PlaybackVolume.trackKey(song));
         }
         long id = song.optLong("id");
+        JSONObject chosen = LocalAudioChoice.resolve(context, song);
+        if (chosen != null) return toIntent(context, chosen, localSource(chosen), autoPlay, null);
         if ("plugin-snapshot".equals(song.optString("source"))) {
             String pluginId = song.optString("pluginId"), scope = song.optString("pluginAccountScope");
             AndroidPluginManager.requireEnabled(context, pluginId);
@@ -49,7 +51,7 @@ final class PlaybackRequest {
             JSONObject local = LocalPlaybackResolver.match(context, song);
             if (local != null) {
                 song = local;
-                song.put("neteaseId", id);
+                song.put("neteaseId", id).put("matchedLocalAudio", true);
                 source = localSource(song);
             }
         } else if (source.isEmpty()) {
@@ -70,6 +72,8 @@ final class PlaybackRequest {
             } else {
                 if (NeteaseRadioLibrary.isProgram(song)) location = NeteaseRadioLibrary.resolve(context, song, false);
                 else if (PluginMedia.isPlugin(song)) location = PluginMedia.resolve(context, song);
+                else if (song.optBoolean("guestCatalog") && SessionStore.load(context).isEmpty())
+                    location = PlaybackSourceResolver.resolveGuest(context, id);
                 else {
                     LocalOnlyMode.requireOnline(context);
                     location = prefetched == null ? PlaybackSourceResolver.resolve(context, id) : prefetched;

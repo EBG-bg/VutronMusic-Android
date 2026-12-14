@@ -20,7 +20,7 @@ const items = computed(() => {
   return category.value === 'tracks' ? current : current.slice(0, 24)
 })
 const loading = computed(() => adjacent.value ? hasSubmittedQuery.value && !snapshot.value : store.searchLoading)
-const searched = computed(() => adjacent.value ? hasSubmittedQuery.value : Boolean(store.searchKeywords))
+const searched = hasSubmittedQuery
 // The neighbor snapshot contains only leading rows, not a pagination boundary.
 const more = computed(() => adjacent.value ? null : Boolean(store.searchNextPage || category.value !== 'tracks' && props.moreResults))
 const stateKey = computed(() => JSON.stringify(['search-tracks', store.profile?.userId, store.submittedSearch]))
@@ -28,7 +28,7 @@ const stateKey = computed(() => JSON.stringify(['search-tracks', store.profile?.
 
 <template>
   <component :is="nestedCategory ? 'div' : 'section'" :class="nestedCategory ? 'content-switch-stage swipe-surface' : 'page search-page'">
-    <NativeSearchHeader v-if="!nestedCategory" :active-category="category" />
+    <NativeSearchHeader v-if="!nestedCategory" :active-category="category"><slot /></NativeSearchHeader>
     <NativeSearchResults :category="category" :items="items" :loading="loading" :searched="searched" :more="more" :state-key="stateKey" />
   </component>
 </template>

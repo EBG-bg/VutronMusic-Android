@@ -62,6 +62,8 @@ final class AppUpdateManager {
     private boolean autoCheck, checking, downloading, installing, closed;
     private volatile boolean manualChecking;
     private int progress;
+    private long retryAt;
+    private String stableHint = "";
     private long downloadedBytes, totalBytes, checkedAt, readyVersionCode, lastProgressEvent;
 
     AppUpdateManager(Context context, Listener listener) throws Exception {
@@ -77,6 +79,7 @@ final class AppUpdateManager {
         selectedChannel = preferences.getString("selected_channel", "stable");
         if (!GithubReleaseUpdate.validChannel(selectedChannel)) selectedChannel = "stable";
         checkedAt = preferences.getLong("checked_at", 0);
+        retryAt = preferences.getLong("retry_at", 0);
         File cache = this.context.getCacheDir().getCanonicalFile();
         directory = new File(cache, "update");
         if (!directory.getCanonicalFile().equals(new File(cache, "update"))) throw new UpdateException("更新缓存目录无效");
@@ -142,7 +145,7 @@ final class AppUpdateManager {
         JSObject state = new JSObject().put("currentVersion", currentVersion).put("comparisonVersion", comparisonVersion).put("currentVersionCode", currentVersionCode)
                 .put("autoCheck", autoCheck).put("status", status).put("releaseUrl", release == null ? RELEASES_URL : release.releaseUrl)
                 .put("progress", progress).put("downloadedBytes", downloadedBytes).put("totalBytes", totalBytes)
-                .put("error", error).put("checkedAt", checkedAt).put("canInstall", canInstall)
+                .put("error", error).put("checkedAt", checkedAt).put("retryAt", retryAt).put("stableHint", stableHint).put("canInstall", canInstall)
                 .put("installAllowed", allowsInstall(BuildConfig.APP_EDITION)).put("autoCheckPaused", LocalOnlyMode.enabled(context));
         state.put("latestVersion", release == null ? "" : release.version).put("notes", release == null ? "" : release.notes);
         state.put("currentChannel", BuildConfig.RELEASE_CHANNEL).put("selectedChannel", selectedChannel)
@@ -215,10 +218,16 @@ final class AppUpdateManager {
         synchronized (this) {
             if (!allowsCheck(manual, LocalOnlyMode.enabled(context))) { callback.complete(getState()); return; }
             if (closed || !shouldCheck(manual, autoCheck, checkedAt, System.currentTimeMillis(), checking || downloading || installing)) { callback.complete(getState()); return; }
+            long now = System.currentTimeMillis();
+            if (retryAt > now && retryAt - now <= 86400000L) {
+                if (manual) { status = "error"; error = "UPDATE_RATE_LIMIT"; }
+                callback.complete(getState());
+                return;
+            }
+            stableHint = "";
             previousCheckedAt = checkedAt;
             channel = selectedChannel;
-            checking = true; manualChecking = manual; status = "checking"; error = ""; checkedAt = System.currentTimeMillis();
-            preferences.edit().putLong("checked_at", checkedAt).apply();
+            checking = true; manualChecking = manual; status = "checking"; error = "";
         }
         publish();
         worker.execute(() -> {
@@ -239,6 +248,9 @@ final class AppUpdateManager {
                         status = allowsInstall(BuildConfig.APP_EDITION) && same && readyVersionCode > 0 && apk.isFile() && apk.length() == latest.size ? "ready" : "available";
                         saveRelease();
                     }
+                    retryAt = 0;
+                    checkedAt = System.currentTimeMillis();
+                    preferences.edit().putLong("checked_at", checkedAt).remove("retry_at").apply();
                 }
             } catch (Exception failure) {
                 if (allowsCheck(manual, LocalOnlyMode.enabled(context))) fail(failure, "检查 GitHub 更新失败");
@@ -333,6 +345,38 @@ final class AppUpdateManager {
         });
     }
 
+    static long rateLimitRetryAt(int code, String remaining, long resetSeconds, long retrySeconds, long serverTime, long now) {
+        if (code != 403 && code != 429) return 0;
+        if (retrySeconds <= 0 && code != 429 && !"0".equals(remaining)) return 0;
+        long delay = Math.min(86400L, retrySeconds);
+        if ("0".equals(remaining)) {
+            long clock = serverTime > 0 ? serverTime : now;
+            delay = Math.max(delay, resetSeconds - clock / 1000L);
+        }
+        return now + (delay <= 0 ? 60 : Math.min(delay, 86400L)) * 1000L;
+    }
+
+    // Only a display hint. Installation always requires the verified API asset metadata.
+    private String publicReleaseHint() {
+        HttpURLConnection page = null;
+        try {
+            page = request(new URL("https://github.com/" + GithubReleaseUpdate.REPOSITORY + "/releases/latest"), "text/html");
+            connection = page;
+            page.setConnectTimeout(4000);
+            page.setReadTimeout(4000);
+            page.setRequestMethod("HEAD");
+            if (Thread.currentThread().isInterrupted() || !allowsCheck(manualChecking, LocalOnlyMode.enabled(context))) return "";
+            int code = page.getResponseCode();
+            if (code == 302 || code == 301 || code == 307 || code == 308)
+                return GithubReleaseUpdate.stableVersionFromLocation(page.getHeaderField("Location"));
+        } catch (IOException unavailable) {
+            // Keep the original API limit and its retry time.
+        } finally {
+            if (page != null) page.disconnect();
+        }
+        return "";
+    }
+
     private JSONArray fetchReleases() throws Exception {
         if (!allowsCheck(manualChecking, LocalOnlyMode.enabled(context))) throw new UpdateException("本地模式已暂停自动检查");
         HttpURLConnection request = request(new URL("https://api.github.com/repos/" + GithubReleaseUpdate.REPOSITORY + "/releases?per_page=100"), "application/vnd.github+json");
@@ -340,7 +384,23 @@ final class AppUpdateManager {
         if (!allowsCheck(manualChecking, LocalOnlyMode.enabled(context))) { request.disconnect(); throw new UpdateException("本地模式已暂停自动检查"); }
         try {
             int code = request.getResponseCode();
-            if (code == 403 || code == 429) throw new UpdateException("GitHub 请求受限，请稍后手动重试（HTTP " + code + "）");
+            if (code == 403 || code == 429) {
+                long retry = rateLimitRetryAt(code, request.getHeaderField("X-RateLimit-Remaining"),
+                        request.getHeaderFieldLong("X-RateLimit-Reset", 0),
+                        request.getHeaderFieldLong("Retry-After", 0), request.getDate(), System.currentTimeMillis());
+                if (retry > 0) {
+                    synchronized (this) {
+                        retryAt = retry;
+                        preferences.edit().putLong("retry_at", retry).apply();
+                    }
+                    request.disconnect();
+                    if (!closed && allowsCheck(manualChecking, LocalOnlyMode.enabled(context))) {
+                        String version = publicReleaseHint();
+                        synchronized (this) { stableHint = version; }
+                    }
+                    throw new UpdateException("UPDATE_RATE_LIMIT");
+                }
+            }
             if (code != 200) throw new UpdateException("GitHub 更新检查返回 HTTP " + code);
             try (InputStream input = request.getInputStream(); ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[16384]; int count;

@@ -32,6 +32,10 @@ export function createAuthSession(options: AuthSessionOptions) {
   const hasAccess = computed(() => loggedIn.value || localOnly.value)
   const loginVisible = computed(() => loginRequested.value || !hasAccess.value)
   const onlineAvailable = computed(() => loggedIn.value && !localOnly.value)
+  const guestSession = ref(false)
+  const catalogAvailable = computed(() => onlineAvailable.value || (
+    guestSession.value && !loggedIn.value && !manualLocalOnly.value && networkConnected.value
+  ))
   const qrLoginKey = ref('')
   const qrLoginImage = ref('')
   const qrLoginStatus = ref('')
@@ -77,6 +81,7 @@ export function createAuthSession(options: AuthSessionOptions) {
         const session = await vutronPlugin.getSession()
         if (request !== networkRequest || generation !== loginGeneration) return
         if (session.loggedIn && session.profile) profile.value = session.profile
+        guestSession.value = !session.loggedIn && !session.restorePending
       }
       const wasOffline = localOnly.value
       applyMode()
@@ -121,6 +126,7 @@ export function createAuthSession(options: AuthSessionOptions) {
   async function restore(afterBackup = false) {
     const generation = ++loginGeneration
     restored = false; networkRequest++
+    guestSession.value = false
     if (afterBackup) loginRequested.value = false
     await initializeNetworkMonitoring()
     try {
@@ -133,12 +139,14 @@ export function createAuthSession(options: AuthSessionOptions) {
       if (generation !== loginGeneration) return
       if (session.loggedIn && session.profile) profile.value = session.profile
       else if (afterBackup || !session.restorePending) profile.value = undefined
+      guestSession.value = !session.loggedIn && !session.restorePending
       applyMode(true)
       await vutronPlugin.setLocalOnly({ enabled: localOnly.value, manual: manualLocalOnly.value })
       if (generation !== loginGeneration) return
       if (!afterBackup && localOnly.value) options.resetToLocalLibrary()
     } catch (cause) {
       if (generation !== loginGeneration) return
+      guestSession.value = false
       setLocalOnlyPreference(true, false)
       if (afterBackup) profile.value = undefined
       if (!afterBackup) options.resetToLocalLibrary()
@@ -223,6 +231,7 @@ export function createAuthSession(options: AuthSessionOptions) {
     networkConnected.value = connected(mode.connected)
     networkRequest++; manualLocalOnly.value = false
     loginRequested.value = false
+    guestSession.value = false
     profile.value = account
     applyMode(true)
     if (localOnly.value) options.resetToLocalLibrary()
@@ -306,13 +315,14 @@ export function createAuthSession(options: AuthSessionOptions) {
     try { await vutronPlugin.logout() }
     catch (cause) { options.error.value = options.formatError(cause, t('mobile.runtimeText.logoutFailed')); return }
     profile.value = undefined
+    guestSession.value = true
     options.clearOnlineState()
     options.resetToLocalLibrary()
     await enterLocalOnly()
   }
 
   return {
-    profile, localOnly, manualLocalOnly, networkConnected, networkReason, connectivityRetrying, connectivityError, loginRequested, localModeLoading, loggedIn, hasAccess, loginVisible, onlineAvailable,
+    profile, localOnly, manualLocalOnly, networkConnected, networkReason, connectivityRetrying, connectivityError, loginRequested, localModeLoading, loggedIn, hasAccess, loginVisible, onlineAvailable, catalogAvailable,
     qrLoginKey, qrLoginImage, qrLoginStatus, qrLoginLoading,
     restore, enterLocalOnly, useAutomaticMode, refreshConnectivity, retryConnectivity, disposeNetworkMonitoring, requestLogin, login, createQrLogin, checkQrLogin, cancelQrLogin, logout
   }

@@ -23,6 +23,7 @@ export function createBilibiliLibrary(manualOffline: Ref<boolean>, connected: Re
   let generation = 0, sessionRequest = 0, listRequest = 0, pageRequest = 0, partsRequest = 0, qrRequest = 0
   let cursor: PluginContext = {}
   let favoritesKey = '', openingFavorite = ''
+  let pendingOwner = ''
   let sessionPromise: Promise<void> | undefined
   let sessionVerifying = false
   function fail(error: unknown) {
@@ -35,19 +36,21 @@ export function createBilibiliLibrary(manualOffline: Ref<boolean>, connected: Re
     if (code) { bilibiliError.value = code; throw new Error(code) }
   }
   function resetBilibiliLibrary() {
+    visibleCovers.clear()
     reads.cancel()
     ++generation; ++listRequest; ++pageRequest; ++partsRequest; ++qrRequest
     bilibiliFavorites.value = []; bilibiliTracks.value = []; bilibiliVideoParts.value = []; selectedBilibiliFavorite.value = undefined
     bilibiliHasMore.value = false; bilibiliTotal.value = 0; cursor = {}; bilibiliError.value = ''
     bilibiliQr.value = undefined; bilibiliQrStatus.value = undefined
     bilibiliLoading.value = bilibiliTracksLoading.value = bilibiliPartsLoading.value = bilibiliQrLoading.value = false
-    bilibiliOwnerId.value = ''; bilibiliVisibility.value = 'all'; favoritesKey = openingFavorite = ''
+    bilibiliOwnerId.value = ''; bilibiliVisibility.value = 'all'; favoritesKey = openingFavorite = pendingOwner = ''
   }
   // Cancels library reads only; playback, login and mutations have separate lifetimes.
   function suspendBilibiliRequests() {
+    visibleCovers.clear()
     reads.cancel()
     ++generation; ++listRequest; ++pageRequest; ++partsRequest; ++sessionRequest
-    sessionPromise = undefined; favoritesKey = openingFavorite = ''
+    sessionPromise = undefined; favoritesKey = openingFavorite = pendingOwner = ''
     bilibiliLoading.value = bilibiliTracksLoading.value = bilibiliPartsLoading.value = bilibiliSessionLoading.value = false
     cancelBilibiliQrLogin()
   }
@@ -61,7 +64,7 @@ export function createBilibiliLibrary(manualOffline: Ref<boolean>, connected: Re
   watch([manualOffline, connected], () => {
     if (manualOffline.value || !connected.value) {
       suspendBilibiliRequests()
-    }
+    } else drainCovers()
   }, { flush: 'sync' })
   onScopeDispose(suspendBilibiliRequests, true)
   onScopeDispose(onPlaylistCoversChanged(changes => {
@@ -173,21 +176,92 @@ export function createBilibiliLibrary(manualOffline: Ref<boolean>, connected: Re
     catch (error) { fail(error); throw error }
     finally { bilibiliBusy.value = false }
   }
-  async function loadBilibiliFavorites(options: { ownerId?: string; visibility?: BilibiliVisibility } = {}) {
+  function cancelBilibiliOwnerLookup() {
+    if (!pendingOwner) return
+    reads.cancel('list')
+    ++listRequest
+    pendingOwner = favoritesKey = ''
+    bilibiliLoading.value = false
+  }
+  function leaveBilibiliOwner() {
+    cancelBilibiliOwnerLookup()
+    bilibiliError.value = ''
+    if (!bilibiliOwnerId.value) return
+    closeBilibiliFavorite()
+    ++listRequest
+    reads.cancel('list')
+    for (const id of pendingCovers.keys()) reads.cancel('cover:' + id)
+    visibleCovers.clear()
+    favoritesKey = ''
+    bilibiliOwnerId.value = ''
+    bilibiliVisibility.value = 'all'
+    bilibiliFavorites.value = []
+    bilibiliLoading.value = false
+  }
+  async function loadBilibiliFavorites(options: { ownerId?: string; visibility?: BilibiliVisibility } = {}): Promise<boolean> {
     gate()
     const key = JSON.stringify([options.ownerId || '', options.visibility || 'all'])
-    if (bilibiliLoading.value && favoritesKey === key) return
+    if (bilibiliLoading.value && favoritesKey === key) return false
     favoritesKey = key
+    pendingOwner = options.ownerId || ''
     const token = ++listRequest, epoch = generation; bilibiliLoading.value = true; bilibiliError.value = ''
     try {
       const result = await call('userPlaylist', options, false, 'list')
       if (token === listRequest && epoch === generation) {
         bilibiliFavorites.value = result.playlists || []
         bilibiliOwnerId.value = options.ownerId || ''; bilibiliVisibility.value = options.visibility || 'all'
+        return true
       }
-    } catch (error) { if (token !== listRequest || epoch !== generation || isLibraryReadCancelled(error)) return; fail(error); throw error }
-    finally { if (token === listRequest) bilibiliLoading.value = false }
+      return false
+    } catch (error) { if (token !== listRequest || epoch !== generation || isLibraryReadCancelled(error)) return false; fail(error); throw error }
+    finally { if (token === listRequest) { bilibiliLoading.value = false; pendingOwner = '' } }
   }
+  const pendingCovers = new Map<string, number>()
+  const visibleCovers = new Set<string>()
+  const failedArtwork = new WeakMap<PluginItem, string>()
+  const checkedArtwork = new WeakSet<PluginItem>()
+  function requestBilibiliCover(id: string, visible: boolean, failedUri?: string) {
+    if (failedUri) {
+      const item = bilibiliFavorites.value.find(row => String(row.id) === id)
+      if (!item || item.customCover || item.picUrl !== failedUri || checkedArtwork.has(item)) return
+      failedArtwork.set(item, failedUri)
+    }
+    if (!visible) { visibleCovers.delete(id); return }
+    visibleCovers.add(id)
+    drainCovers()
+  }
+  function drainCovers() {
+    if (manualOffline.value || !connected.value || !bilibiliPlugin.value?.enabled) return
+    while (pendingCovers.size < 2 && visibleCovers.size) {
+      const id = visibleCovers.values().next().value!
+      visibleCovers.delete(id)
+      const item = bilibiliFavorites.value.find(row => String(row.id) === id)
+      if (!item || item.customCover || !item.trackCount || checkedArtwork.has(item)) continue
+      if (pendingCovers.has(id)) {
+        if (pendingCovers.get(id) !== listRequest) { visibleCovers.add(id); break }
+        continue
+      }
+      const failed = failedArtwork.get(item)
+      if (item.picUrl && item.picUrl !== failed) continue
+      const token = listRequest, epoch = generation
+      pendingCovers.set(id, token)
+      void call('getPlaylistDetail', pluginParams(item.sourceContext, { id }), false, 'cover:' + id)
+        .then(result => {
+          if (token !== listRequest || epoch !== generation || item.customCover || (item.picUrl && item.picUrl !== failed)) return
+          const detail = result.data as PluginItem
+          if (String(detail?.id) !== id || detail.customCover) return
+          checkedArtwork.add(item)
+          const alternative = detail.tracks?.find(row => row.picUrl && row.picUrl !== failed)
+          if (detail.picUrl && detail.picUrl !== failed) Object.assign(item, playlistArtwork(detail))
+          else if (alternative?.picUrl) Object.assign(item, {
+            picUrl: alternative.picUrl, automaticPicUrl: alternative.picUrl, coverSourceContext: alternative.sourceContext,
+          })
+        })
+        .catch(error => { if (!isLibraryReadCancelled(error)) console.warn('Bilibili artwork unavailable') })
+        .finally(() => { pendingCovers.delete(id); drainCovers() })
+    }
+  }
+
   async function openBilibiliFavorite(item: PluginItem | string) {
     gate()
     const target = String(typeof item === 'string' ? item : item.id)
@@ -210,11 +284,30 @@ export function createBilibiliLibrary(manualOffline: Ref<boolean>, connected: Re
     if (!bilibiliHasMore.value || bilibiliTracksLoading.value) return
     gate(); const token = pageRequest, epoch = generation; bilibiliTracksLoading.value = true; bilibiliError.value = ''
     try {
-      const result = await call('getPlaylistTracks', pluginParams(cursor), false, 'page')
-      if (token !== pageRequest || epoch !== generation) return
       const seen = new Set(bilibiliTracks.value.map(row => String(row.id)))
-      bilibiliTracks.value = [...bilibiliTracks.value, ...pluginItems(result.data).filter(row => !seen.has(String(row.id)) && Boolean(seen.add(String(row.id))))]
-      cursor = result.sourceContext || {}; bilibiliHasMore.value = result.hasMore === true; bilibiliTotal.value = result.count ?? bilibiliTotal.value
+      // An edited favourite can repeat an entire page without moving the sentinel.
+      for (let skipped = 0; skipped < 5; skipped++) {
+        const result = await call('getPlaylistTracks', pluginParams(cursor), false, 'page')
+        if (token !== pageRequest || epoch !== generation) return
+        const next = result.sourceContext || {}
+        if (!Array.isArray(result.data) || String(next.mediaId) !== String(cursor.mediaId)
+            || Number(next.pn) !== Number(cursor.pn) + 1) throw new Error('BILIBILI_INVALID_RESPONSE')
+        const rows = pluginItems(result.data)
+        const added = rows.filter(row => {
+          const id = String(row.id)
+          if (!id || seen.has(id)) return false
+          seen.add(id)
+          return true
+        })
+        bilibiliHasMore.value = result.hasMore === true && rows.length > 0
+        cursor = next
+        bilibiliTotal.value = result.count ?? bilibiliTotal.value
+        if (added.length) {
+          bilibiliTracks.value = [...bilibiliTracks.value, ...added]
+          break
+        }
+        if (!bilibiliHasMore.value) break
+      }
     } catch (error) { if (token !== pageRequest || epoch !== generation || isLibraryReadCancelled(error)) return; fail(error); throw error }
     finally { if (token === pageRequest) bilibiliTracksLoading.value = false }
   }
@@ -240,6 +333,7 @@ export function createBilibiliLibrary(manualOffline: Ref<boolean>, connected: Re
       const rows = queue.filter(row => row.playable !== false), index = rows.findIndex(row => row.id === track.id)
       await api.playMusicPlugin({ ...selected, queue: index < 0 ? [track] : rows, index: Math.max(0, index),
         playlistKey: String(selectedBilibiliFavorite.value?.id || ''), playlistName: selectedBilibiliFavorite.value?.name,
+        favoriteCursor: queue === bilibiliTracks.value && index >= 0 && bilibiliHasMore.value ? { ...cursor } : undefined,
         playlistSourceContext: selectedBilibiliFavorite.value?.sourceContext })
       await afterPlay()
     } catch (error) { fail(error); throw error }
@@ -251,9 +345,9 @@ export function createBilibiliLibrary(manualOffline: Ref<boolean>, connected: Re
   }
   function bilibiliMixedInput(track: PluginItem): VutronMixedTrackInput { return { kind: 'plugin', ...selection(track) } }
   return { bilibiliPlugin, bilibiliProfile, bilibiliLoggedIn, bilibiliFavorites, bilibiliTracks, bilibiliVideoParts,
-    bilibiliOwnerId, bilibiliVisibility, suspendBilibiliRequests, closeBilibiliFavorite,
+    bilibiliOwnerId, bilibiliVisibility, suspendBilibiliRequests, closeBilibiliFavorite, cancelBilibiliOwnerLookup, leaveBilibiliOwner,
     selectedBilibiliFavorite, bilibiliHasMore, bilibiliTotal, bilibiliLoading, bilibiliTracksLoading, bilibiliPartsLoading,
     bilibiliBusy, bilibiliSessionLoading, bilibiliError, bilibiliQr, bilibiliQrStatus, bilibiliQrLoading, refreshBilibiliSession, setBilibiliEnabled,
     createBilibiliQrLogin, checkBilibiliQrLogin, cancelBilibiliQrLogin, logoutBilibili, loadBilibiliFavorites,
-    openBilibiliFavorite, loadMoreBilibiliTracks, loadBilibiliVideoParts, playBilibiliTrack, queueBilibiliTrack, bilibiliMixedInput, resetBilibiliLibrary, setBilibiliFavoriteCover }
+    openBilibiliFavorite, requestBilibiliCover, loadMoreBilibiliTracks, loadBilibiliVideoParts, playBilibiliTrack, queueBilibiliTrack, bilibiliMixedInput, resetBilibiliLibrary, setBilibiliFavoriteCover }
 }

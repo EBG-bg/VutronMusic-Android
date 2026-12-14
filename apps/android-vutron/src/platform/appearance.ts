@@ -35,17 +35,34 @@ watch(resolvedAppearance, value => {
     console.warn('Unable to synchronize Android system bar appearance', error)
   })
 }, { immediate: true })
+function luminance(rgb: number[]) {
+  const [r, g, b] = rgb.map(value => {
+    const channel = value / 255
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
+}
+
+// Keep the chosen swatch intact. A switch or slider needs at least 3:1 against
+// both the surrounding neutral panel and the moving thumb, even with neon colors.
+function controlAccent(rgb: number[], dark: boolean) {
+  const target = dark ? 255 : 0
+  for (let step = 0; step < 32; step++) {
+    const tone = rgb.map(value => Math.round(value + (target - value) * step / 32))
+    const lightness = luminance(tone)
+    if (dark ? lightness >= 0.2 : lightness <= 0.23) return 'rgb(' + tone.join(' ') + ')'
+  }
+  return dark ? '#fff' : '#000'
+}
+
 watch([appearance, accent, resolvedAppearance], () => {
   const root = document.documentElement
   root.dataset.theme = resolvedAppearance.value
   root.style.colorScheme = resolvedAppearance.value
   root.style.setProperty('--color-primary', accent.value)
-  const linear = (start: number) => {
-    const channel = parseInt(accent.value.slice(start, start + 2), 16) / 255
-    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
-  }
-  const luminance = 0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5)
-  root.style.setProperty('--on-accent', luminance > 0.179 ? '#000' : '#fff')
+  const rgb = [1, 3, 5].map(start => parseInt(accent.value.slice(start, start + 2), 16))
+  root.style.setProperty('--on-accent', luminance(rgb) > 0.179 ? '#000' : '#fff')
+  root.style.setProperty('--control-accent', controlAccent(rgb, resolvedAppearance.value === 'dark'))
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', resolvedAppearance.value === 'dark' ? '#222222' : '#ffffff')
   if (localStorage.getItem('vutron:appearance') !== appearance.value) localStorage.setItem('vutron:appearance', appearance.value)
   if (localStorage.getItem('vutron:accent') !== accent.value) localStorage.setItem('vutron:accent', accent.value)

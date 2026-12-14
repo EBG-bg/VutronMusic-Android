@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import grid from '../assets/icons/grid.svg?url'
+import rows from '../assets/icons/rows.svg?url'
+import menu from '../assets/icons/menu.svg?url'
 import logo from '../assets/icons/original-logo.svg?url'
 import library from '../../../../src/renderer/assets/icons/library.svg?url'
 import search from '../../../../src/renderer/assets/icons/search.svg?url'
@@ -37,7 +40,7 @@ import error from '../assets/icons/error.svg?url'
 import abLoop from '../assets/icons/ab-loop.svg?url'
 import locate from '../../../../src/renderer/assets/icons/target.svg?url'
 
-const icons = { logo, library, search, settings, previous, next, play, pause, back, refresh, down, up, check, local, folder, lyrics, close, explore, list, repeat, repeatOne, shuffle, more, heart, heartSolid, plus, palette, timer, sort, drag, storage, update, empty, error, abLoop, locate }
+const icons = { grid, rows, menu, logo, library, search, settings, previous, next, play, pause, back, refresh, down, up, check, local, folder, lyrics, close, explore, list, repeat, repeatOne, shuffle, more, heart, heartSolid, plus, palette, timer, sort, drag, storage, update, empty, error, abLoop, locate }
 const props = defineProps<{ name: keyof typeof icons }>()
 const iconStyle = computed(() => ({ '--original-icon': `url("${icons[props.name]}")` }))
 </script>

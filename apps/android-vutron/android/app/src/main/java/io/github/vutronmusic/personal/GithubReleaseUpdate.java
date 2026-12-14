@@ -138,6 +138,15 @@ final class GithubReleaseUpdate {
         return null;
     }
 
+    static String stableVersionFromLocation(String location) {
+        String prefix = REPOSITORY_PATH + "/releases/tag/" + TAG_PREFIX;
+        URI uri = trustedHttpsUri(location);
+        if (uri == null || !uri.getRawPath().startsWith(prefix)) return "";
+        String version = uri.getRawPath().substring(prefix.length());
+        return version.length() <= 32 && parseVersion(version) != null && !isPreview(version)
+                && isRepositoryUrl(location, prefix + version) ? version : "";
+    }
+
     private static boolean isRepositoryUrl(String value, String expectedPath) {
         URI uri = trustedHttpsUri(value);
         return uri != null && "github.com".equalsIgnoreCase(uri.getHost())

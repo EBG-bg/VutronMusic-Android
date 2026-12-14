@@ -151,6 +151,107 @@ test('Bilibili depends on its own source/account, drops old-account favourites a
   assert.equal(calls, previous)
 })
 
+test('Bilibili covers recover once, custom art survives and playback gets only its own next cursor', async () => {
+  const plugin = { id: 'bilibili', enabled: true, accountScope: 'own' }
+  const song = id => ({ id, pluginId: 'bilibili', name: id, picUrl: 'picture-' + id, sourceContext: {} })
+  const folders = [{ id: '11', name: 'Own', trackCount: 40, picUrl: 'broken' },
+    { id: '12', name: 'Custom', trackCount: 2, picUrl: 'private', customCover: true },
+    { id: '13', name: 'Missing', trackCount: 1, picUrl: '' }]
+  const plays = [], reads = []
+  const bridge = {
+    listMusicPlugins: async () => ({ plugins: [plugin] }),
+    playMusicPlugin: async value => { plays.push(plain(value)) },
+    callMusicPlugin: async ({ method, params }) => {
+      if (method === 'getAccount') return { code: 200, loggedIn: true, user: { userId: 'own' } }
+      if (method === 'userPlaylist') return { code: 200, playlists: folders }
+      if (method === 'getPlaylistDetail') {
+        const id = params.id || params.mediaId
+        reads.push(id)
+        return { code: 200, data: { ...folders.find(row => row.id === id), picUrl: id === '13' ? 'good' : 'broken',
+          tracks: [song('first'), { ...song('unavailable'), playable: false }],
+          sourceContext: { mediaId: id, pn: 2, hasMore: true } } }
+      }
+      assert.equal(method, 'getPlaylistTracks')
+      return { code: 200, data: [song('first'), song('second'), song('second')], hasMore: false,
+        sourceContext: { mediaId: '11', pn: 3, hasMore: false } }
+    },
+  }
+  const scope = vue.effectScope()
+  const store = scope.run(() => load('stores/domains/bilibiliLibrary.ts', {}, bridge).createBilibiliLibrary(vue.ref(false), vue.ref(true), async () => {}))
+  try {
+    await store.refreshBilibiliSession()
+    await store.loadBilibiliFavorites()
+    store.requestBilibiliCover('11', true, 'broken')
+    store.requestBilibiliCover('12', true, 'private')
+    store.requestBilibiliCover('13', true)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(plain(store.bilibiliFavorites.value.map(row => row.picUrl)), ['picture-first', 'private', 'good'])
+    store.requestBilibiliCover('11', true, 'picture-first')
+    assert.deepEqual(reads, ['11', '13'])
+    await store.openBilibiliFavorite('11')
+    await store.playBilibiliTrack(store.bilibiliTracks.value[0])
+    assert.equal(plays[0].queue.length, 1)
+    assert.deepEqual(plays[0].favoriteCursor, { mediaId: '11', pn: 2, hasMore: true })
+    await store.playBilibiliTrack(song('part'), [song('part')])
+    assert.equal(plays[1].favoriteCursor, undefined)
+    await store.loadMoreBilibiliTracks()
+    assert.deepEqual(plain(store.bilibiliTracks.value.map(row => row.id)), ['first', 'unavailable', 'second'])
+    assert.equal(store.bilibiliHasMore.value, false)
+  } finally { scope.stop() }
+})
+
+test('Bilibili retries interrupted covers and never advances on a different folder or a repeated cursor', async () => {
+  const scope = vue.effectScope()
+  const connected = vue.ref(true)
+  const plugin = { id: 'bilibili', enabled: true, accountScope: 'own' }
+  const item = { id: '17', name: 'Own', trackCount: 80 }
+  const song = id => ({ id, name: id, pluginId: 'bilibili' })
+  let cancel, covers = 0, pages = 0
+  const bridge = {
+    listMusicPlugins: async () => ({ plugins: [plugin] }),
+    callMusicPlugin: async ({ method, params }) => {
+      if (method === 'getAccount') return { code: 200, loggedIn: true, user: { userId: 'own' } }
+      if (method === 'userPlaylist') return { code: 200, playlists: [item] }
+      if (method === 'getPlaylistDetail') {
+        if (++covers === 1) return new Promise(resolve => { cancel = resolve })
+        return { code: 200, data: { ...item, picUrl: 'recovered', tracks: [song('first')],
+          sourceContext: { mediaId: '17', pn: 2, hasMore: true } } }
+      }
+      assert.equal(method, 'getPlaylistTracks')
+      pages++
+      assert.equal(params.pn, pages <= 3 ? 2 : 3)
+      if (pages === 1) return { code: 200, data: [song('wrong')], hasMore: true, sourceContext: { mediaId: '18', pn: 3 } }
+      if (pages === 2) return { code: 200, data: [], hasMore: true, sourceContext: { mediaId: '17', pn: 2 } }
+      if (pages === 3) return { code: 200, data: [song('first')], hasMore: true, sourceContext: { mediaId: '17', pn: 3 } }
+      return { code: 200, data: [song('last')], hasMore: false, sourceContext: { mediaId: '17', pn: 4 } }
+    },
+  }
+  const store = scope.run(() => load('stores/domains/bilibiliLibrary.ts', {}, bridge).createBilibiliLibrary(vue.ref(false), connected, async () => {}))
+  try {
+    await store.refreshBilibiliSession()
+    await store.loadBilibiliFavorites()
+    store.requestBilibiliCover('17', true)
+    await new Promise(resolve => setImmediate(resolve))
+    connected.value = false
+    connected.value = true
+    store.requestBilibiliCover('17', true)
+    cancel({ code: 200, data: { ...item, picUrl: 'expired' } })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(store.bilibiliFavorites.value[0].picUrl, 'recovered')
+    assert.equal(covers, 2)
+    await store.openBilibiliFavorite('17')
+    for (let i = 0; i < 2; i++) {
+      await assert.rejects(store.loadMoreBilibiliTracks(), /BILIBILI_INVALID_RESPONSE/)
+      assert.equal(store.bilibiliHasMore.value, true)
+      assert.equal(store.bilibiliTracks.value.length, 1)
+    }
+    await store.loadMoreBilibiliTracks()
+    assert.equal(pages, 4)
+    assert.deepEqual(plain(store.bilibiliTracks.value.map(row => row.id)), ['first', 'last'])
+    assert.equal(store.bilibiliHasMore.value, false)
+  } finally { scope.stop() }
+})
+
 test('local cover edits synchronize Bilibili, generic detail, history and unmounted snapshots without stale reads undoing them', async () => {
   const modules = new Map(), pending = deferred(), offline = vue.ref(false)
   const plugin = { id: 'bilibili', name: 'Bilibili', type: 'library', enabled: true, accountScope: 'account-a', methods: ['userPlaylist', 'getPlaylistDetail', 'getPlaylistTracks'] }

@@ -22,6 +22,7 @@ final class PlaybackQueue {
         final JSONArray upNext;
         final boolean insertedPlaying;
         final int index;
+        final BilibiliQueuePage continuation;
         Snapshot(String token, JSONArray songs, int index) {
             this(token, songs, index, new JSONArray());
         }
@@ -29,11 +30,21 @@ final class PlaybackQueue {
             this(token, songs, index, upNext, false);
         }
         Snapshot(String token, JSONArray songs, int index, JSONArray upNext, boolean insertedPlaying) {
+            this(token, songs, index, upNext, insertedPlaying, null);
+        }
+        Snapshot(String token, JSONArray songs, int index, JSONArray upNext, boolean insertedPlaying, BilibiliQueuePage continuation) {
+            this.continuation = continuation;
             this.token = token;
             this.songs = songs;
             this.upNext = upNext;
             this.insertedPlaying = insertedPlaying;
             this.index = songs.length() == 0 ? -1 : Math.max(0, Math.min(index, songs.length() - 1));
+        }
+        Snapshot withContinuation(BilibiliQueuePage page) {
+            return new Snapshot(token, songs, index, upNext, insertedPlaying, page);
+        }
+        private Snapshot copy(JSONArray rows, int cursor, JSONArray pending, boolean inserted) {
+            return new Snapshot(token, rows, cursor, pending, inserted, continuation);
         }
         int count() { return songs.length(); }
         JSONObject current() { return songs.optJSONObject(index); }
@@ -41,16 +52,16 @@ final class PlaybackQueue {
             if (count() == 0) return this;
             return at(Math.floorMod(index + direction, count()));
         }
-        Snapshot at(int position) { return new Snapshot(token, songs, position, upNext, position == index && insertedPlaying); }
+        Snapshot at(int position) { return copy(songs, position, upNext, position == index && insertedPlaying); }
         Snapshot appendNext(JSONObject supplied) throws Exception {
             JSONArray pending = new JSONArray(upNext.toString());
             pending.put(copyTrack(supplied));
-            return new Snapshot(token, songs, index, pending, insertedPlaying);
+            return copy(songs, index, pending, insertedPlaying);
         }
         Snapshot appendTail(JSONObject supplied) throws Exception {
             JSONArray updated = new JSONArray(songs.toString());
             updated.put(copyTrack(supplied));
-            return new Snapshot(token, updated, index, upNext, insertedPlaying);
+            return copy(updated, index, upNext, insertedPlaying);
         }
         Snapshot consumeNext(int selected) throws Exception {
             if (selected < 0 || selected >= upNext.length()) throw new IllegalArgumentException("插队歌曲索引无效");
@@ -61,7 +72,7 @@ final class PlaybackQueue {
                 updated.put(safeCopy(songs.getJSONObject(row)));
             }
             if (target >= songs.length()) updated.put(safeCopy(upNext.getJSONObject(selected)));
-            return new Snapshot(token, updated, target, without(upNext, selected), true);
+            return copy(updated, target, without(upNext, selected), true);
         }
         Snapshot next(int mode, boolean automatic, int randomChoice) throws Exception {
             if (upNext.length() > 0) return consumeNext(0);
@@ -79,26 +90,26 @@ final class PlaybackQueue {
         Snapshot remove(int selected, boolean inserted) throws Exception {
             JSONArray source = inserted ? upNext : songs;
             if (selected < 0 || selected >= source.length()) throw new IllegalArgumentException("播放队列索引无效");
-            if (inserted) return new Snapshot(token, songs, index, without(upNext, selected), insertedPlaying);
+            if (inserted) return copy(songs, index, without(upNext, selected), insertedPlaying);
             JSONArray updated = without(songs, selected);
             int cursor = selected < index ? index - 1 : index;
             // Deleting the last current row continues with the first remaining row.
             if (cursor >= updated.length()) cursor = 0;
-            Snapshot result = new Snapshot(token, updated, cursor, upNext, selected != index && insertedPlaying);
+            Snapshot result = copy(updated, cursor, upNext, selected != index && insertedPlaying);
             if (updated.length() == 0 && upNext.length() > 0) return result.consumeNext(0);
             return result;
         }
-        Snapshot clearNext() { return new Snapshot(token, songs, index, new JSONArray(), insertedPlaying); }
+        Snapshot clearNext() { return copy(songs, index, new JSONArray(), insertedPlaying); }
         Snapshot appendMany(JSONArray tracks, boolean next) throws Exception {
             JSONArray destination = new JSONArray((next ? upNext : songs).toString());
             for (int i = 0; i < tracks.length(); i++) destination.put(copyTrack(tracks.getJSONObject(i)));
-            return next ? new Snapshot(token, songs, index, destination, insertedPlaying) : new Snapshot(token, destination, index, upNext, insertedPlaying);
+            return next ? copy(songs, index, destination, insertedPlaying) : copy(destination, index, upNext, insertedPlaying);
         }
         Snapshot insert(int position, boolean pending, JSONObject track) throws Exception {
             JSONArray source = pending ? upNext : songs, result = new JSONArray(); int target = Math.max(0, Math.min(position, source.length()));
             for (int i = 0; i <= source.length(); i++) { if (i == target) result.put(copyTrack(track)); if (i < source.length()) result.put(source.getJSONObject(i)); }
-            return pending ? new Snapshot(token, songs, index, result, insertedPlaying)
-                    : new Snapshot(token, result, count() == 0 ? 0 : target <= index ? index + 1 : index, upNext, insertedPlaying);
+            return pending ? copy(songs, index, result, insertedPlaying)
+                    : copy(result, count() == 0 ? 0 : target <= index ? index + 1 : index, upNext, insertedPlaying);
         }
         Snapshot withoutMatching(java.util.function.Predicate<JSONObject> removed) {
             JSONArray kept = new JSONArray(), pending = new JSONArray(); int cursor = index;
@@ -129,7 +140,8 @@ final class PlaybackQueue {
         }
         String encode() throws Exception {
             return new JSONObject().put("token", token).put("songs", songs).put("upNext", upNext)
-                    .put("index", index).put("insertedPlaying", insertedPlaying).toString();
+                    .put("index", index).put("insertedPlaying", insertedPlaying)
+                    .put("biliCursor", continuation == null ? null : continuation.encode()).toString();
         }
     }
 
@@ -147,7 +159,8 @@ final class PlaybackQueue {
         JSONArray songs = data.getJSONArray("songs");
         if (!token.equals(data.getString("token"))) return null;
         JSONArray pending = data.optJSONArray("upNext");
-        return new Snapshot(token, songs, index, pending == null ? new JSONArray() : pending, data.optBoolean("insertedPlaying"));
+        return new Snapshot(token, songs, index, pending == null ? new JSONArray() : pending, data.optBoolean("insertedPlaying"),
+                BilibiliQueuePage.decode(data.optJSONObject("biliCursor")));
     }
 
     static synchronized Snapshot replace(Context context, JSONArray songs, int index) throws Exception {

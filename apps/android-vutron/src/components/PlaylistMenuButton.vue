@@ -24,6 +24,27 @@ function open(playlist?: VutronPlaylist) {
 <style scoped>
 .playlist-menu-button.button-icon { width:44px; height:44px; flex:0 0 44px; padding:0; margin:0; border-radius:var(--radius-control); color:var(--muted); font-size:20px; }
 .playlist-menu-button.button-icon:is([data-original-feedback],:focus-visible) { color:var(--accent-ink); background:var(--accent-soft); }
-.playlist-menu-card.button-icon { position:absolute; inset:2px 2px auto auto; z-index:1; background:var(--color-body-bg); }
+.playlist-menu-card.button-icon {
+  position: absolute;
+  inset: 0 0 auto auto;
+  z-index: 1;
+  border-radius: 50%;
+  color: white;
+  background: radial-gradient(circle, rgb(12 16 24 / 58%) 14px, transparent 15px);
+  font-size: 17px;
+}
+@container playlist-tile (max-width: 95px) {
+  .playlist-menu-card.button-icon {
+    position: static;
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    height: 40px;
+    margin-top: 4px;
+    background: var(--surface);
+    color: var(--muted);
+    border-radius: 10px;
+  }
+}
 @media (hover:hover) and (pointer:fine) { .playlist-menu-button.button-icon:hover { color:var(--accent-ink); background:var(--accent-soft); } }
 </style>

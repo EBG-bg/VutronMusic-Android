@@ -10,6 +10,7 @@ export interface ShellNavigationOptions {
   localOnly: Ref<boolean>
   loginRequested: Ref<boolean>
   onlineAvailable: Ref<boolean>
+  catalogAvailable?: Ref<boolean>
   selectedPlaylist: Ref<VutronPlaylist | undefined>
   selectedEntity: Ref<ShellEntity | undefined>
   selectedLocalCollection: Ref<VutronLocalCollection | undefined>
@@ -76,7 +77,7 @@ export function createShellNavigation(options: ShellNavigationOptions) {
     if (
       !activeMusicSourceId.value &&
       !onlineAvailable.value &&
-      ['home', 'search', 'entity'].includes(tab)
+      (tab === 'home' || (tab === 'search' || tab === 'entity') && !options.catalogAvailable?.value)
     ) return
     if (tab === activeTab.value) return
     if (activeTab.value === 'playlist' && tab === playlistOrigin.value) {
@@ -132,7 +133,8 @@ export function createShellNavigation(options: ShellNavigationOptions) {
     activeMusicSourceId.value = pluginId
     selectedPlaylist.value = undefined; selectedEntity.value = undefined; selectedLocalCollection.value = undefined
     tracks.value = []
-    activeTab.value = !pluginId && !onlineAvailable.value && tab !== 'library' ? 'library' : tab
+    const guestSearch = tab === 'search' && options.catalogAvailable?.value
+    activeTab.value = !pluginId && !onlineAvailable.value && !guestSearch ? 'library' : tab
   }
 
   function discardMusicSource(pluginId: string) {

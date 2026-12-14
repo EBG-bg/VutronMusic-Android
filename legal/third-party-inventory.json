@@ -87,6 +87,22 @@
     },
     {
       "category": "frontend",
+      "name": "@lucide/vue",
+      "version": "1.91.0",
+      "declaredLicense": "ISC",
+      "source": "apps/android-vutron/node_modules/@lucide/vue",
+      "licenseFiles": [
+        "legal/licenses/frontend/Lucide-LICENSE.txt"
+      ],
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/lucide-icons/lucide.git",
+        "directory": "packages/vue"
+      },
+      "licenseMapping": "The package declares ISC. Its LICENSE also includes the MIT notice for the listed icons derived from Feather."
+    },
+    {
+      "category": "frontend",
       "name": "vue-i18n",
       "version": "11.4.16",
       "declaredLicense": "MIT",

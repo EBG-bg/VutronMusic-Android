@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, toRef } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { coverOf, remoteCoverOf } from '../platform/coverSource'
 import { useAndroidShellStore } from '../stores/androidShell'
 import type { VutronPlaylist, VutronTrack } from '../platform/vutronPlugin'
 import type { PluginContext } from '../plugins/protocol'
@@ -35,18 +36,17 @@ const store = useAndroidShellStore()
 const preview = inject(navigationPreviewKey, false)
 const libraryManagement = useLibraryManagement()
 const runBatch = (action: string, tracks: VutronTrack[]) => props.runBatch?.(action, tracks) ?? Promise.resolve(false)
-function coverOf(item: VutronPlaylist) { return item.coverLocalUri || item.coverImgUrl || '' }
 const playlistOwner = computed(() => store.cachedPlaylists.find(p => !p.pluginCacheKey && p.cacheOwnerId)?.cacheOwnerId || store.profile?.userId || 0)
 const offlineEntryKey = (playlist: VutronPlaylist) => playlist.pluginCacheKey ? `plugin:${playlist.pluginCacheKey}` : `${playlist.cacheOwnerId || playlistOwner.value}:${playlist.id}`
 function playlistSummary(count: number, source?: string) {
   const tracks = t('mobile.common.tracks', { count })
   return source ? t('mobile.playlistCache.sourceTrackCount', { source, tracks }) : tracks
 }
-const onlinePlaylistEntries = computed(() => store.playlists.map(p => ({ key: String(store.profile?.userId || 0) + ':' + p.id, name:p.name, count:p.trackCount || 0, cover:coverOf(p), remoteCover:p.coverImgUrl, createTime:p.createTime })))
+const onlinePlaylistEntries = computed(() => store.playlists.map(p => ({ key: String(store.profile?.userId || 0) + ':' + p.id, name:p.name, count:p.trackCount || 0, cover:coverOf(p), remoteCover:remoteCoverOf(p), createTime:p.createTime })))
 const offlinePlaylistsByKey = computed(() => new Map(store.cachedPlaylists.map(p => [offlineEntryKey(p), p])))
 const offlinePlaylistEntries = computed(() => Array.from(offlinePlaylistsByKey.value, ([key, p]) => ({
   key, name:p.name, count:p.trackCount || 0, subtitle: p.cacheProviderName ? playlistSummary(p.trackCount || 0, p.cacheProviderName) : undefined,
-  cover: p.pluginCacheKey ? p.coverLocalUri : coverOf(p), remoteCover:p.pluginCacheKey ? undefined : p.coverImgUrl, createTime:p.createTime
+  cover: p.pluginCacheKey ? p.coverLocalUri : coverOf(p), remoteCover:p.pluginCacheKey ? undefined : remoteCoverOf(p), createTime:p.createTime
 })))
 const localPlaylistEntries = computed(() => store.localLibrary.playlists.map(p => ({ key:p.id, name:p.name, count:p.trackCount, createTime:p.createTime })))
 const offlineCoverWarning = computed(() => store.cachedPlaylists.some(p => p.coverLoadError === 'COVER_READ_FAILED'))
@@ -98,15 +98,15 @@ defineExpose({ closeSelection })
     <template v-if="libraryMode === 'playlists'">
       <PlaylistLibrary :entries="onlinePlaylistEntries" :scope="'netease:' + (store.profile?.userId || 0)" :query="libraryQuery" :loading="store.playlistsLoading" @open="openOnlinePlaylistKey">
         <template #row-actions="{ item, placement }"><PlaylistMenuButton :playlist="onlinePlaylistsByKey.get(item.key)" :placement="placement" /></template>
-        <template #actions><button v-if="store.onlineAvailable" class="secondary-button create-playlist-button" type="button" :disabled="store.onlineMutationBusy" @click="store.openCreateOnlinePlaylist"><OriginalIcon name="plus" />{{ $t('mobile.netease.create') }}</button><button v-if="store.onlineNeedsRefresh" class="text-button" type="button" :disabled="store.onlineMutationBusy" @click="store.refreshOnlineLibrary"><OriginalIcon name="refresh" />{{ $t('mobile.netease.refresh') }}</button></template>
+        <template #actions><button v-if="store.onlineAvailable" class="secondary-button create-playlist-button" type="button" :aria-label="$t('mobile.netease.create')" :title="$t('mobile.netease.create')" :disabled="store.onlineMutationBusy" @click="store.openCreateOnlinePlaylist"><OriginalIcon name="plus" /><span class="button-label">{{ $t('mobile.netease.create') }}</span></button><button v-if="store.onlineNeedsRefresh" class="text-button" type="button" :disabled="store.onlineMutationBusy" @click="store.refreshOnlineLibrary"><OriginalIcon name="refresh" />{{ $t('mobile.netease.refresh') }}</button></template>
       </PlaylistLibrary>
     </template>
 
     <div v-else-if="libraryMode === 'mixed'" class="mixed-library-content">
       <PlaylistLibrary v-if="mixedPlaylistEntries.length || store.mixedPlaylistsLoading" :entries="mixedPlaylistEntries" scope="mixed:device" :query="libraryQuery" :loading="store.mixedPlaylistsLoading && !mixedPlaylistEntries.length" @open="openMixedPlaylistKey">
         <template #actions>
-          <button v-if="vutronPlugin.manageMixedPlaylist" class="secondary-button create-playlist-button" type="button" @click="openCreateMixedPlaylist()">
-            <OriginalIcon name="plus" />{{ $t('mobile.mixed.create') }}
+          <button v-if="vutronPlugin.manageMixedPlaylist" class="secondary-button create-playlist-button" type="button" :aria-label="$t('mobile.mixed.create')" :title="$t('mobile.mixed.create')" @click="openCreateMixedPlaylist()">
+            <OriginalIcon name="plus" /><span class="button-label">{{ $t('mobile.mixed.create') }}</span>
           </button>
         </template>
       </PlaylistLibrary>
@@ -115,7 +115,7 @@ defineExpose({ closeSelection })
         <h3>{{ $t('mobile.mixed.empty') }}</h3>
         <p class="setting-note">{{ $t('mobile.mixed.emptyHint') }}</p>
         <button v-if="vutronPlugin.manageMixedPlaylist" type="button" class="primary-button" @click="openCreateMixedPlaylist()">
-          <OriginalIcon name="plus" />{{ $t('mobile.mixed.create') }}
+          <OriginalIcon name="plus" /><span class="button-label">{{ $t('mobile.mixed.create') }}</span>
         </button>
       </section>
     </div>

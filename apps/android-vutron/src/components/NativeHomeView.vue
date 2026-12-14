@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAndroidShellStore } from '../stores/androidShell'
 import type { VutronTrack } from '../platform/vutronPlugin'
@@ -7,6 +7,7 @@ import { isCurrentTrack } from '../platform/currentTrack'
 import { navigationPreviewKey, type HomeShelfPositions } from '../composables/navigationPreview'
 import { vTrackMenu } from '../composables/trackActionMenu'
 import originalBrandLogo from '../../../../src/renderer/assets/images/vutronmusic-icon.png?url'
+import { coverOf } from '../platform/coverSource'
 import CoverImage from './CoverImage.vue'
 import OriginalIcon from './OriginalIcon.vue'
 import OnlinePlaylistCard from './OnlinePlaylistCard.vue'
@@ -39,7 +40,27 @@ const shelves = () => home.value?.querySelectorAll<HTMLElement>('[data-home-shel
 function previewItems<T>(items: T[], shelf: string) {
   return preview ? items.slice(0, Math.max(8, props.shelfPositions.get(shelf)?.previewCount ?? 0)) : items
 }
-const recommendations = computed(() => previewItems(store.homeData.playlists, 'playlists'))
+const playlistFilter = ref('')
+const playlistField = ref<HTMLInputElement>()
+const filtering = ref(false)
+async function togglePlaylistFilter() {
+  filtering.value = !filtering.value
+  playlistFilter.value = ''
+  if (filtering.value) {
+    await nextTick()
+    playlistField.value?.focus({ preventScroll: true })
+  }
+}
+const recommendations = computed(() => {
+  const query = playlistFilter.value.trim().normalize('NFKC').toLowerCase()
+  const list = previewItems(store.homeData.playlists, 'playlists')
+  return !query ? list : list.filter(item =>
+    [item.name, item.copywriter].some(text => text?.normalize('NFKC').toLowerCase().includes(query)))
+})
+const hasRecommendations = computed(() => {
+  const { playlists, dailyTracks, artists, albums, charts } = store.homeData
+  return Boolean(playlists.length || dailyTracks.length || artists.length || albums.length || charts.length)
+})
 const charts = computed(() => previewItems(store.homeData.charts, 'charts'))
 const showQuickHub = computed(() => Boolean(props.mixedSupported || store.onlineAvailable || props.bilibiliAvailable))
 const bilibiliSubtitle = computed(() => {
@@ -68,9 +89,6 @@ onBeforeUnmount(() => {
   }
 })
 const currentDailyIndex = computed(() => store.homeData.dailyTracks.slice(0, 8).findIndex(track => isCurrentTrack(track, store.playback.track, 'netease:' + (store.profile?.userId || 0))))
-function coverOf(item: { coverLocalUri?: string; coverImgUrl?: string; picLocalUri?: string; picUrl?: string }) {
-  return item.coverLocalUri || item.picLocalUri || item.coverImgUrl || item.picUrl || ''
-}
 function heroPosition(index: number) {
   const length = store.homeData.banners.length
   const delta = (index - props.heroIndex + length) % length
@@ -92,7 +110,6 @@ function endHeroSwipe(event: TouchEvent) {
       </button>
       <div class="hero-dots"><button v-for="(banner, index) in store.homeData.banners" :key="`${banner.id}-${index}`" type="button" :class="{ active: index === heroIndex }" :aria-label="$t('mobile.shellUi.carouselItem', { count: index + 1 })" @click="emit('heroSelect', index)"></button></div>
     </div>
-    <div v-else class="hero-placeholder"><span class="eyebrow">YOUR MUSIC, YOUR WAY</span><b>{{ $t('mobile.home.discover') }}</b><button class="text-button" type="button" :disabled="store.homeLoading" @click="emit('refresh')">{{ store.homeLoading ? t('mobile.shellUi.loading') : t('mobile.shellUi.refreshRecommendations') }}</button></div>
 
     <div v-if="showQuickHub" class="home-quick-hub" role="navigation" :aria-label="$t('nav.library')">
       <button v-if="mixedSupported" type="button" class="home-quick-card" @click="emit('openMixed')">
@@ -103,14 +120,14 @@ function endHeroSwipe(event: TouchEvent) {
         </span>
       </button>
       <button v-if="store.onlineAvailable" type="button" class="home-quick-card" @click="emit('openRadio')">
-        <span class="home-quick-icon violet"><OriginalIcon name="explore" /></span>
+        <span class="home-quick-icon radio"><OriginalIcon name="explore" /></span>
         <span class="home-quick-copy">
           <b>{{ $t('mobile.radio.entry') }}</b>
           <small>{{ $t('mobile.radio.quickSubtitle') }}</small>
         </span>
       </button>
       <button v-if="bilibiliAvailable" type="button" class="home-quick-card" @click="emit('openBilibili')">
-        <span class="home-quick-icon coral"><OriginalIcon name="play" /></span>
+        <span class="home-quick-icon bilibili"><OriginalIcon name="play" /></span>
         <span class="home-quick-copy">
           <b>{{ $t('mobile.bilibili.title') }}</b>
           <small>{{ bilibiliSubtitle }}</small>
@@ -118,8 +135,22 @@ function endHeroSwipe(event: TouchEvent) {
       </button>
     </div>
 
+    <div v-if="!hasRecommendations && !store.homeLoading && !store.error" class="home-empty">
+      <OriginalIcon name="logo" />
+      <b>{{ $t('mobile.home.discover') }}</b>
+      <button class="secondary-button" type="button" @click="emit('refresh')">
+        <OriginalIcon name="refresh" />{{ $t('mobile.shellUi.refreshRecommendations') }}
+      </button>
+    </div>
     <section v-if="store.homeData.playlists.length" class="home-section">
-      <div class="home-section-title"><div><h3>{{ $t('home.recommendPlaylist') }}</h3></div><button class="text-button" type="button" @click="emit('navigate', 'library')">{{ $t('mobile.common.more') }}</button></div>
+      <div class="home-section-title"><div><h3>{{ $t('home.recommendPlaylist') }}</h3></div>
+        <button type="button" class="icon-button playlist-filter-toggle" :aria-expanded="filtering" :aria-label="$t(filtering ? 'mobile.common.close' : 'mobile.shellUi.searchPlaylists')" @click="togglePlaylistFilter"><OriginalIcon :name="filtering ? 'close' : 'search'" /></button>
+        <button class="text-button" type="button" @click="emit('navigate', 'library')">{{ $t('mobile.common.more') }}</button></div>
+      <label v-if="filtering" class="search-box">
+        <span><OriginalIcon name="search" /></span>
+        <input ref="playlistField" v-model="playlistFilter" type="search" :placeholder="$t('mobile.shellUi.searchPlaylists')" :aria-label="$t('mobile.shellUi.searchPlaylists')" @keydown.esc.stop="togglePlaylistFilter" />
+      </label>
+      <p v-if="filtering && !recommendations.length" class="setting-note" role="status">{{ $t('mobile.mobile150.empty') }}</p>
       <div class="horizontal-cards" data-home-shelf="playlists"><OnlinePlaylistCard v-for="item in recommendations" :key="item.id" :playlist="item" :subtitle="item.copywriter || t('mobile.shellUi.songs', { count: item.trackCount ?? 0 })" shelf /></div>
     </section>
     <section v-if="store.homeData.dailyTracks.length" class="home-section">
@@ -134,56 +165,70 @@ function endHeroSwipe(event: TouchEvent) {
 </template>
 
 <style scoped>
+.playlist-filter-toggle { margin-left: auto; flex-shrink: 0; }
 .home-quick-hub {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 8px;
-  margin-top: 16px;
+  margin-top: 12px;
 }
 .home-quick-card {
   min-width: 0;
-  min-height: 62px;
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 10px;
-  border: 1px solid var(--line);
+  gap: 10px;
+  padding: 12px;
+  border: 0;
   border-radius: var(--radius-card);
-  background: var(--surface-card);
   color: var(--ink);
-  box-shadow: var(--shadow);
-  text-align: left;
-  transition: transform .16s ease, border-color .18s ease, background-color .18s ease;
+  background: var(--surface);
+  text-align: start;
 }
-.home-quick-card:active { transform: scale(.975); }
+.home-quick-card:enabled:active { transform: scale(.97); background: var(--accent-soft); }
 .home-quick-icon {
-  width: 34px;
-  height: 34px;
-  flex: 0 0 34px;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
   display: grid;
   place-items: center;
-  border-radius: 10px;
+  font-size: 20px;
+  border-radius: 50%;
   color: var(--accent-ink);
   background: var(--accent-soft);
 }
-.home-quick-icon.violet {
-  color: var(--ink);
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+.home-quick-icon.radio {
+  font-size: 26px;
+  color: color-mix(in srgb, #8061cf 75%, var(--ink));
+  background: color-mix(in srgb, #8061cf 15%, var(--surface));
 }
-.home-quick-icon.coral {
-  color: var(--accent-ink);
-  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+.home-quick-icon.bilibili {
+  font-size: 15px;
+  color: color-mix(in srgb, #ec638a 72%, var(--ink));
+  background: color-mix(in srgb, #ec638a 14%, var(--surface));
 }
-.home-quick-copy { min-width: 0; flex: 1 1 0; }
-.home-quick-copy b, .home-quick-copy small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.home-quick-copy b { font-size: calc(12.5px * var(--ui-font-scale, 1)); font-weight: 680; line-height: 1.28; }
-.home-quick-copy small { margin-top: 2px; color: var(--muted); font-size: calc(10.5px * var(--ui-font-scale, 1)); font-variant-numeric: tabular-nums; }
-@media (max-width: 360px) {
-  .home-quick-hub { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.home-quick-copy { min-width: 0; }
+.home-quick-copy b, .home-quick-copy small { display: block; }
+.home-quick-copy b { font-size: .84375rem; font-weight: 680; line-height: 1.35; overflow-wrap: anywhere; }
+.home-quick-copy small { margin-top: 3px; color: var(--muted); font-size: .71875rem; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 520px) {
+  .home-quick-hub:has(> :nth-child(3)) .home-quick-card { flex-direction: column; padding: 10px 4px; text-align: center; gap: 6px; }
+  .home-quick-hub:has(> :nth-child(3)) .home-quick-copy { max-width: 100%; }
 }
-@media (hover: hover) {
-  .home-quick-card:hover { border-color: var(--accent-border, var(--accent)); background: var(--accent-soft); }
+@media (max-width: 359px) {
+  .home-quick-card { flex-direction: column; padding: 10px 4px; text-align: center; gap: 6px; }
+  .home-quick-copy { max-width: 100%; }
 }
-html[data-motion='reduced'] .home-quick-card { transition: none; }
-html[data-motion='reduced'] .home-quick-card:active { transform: none; }
+@media (max-width: 520px) {
+  .home-quick-hub:lang(en):has(> :nth-child(3)) {
+    grid-auto-columns: minmax(min(7.5rem, 80%), 1fr);
+    margin-inline: calc(-1 * var(--page-gutter));
+    padding-inline: var(--page-gutter);
+    overflow-x: auto;
+    scrollbar-width: none;
+    scroll-padding-inline: var(--page-gutter);
+    scroll-snap-type: x proximity;
+  }
+  .home-quick-hub:lang(en) .home-quick-card { scroll-snap-align: start; }
+}
 </style>

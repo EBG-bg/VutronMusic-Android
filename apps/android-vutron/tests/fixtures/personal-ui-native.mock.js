@@ -16,5 +16,8 @@ export const vutronPlugin={...base,
   async setSleepTimer({durationMs}){write({deadlineMs:Date.now()+durationMs});return this.getSleepTimer()},
   async clearSleepTimer(){write({deadlineMs:0});return this.getSleepTimer()},
   async exportUserBackup(value){personalUIBackend.lastBackup=structuredClone(value);return {collectionCount:1}},
-  async importUserBackup(){return {collectionCount:1,orders:{},frontend:{'vutron:font-scale':'120','vutron:timer-preset':'90','vutron:player-lyrics':'true'}}}
+  async inspectUserBackup(){return {requestId:'personal-fixture',collectionCount:1}},
+  async completeUserBackupImport({requestId}){
+    if(requestId!=='personal-fixture') throw new Error('Unexpected backup request')
+    return {collectionCount:1,orders:{},frontend:{'vutron:font-scale':'120','vutron:timer-preset':'90','vutron:player-lyrics':'true'}}}
 }

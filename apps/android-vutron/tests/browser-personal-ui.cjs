@@ -18,7 +18,7 @@ module.exports=async({page,evaluate,wait,delay,root})=>{
  await evaluate('document.querySelector(".accent-editor summary").click()');await change('.accent-hex input','#8854d0')
  await wait('localStorage.getItem("vutron:accent")=="#8854d0"')
  for(const width of [320,390]){await page.send('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:true});await delay(150);assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'),true,'150% text fits '+width)}
- await open('sources');assert.ok(await evaluate('document.querySelector("[data-settings-section=sources] input").getBoundingClientRect().width')>=22)
+ await open('playback-source-policy');assert.ok(await evaluate('document.querySelector("[data-settings-section=playback-source-policy] input").getBoundingClientRect().width')>=22)
  await open('local');assert.equal(await evaluate('document.querySelector("[data-settings-section=local]").contains(document.querySelector("[data-settings-section=directory-management]"))'),true)
  await open('timer');await change('.wheel-label input[aria-label="分钟"]','0');await change('.wheel-label input[aria-label="秒钟"]','5')
  const timerTop=await evaluate('document.querySelector("[data-settings-section=timer]").getBoundingClientRect().top+scrollY');await evaluate('scrollTo(0,'+timerTop+')');await delay(100)
@@ -89,7 +89,7 @@ module.exports=async({page,evaluate,wait,delay,root})=>{
  await evaluate('window.featureHarness.store.profile={userId:7,nickname:"Listener"}');await delay(80)
  assert.equal(await evaluate('document.querySelector(".playlist-sort .app-select-trigger").dataset.value'),'custom')
  await evaluate('document.querySelector(".playlist-sort .app-select-trigger").scrollIntoView({block:"center"})');await shot('personal-0.3.25-playlists.png')
- await navigate('player');await evaluate('document.querySelector(".artwork-toggle").click()');await wait('Boolean(document.querySelector(".player-lyrics-view"))')
+ await navigate('player');await evaluate('document.querySelector(".artwork-toggle").click()');await wait('Boolean(document.querySelector(".player-lyrics-view")) && !document.querySelector(".player-visual-pane[data-slide-leaving]")')
  assert.equal(await evaluate('Boolean(document.querySelector(".artwork-toggle"))'),false,'Lyrics replace artwork instead of sitting below controls')
  await evaluate('document.querySelector(".playback-mode-control").click()');await wait('window.featureHarness.store.playback.mode===1')
  await evaluate('document.querySelector(".playback-mode-control").click()');await wait('window.featureHarness.store.playback.mode===2')

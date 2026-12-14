@@ -59,6 +59,16 @@ final class LocalOnlyMode {
 
     static boolean effective(boolean manual, boolean connected, boolean sessionSaved) { return manual || !connected || !sessionSaved; }
 
+    static boolean publicCatalog(boolean manual, boolean connected, boolean sessionSaved, String category) {
+        return !manual && connected && !sessionSaved
+                && ("tracks".equals(category) || "artists".equals(category) || "albums".equals(category));
+    }
+
+    static boolean guestAllowed(Context context, String category) {
+        return publicCatalog(manual(context), MusicConnectivity.available(context),
+                !SessionStore.load(context).isEmpty(), category);
+    }
+
     static void requireOnline(Context context) throws IOException {
         if (enabled(context)) throw new IOException("当前为本地模式，仅可使用本地文件和已完成缓存");
     }

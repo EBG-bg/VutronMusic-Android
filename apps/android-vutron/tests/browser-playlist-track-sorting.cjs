@@ -24,7 +24,7 @@ module.exports = async ({ page, evaluate, wait, delay, root }) => {
     n.manageNeteaseLibrary=async request=>{window.sortWrites.push(structuredClone(request));await new Promise(resolve=>setTimeout(resolve,120));
       if(window.sortFail){window.sortFail=false;throw new Error('Fixture order sync failed')}
       const byId=new Map(window.sortServer.map(row=>[row.id,row]));window.sortServer=request.trackIds.map(id=>byId.get(id));return{...snapshot(),committed:true}};
-    window.openSortPlaylist=()=>{s.profile={userId:7,nickname:'Sorting fixture'};s.localOnly=false;s.navigateTo('library');s.selectedPlaylist=structuredClone(window.sortPlaylist);s.tracks=structuredClone(window.sortServer)};
+    window.openSortPlaylist=()=>{s.profile={userId:7,nickname:'Sorting fixture'};s.localOnly=false;s.navigateTo('library');s.selectedPlaylist=structuredClone(window.sortPlaylist);s.tracks=structuredClone(window.sortServer);s.activeTab='playlist'};
     window.openSortPlaylist();
   })()`)
   await wait('document.querySelectorAll(".local-track-section .track-row").length===3'); await delay(450)
@@ -48,10 +48,11 @@ module.exports = async ({ page, evaluate, wait, delay, root }) => {
   assert.deepEqual(await ids(), ['netease:2', 'netease:1', 'netease:3'])
   await choose('artist'); assert.deepEqual(await ids(), ['netease:3', 'netease:1', 'netease:2'])
   await evaluate('window.sortFail=true'); await leaveAndSave()
-  assert.equal(await evaluate('window.featureHarness.store.activeTab'), 'library')
+  await wait('!window.sortFail && !window.featureHarness.store.onlineMutationBusy')
+  assert.equal(await evaluate('window.featureHarness.store.activeTab'), 'playlist')
   assert.equal(await evaluate('window.sortWrites.length'), 2, 'A failed explicit save was attempted once')
   await click('.bottom-nav > button:first-of-type')
-  await wait('document.querySelector(".action-dialog")'); assert.equal(await evaluate('window.featureHarness.store.activeTab'), 'library')
+  await wait('document.querySelector(".action-dialog")'); assert.equal(await evaluate('window.featureHarness.store.activeTab'), 'playlist')
   assert.equal(await evaluate('document.querySelectorAll(".action-dialog button").length'), 3)
   await click('.action-dialog button:first-child'); await wait('!document.querySelector(".action-dialog")')
   assert.deepEqual(await ids(), ['netease:3', 'netease:1', 'netease:2'], 'Failed sync retains the selected local view')
@@ -111,7 +112,7 @@ module.exports = async ({ page, evaluate, wait, delay, root }) => {
   assert.deepEqual(await evaluate('window.sortWrites.at(-1).trackIds'), [2,1,3])
 
   const openScoped = async (user, playlist) => {
-    await evaluate(`(()=>{const s=window.featureHarness.store;s.profile={userId:${user},nickname:'Scoped fixture'};s.navigateTo('library');s.selectedPlaylist={id:${playlist},name:'Scoped playlist',creatorUserId:${user},trackCount:3};s.tracks=structuredClone(window.sortServer)})()`)
+    await evaluate(`(()=>{const s=window.featureHarness.store;s.profile={userId:${user},nickname:'Scoped fixture'};s.navigateTo('library');s.selectedPlaylist={id:${playlist},name:'Scoped playlist',creatorUserId:${user},trackCount:3};s.tracks=structuredClone(window.sortServer);s.activeTab='playlist'})()`)
     await wait('document.querySelectorAll(".local-track-section .track-row").length===3'); await delay(450)
   }
   await openScoped(8,42); await openHistory()
@@ -198,7 +199,7 @@ module.exports = async ({ page, evaluate, wait, delay, root }) => {
     await click('.action-dialog [data-default-action]'); await wait('!document.querySelector(".action-dialog")')
     assert.ok(await evaluate('window.historyQuotaAttempts') > 0)
     assert.equal(await evaluate('window.sortWrites.length'), beforeHistoryFailure, 'A failed history save blocks the external reorder')
-    assert.equal(await evaluate('window.featureHarness.store.activeTab'), 'library')
+    assert.equal(await evaluate('window.featureHarness.store.activeTab'), 'playlist')
     await click('.bottom-nav > button:first-of-type'); await wait('document.querySelector(".action-dialog")'); await click('.action-dialog button:first-child'); await wait('!document.querySelector(".action-dialog")')
   } finally { await evaluate('Storage.prototype.setItem=window.historyStorageOriginal;delete window.historyStorageOriginal') }
   await leaveAndSave(); await wait('window.featureHarness.store.activeTab==="home"')

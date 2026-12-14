@@ -110,10 +110,10 @@ module.exports=async({page,evaluate:run,wait,delay,root})=>{
  await evaluate("document.querySelector('.playback-error-toggle').click()");
  await wait("!document.querySelector('.playback-error-details').inert");
  await evaluate("document.querySelector('.playback-error-detail-content .text-button').click()");await wait("window.featureHarness.store.activeTab==='library'");
- await wait("document.querySelector('.local-shortcut')");
+ await wait("document.querySelector('.library-categories button:nth-last-of-type(2)')");
  await evaluate("window.featureHarness.store.localTracks=Array.from({length:5000},(_,i)=>({id:10000+i,name:'Benchmark track '+i,artists:['Artist '+(i%50)],album:'Album '+(i%100),localUri:'content://fixture/'+i,duration:180000}))");
  const started=performance.now();
- await evaluate("document.querySelector('.local-shortcut').click()");
+ await evaluate("document.querySelector('.library-categories button:nth-last-of-type(2)').click()");
  await wait("document.querySelector('.local-track-section .windowed-track-item[aria-setsize=\"5000\"]')");
  const initialMs=performance.now()-started;
  const initialRows=await evaluate("document.querySelectorAll('.local-track-section [data-local-track-key]').length");

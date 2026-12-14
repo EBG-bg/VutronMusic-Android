@@ -43,4 +43,78 @@ public class PlaybackSleepPlanTest {
         assertFalse(PlaybackSleepPlan.read(new JSONObject().put("mode","other").put("remainingTracks",1),0).active());
         assertFalse(PlaybackSleepPlan.read(new JSONObject().put("mode","track").put("remainingTracks",1),0).active());
     }
+    @Test public void deadlineWaitStartsOnlyAtExpiryAndRoundTrips() throws Exception {
+        PlaybackSleepPlan timed = PlaybackSleepPlan.create("duration", 3000, 0, 5, 10, "", false).withEnding("track", false);
+        org.junit.Assert.assertEquals(1f, timed.gain(3009, 500, 5000), 0f);
+        org.junit.Assert.assertTrue(timed.blocksLoop());
+        PlaybackSleepPlan waiting = PlaybackSleepPlan.read(timed.json(3010), 0).onDeadline("song", null, 0);
+        org.junit.Assert.assertTrue(waiting.waiting());
+        org.junit.Assert.assertEquals("song", waiting.trackKey);
+        org.junit.Assert.assertFalse(waiting.completed().active());
+        org.junit.Assert.assertFalse(timed.onDeadline("", null, 0).active());
+        org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> timed.withEnding("playlist", true));
+    }
+    @Test public void sequentialWaitFollowsEditsAndEndsWhenTheQueueChanges() throws Exception {
+        org.json.JSONArray songs = new org.json.JSONArray();
+        for (int i=1;i<=5;i++) songs.put(new JSONObject().put("id", i));
+        PlaybackQueue.Snapshot q = PlaybackQueue.create(songs, 2);
+        PlaybackSleepPlan waiting = PlaybackSleepPlan.create("duration",1000,0,0,0,"",false)
+                .withEnding("playlist",false).onDeadline("song",q,0);
+        assertEquals(3,waiting.remainingTracks);
+        assertEquals(1,waiting.atQueue(q.at(4),0).remainingTracks);
+        assertEquals(4,waiting.atQueue(q.appendNext(new JSONObject().put("id",22)),0).remainingTracks);
+        assertFalse(waiting.atQueue(PlaybackQueue.create(songs, 2),0).active());
+    }
+
+    @Test public void switchingToShufflePreservesTheUnfinishedPartAndStopsOnSkip() throws Exception {
+        org.json.JSONArray songs = new org.json.JSONArray();
+        for (int i = 1; i <= 5; i++) songs.put(new JSONObject().put("id", i));
+        PlaybackQueue.Snapshot queue = PlaybackQueue.create(songs, 2);
+        PlaybackSleepPlan waiting = PlaybackSleepPlan.create("duration", 1000, 0, 0, 0, "", false)
+                .withEnding("playlist", false).onDeadline("song", queue, 0);
+        waiting = PlaybackSleepPlan.read(waiting.json(0), 0).atQueue(queue, 2);
+        assertEquals(3, waiting.remainingTracks);
+        assertEquals(3, waiting.shuffleNext(0));
+        assertEquals(4, waiting.shuffleNext(1));
+        assertFalse(waiting.stopBeforeWrap(queue, false));
+        waiting = waiting.atQueue(queue.at(4), 2).atQueue(queue.at(3), 2);
+        assertEquals(-1, waiting.shuffleNext(0));
+        assertTrue(waiting.stopBeforeWrap(queue.at(3), false));
+        assertFalse(waiting.stopBeforeWrap(queue.appendNext(new JSONObject().put("id", 11)), false));
+        assertFalse(waiting.atQueue(queue.at(3), 0).stopBeforeWrap(queue.at(3), false));
+        assertTrue(waiting.atQueue(queue.at(4), 1).stopBeforeWrap(queue.at(4), false));
+    }
+
+    @Test public void waitingShuffleVisitsEachTrackOnceAcrossAnInsertAndRestart() throws Exception {
+        org.json.JSONArray songs = new org.json.JSONArray();
+        for (int i=1;i<=5;i++) songs.put(new JSONObject().put("id", i));
+        PlaybackQueue.Snapshot q = PlaybackQueue.create(songs, 2).appendNext(new JSONObject().put("id",99));
+        PlaybackSleepPlan waiting = PlaybackSleepPlan.create("duration",1000,0,0,0,"",false)
+                .withEnding("playlist",false).onDeadline("song",q,2);
+        assertEquals(6,waiting.remainingTracks);
+        java.util.Set<Long> ids = new java.util.HashSet<>();
+        while (waiting.active()) {
+            assertTrue(ids.add(q.current().getLong("id")));
+            waiting = PlaybackSleepPlan.read(waiting.json(0),0).completed();
+            if (!waiting.active()) break;
+            q = q.upNext.length() > 0 ? q.consumeNext(0) : q.at(waiting.shuffleNext(1));
+            waiting = waiting.atQueue(q,2);
+        }
+        assertEquals(6,ids.size());
+    }
+
+    @Test public void waitListIncludesPendingAndRemainingPagesOnlyOnce() throws Exception {
+        org.json.JSONArray rows = new org.json.JSONArray();
+        for (int i = 1; i <= 4; i++) rows.put(new org.json.JSONObject().put("id",i));
+        PlaybackQueue.Snapshot queue = PlaybackQueue.create(rows, 2).appendNext(new org.json.JSONObject().put("id",9));
+        PlaybackSleepPlan waiting = PlaybackSleepPlan.create("duration", 1000, 0, 0, 0, "", false)
+                .withEnding("playlist", false).onDeadline("song", queue, 1);
+        org.junit.Assert.assertEquals(3, waiting.remainingTracks);
+        waiting = PlaybackSleepPlan.read(waiting.completed().extend(150).json(1001),0);
+        org.junit.Assert.assertTrue(waiting.waitQueue());
+        org.junit.Assert.assertEquals(152, waiting.remainingTracks);
+        org.junit.Assert.assertEquals(queue.token, waiting.queueToken);
+        for (int i = 0; i < 152; i++) waiting = waiting.completed();
+        org.junit.Assert.assertFalse(waiting.active());
+    }
 }

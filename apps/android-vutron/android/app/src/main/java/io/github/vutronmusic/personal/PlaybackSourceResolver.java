@@ -36,6 +36,15 @@ public final class PlaybackSourceResolver {
         return resolveSession(app, trackId, SessionStore.load(app), status, gate);
     }
 
+    static JSONObject resolveGuest(Context context, long trackId) throws IOException {
+        if (trackId <= 0) throw new IOException("歌曲 ID 无效");
+        BooleanSupplier allowed = () -> !Thread.currentThread().isInterrupted() && LocalOnlyMode.guestAllowed(context, "tracks");
+        requireOnline(allowed);
+        JSONObject location = fullTrack(MusicConnectivity.netease(context, "", allowed).songUrl(trackId), "netease");
+        requireOnline(allowed);
+        return location;
+    }
+
     static JSONObject resolveCompatible(Context context, long trackId, String cookie, NeteasePlaybackPolicy.Gate gate) throws IOException {
         NeteasePlaybackPolicy.check(gate);
         JSONObject result = fullTrack(MusicConnectivity.netease(context, cookie, () -> NeteasePlaybackPolicy.permitted(gate)).compatibleSongUrl(trackId), "netease");

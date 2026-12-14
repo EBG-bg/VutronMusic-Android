@@ -1,0 +1,33 @@
+<!doctype html><html lang="zh-CN"><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="app"></div><script type="module">
+import { createApp, h, reactive } from 'vue'
+import { i18n } from '/src/platform/i18n'
+import SearchPlatforms from '/src/components/SearchPlatforms.vue'
+import '/src/style.css'
+
+const search = reactive({
+  sources: [
+    { id: 'netease', name: '网易云音乐' },
+    { id: 'bilibili', name: 'Bilibili' },
+    { id: 'local', name: '本地音乐' },
+    { id: 'fixture', name: '长名称音源，用于检查横向空间' },
+  ],
+  selected: ['netease', 'bilibili', 'local'], aggregate: true, sort: 'platform',
+  toggle(id) { this.selected = this.selected.includes(id) ? this.selected.filter(item => item !== id) : [...this.selected, id] },
+  move(id, delta) { const index = this.sources.findIndex(item => item.id === id), next = index + delta; if (next < 0 || next >= this.sources.length) return; [this.sources[index], this.sources[next]] = [this.sources[next], this.sources[index]] },
+  setSort(value) { this.sort = value },
+})
+window.platformSelectorFixture = { search }
+createApp({ render: () => h('main', { class: 'app-shell' }, [
+  h('header', { class: 'app-header' }, [h('div', { class: 'brand-copy' }, [h('b', 'Vutron Music')])]),
+  h('section', { class: 'page search-page' }, [
+    h('div', { class: 'section-heading' }, [h('div', [h('h2', '搜索音乐')])]),
+    h(SearchPlatforms, { search }),
+    h('form', { class: 'remote-search-box', onSubmit: event => event.preventDefault() }, [
+      h('span', '⌕'), h('input', { placeholder: '搜索歌曲' }), h('button', { type: 'submit' }, '搜索'),
+    ]),
+  ]),
+])})
+  .use(i18n)
+  .mount('#app')
+window.platformSelectorReady = true
+</script></body></html>

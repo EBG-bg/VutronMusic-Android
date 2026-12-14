@@ -72,6 +72,7 @@ function fixture({ nativeMode = false, preference = false, sessionProfile, conne
       return { banners: [], playlists: [], artists: [], albums: [], charts: [], dailyTracks: [] }
     }),
     search: method('search', () => { throw new Error('Unexpected online search') }),
+    cancelLibraryRead: method('cancelLibraryRead', () => ({ cancelled: true })),
     getEntityTracks: method('getEntityTracks', () => { throw new Error('Unexpected online entity') })
   }
   for (const name of ['getSleepTimer', 'setSleepTimer', 'clearSleepTimer',
@@ -195,6 +196,70 @@ test('failed folder scans retain rows, show the folder warning, and respect the 
     assert.match(f.store.error, /本地目录.*旧索引已保留/)
     await f.store.loadLocalMusic()
     assert.equal(f.count('scanLocalMusic'), 1)
+  } finally { f.dispose() }
+})
+
+test('drafts cancel stale search results and do not record unsubmitted text', async () => {
+  const pending = deferred()
+  const f = fixture({ sessionProfile: account, handlers: { search: () => pending.promise } })
+  try {
+    await f.store.restore()
+    const read = f.store.runSearch('tracks', 'Alpha')
+    await Promise.resolve()
+    f.store.updateSearchDraft('Beta')
+    pending.resolve({ items: [{ id: 42, name: 'Alpha' }], count: 1, page: 1, nextPage: 2 })
+    await read
+    assert.equal(f.store.searchKeywords, 'Beta')
+    assert.equal(f.store.submittedSearch.keywords, '')
+    assert.equal(f.store.searchLoading, false)
+    assert.equal(f.store.searchResults.length, 0)
+    assert.equal(f.store.searchNextPage, 0)
+    assert.equal(f.store.recentSearches.length, 0)
+    assert.equal(f.count('search'), 1)
+    const [request] = f.argsFor('search')
+    assert.match(request.requestToken, /^search:/)
+    assert.deepEqual(f.argsFor('cancelLibraryRead'), [{ requestToken: request.requestToken }])
+  } finally { f.dispose() }
+})
+
+test('navigation cancels native search reads while a committed category reuses its own pending preview', async () => {
+  const warm = deferred(), later = deferred()
+  const f = fixture({ sessionProfile: account, handlers: {
+    search: q => q.category === 'albums' ? warm.promise : q.category === 'artists' ? later.promise : { items: [], nextPage: 0, count: 0 },
+  } })
+  try {
+    await f.store.restore()
+    f.store.navigateTo('search')
+    await f.store.runSearch('tracks', 'Piano')
+    f.store.warmSearchCategory('albums')
+    const selected = f.store.runSearch('albums', 'Piano', true, true)
+    assert.equal(f.count('cancelLibraryRead'), 0)
+    warm.resolve({ items: [{ id: 1, name: 'Album' }], nextPage: 0, count: 1 })
+    await selected
+    assert.equal(f.count('search'), 2)
+    assert.equal(f.store.searchResults[0].name, 'Album')
+    f.store.warmSearchCategory('artists')
+    const last = f.argsFor('search').at(-1)
+    f.store.navigateTo('library')
+    assert.deepEqual(f.argsFor('cancelLibraryRead'), [{ requestToken: last.requestToken }])
+    later.resolve({ items: [{ id: 2, name: 'Late artist' }], nextPage: 0, count: 1 })
+    await new Promise(setImmediate)
+    assert.equal(f.store.adjacentSearch, undefined)
+    assert.equal(f.store.searchResults[0].name, 'Album')
+    assert.equal(f.store.searchLoading, false)
+  } finally { f.dispose() }
+})
+
+test('recent searches stay within the current account and session, capped and normalized', async () => {
+  const f = fixture({ sessionProfile: account })
+  try {
+    await f.store.restore()
+    for (let i = 0; i < 9; i++) f.store.rememberSearch('Song ' + i)
+    f.store.rememberSearch('  Ｓong 2  ')
+    assert.equal(f.store.recentSearches.join(','), 'Ｓong 2,Song 8,Song 7,Song 6,Song 5,Song 4,Song 3,Song 1')
+    assert.equal(f.count('search'), 0)
+    f.store.profile = { userId: 400, nickname: 'Another listener' }
+    assert.equal(f.store.recentSearches.length, 0)
   } finally { f.dispose() }
 })
 
@@ -670,6 +735,43 @@ test('sleep timer ignores a stale poll, saves exact seconds and stops its foregr
   assert.ok(f.store.sleepTimerRemainingMs>74000,'poll started before the mutation cannot clear the new timer')
   await f.store.clearSleepTimer();assert.equal(f.store.sleepTimerRemainingMs,0)
   assert.equal([...f.timers.values()].filter(t=>t.interval===250).length,0)
+  f.dispose()
+})
+
+test('guest search starts on demand and does not enable account actions', async () => {
+  const pending = deferred()
+  const f = fixture({ handlers: {
+    search: async q => q.keywords === 'second' ? pending.promise : { items: [{ id: 42, name: 'One', guestCatalog: true }], count: 1, nextPage: 0 },
+    getEntityTracks: () => ({ tracks: [{ id: 99, guestCatalog: true }] }),
+  } })
+  await f.store.restore()
+  assert.equal(f.store.catalogAvailable, true)
+  assert.equal(f.store.onlineAvailable, false)
+  f.store.selectMusicSource('fixture', 'search')
+  f.store.selectMusicSource('', 'search')
+  assert.equal(f.store.activeTab, 'search')
+  f.store.navigateTo('library')
+  assert.equal(f.count('search'), 0)
+  f.store.navigateTo('home')
+  assert.equal(f.store.activeTab, 'library')
+  f.store.navigateTo('search')
+  assert.equal(f.store.activeTab, 'search')
+  await f.store.runSearch('tracks', 'one')
+  assert.equal(f.store.searchResults[0].id, 42)
+  await f.store.play(f.store.searchResults[0])
+  assert.equal(f.argsFor('play')[0].track.guestCatalog, true)
+  await f.store.openEntityTracks('artists', 21, 'artist')
+  assert.equal(f.store.tracks[0].id, 99)
+  await f.store.loadPlaylists()
+  assert.equal(f.count('getPlaylists'), 0)
+  f.store.navigateTo('search')
+  const search = f.store.runSearch('tracks', 'second')
+  await f.store.enterLocalOnly()
+  pending.resolve({ items: [{ id: 15 }], count: 1 })
+  await search
+  assert.equal(f.store.catalogAvailable, false)
+  assert.equal(f.store.searchResults.length, 0)
+  assert.equal(f.store.activeTab, 'library')
   f.dispose()
 })
 

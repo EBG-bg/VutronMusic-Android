@@ -32,7 +32,7 @@ export interface PluginResult {
   playlists?: PluginItem[]; albums?: PluginItem[]; liked?: PluginItem | null; songs?: PluginItem[]
   artist?: PluginItem; status?: string; [field: string]: unknown
 }
-export interface PluginPlayback { pluginId: string; track: PluginItem; queue: PluginItem[]; playlistKey?: string; playlistName?: string; playlistSourceContext?:PluginContext; accountScope?: string; sourceMethod?: string;position?:number;resumePlaylist?:boolean }
+export interface PluginPlayback { pluginId: string; track: PluginItem; queue: PluginItem[]; playlistKey?: string; playlistName?: string; playlistSourceContext?:PluginContext; favoriteCursor?: PluginContext; accountScope?: string; sourceMethod?: string;position?:number;resumePlaylist?:boolean }
 export interface PluginPlaylistProgress {available:boolean;trackId?:string;sourcePluginId?:string;position?:number}
 export interface PluginSourceCandidate { pluginId:string; accountScope?:string; trackId:string|number; sourceContext:PluginContext; matched?:number }
 export interface PluginSourcePriorities { lyric:string[]; comment:string[] }

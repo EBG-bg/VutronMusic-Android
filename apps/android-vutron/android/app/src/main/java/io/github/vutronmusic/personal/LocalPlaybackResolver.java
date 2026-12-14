@@ -192,7 +192,7 @@ final class LocalPlaybackResolver {
                 .replaceAll("[\\p{Z}\\s]+", " ").trim().toLowerCase(Locale.ROOT);
     }
 
-    private static boolean readable(Context context, String address) {
+    static boolean readable(Context context, String address) {
         if (address.isEmpty()) return false;
         Uri uri = Uri.parse(address);
         if (!"content".equalsIgnoreCase(uri.getScheme()) && !"file".equalsIgnoreCase(uri.getScheme())) return false;

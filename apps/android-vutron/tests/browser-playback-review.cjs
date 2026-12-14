@@ -13,7 +13,7 @@ module.exports = async ({page, evaluate, wait, delay, root}) => {
     native.play=async options=>{window.reviewPlays.push(structuredClone(options));window.reviewState={...store.playback,trackId:options.track.id,track:options.track,position:options.position||0,playing:true,duration:180000};};
     native.getPlaybackState=async()=>window.reviewState;
     native.resume=async()=>{window.reviewState.playing=true};
-    store.activeTab='library';store.selectedPlaylist={id:777,name:'Continue test',cacheOwnerId:7};
+    store.activeTab='playlist';store.selectedPlaylist={id:777,name:'Continue test',cacheOwnerId:7};
     store.tracks=[{id:61,name:'First',duration:180000},{id:62,name:'Second',duration:180000}];
   })()`);
   await wait("document.querySelector('.playlist-continue-button')");
@@ -26,7 +26,7 @@ module.exports = async ({page, evaluate, wait, delay, root}) => {
   assert.equal(await evaluate('window.reviewPlays[0].track.playlistOrderScope'),'netease:7');
   assert.equal(await evaluate("Boolean(document.querySelector('.cache-current'))"),false);
   await evaluate("document.querySelector('.collapse-player').click()");
-  await wait("window.featureHarness.store.activeTab==='library'");
+  await wait("window.featureHarness.store.activeTab==='playlist'");
   assert.equal(await evaluate('window.featureHarness.store.selectedPlaylist.id'),777);
   assert.equal(await evaluate('window.featureHarness.store.playback.playing'),true,'Collapse keeps playback');
   await wait("document.querySelector('.playlist-continue-button')");

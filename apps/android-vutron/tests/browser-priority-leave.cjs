@@ -80,7 +80,10 @@ module.exports=async({page,evaluate,wait,delay,root})=>{
   n.importLocalPlaylist=async()=>{window.priorityImports++;return{playlist:{id:'bundle:leave-test',name:'Imported before leaving',trackCount:1,isLocalBundle:true}}}
  })()`)
  await click('.sidebar-toggle');await wait('document.querySelector(".library-sidebar")')
- await evaluate('Array.from(document.querySelectorAll(".library-sidebar > button")).find(e=>e.textContent.includes("导入")).click()')
+ await click('.library-sidebar .desktop-import')
+ await wait('document.querySelector(".import-guide .primary-button")')
+ assert.equal(await evaluate('window.priorityImports'),0,'Opening the export guide does not import a playlist')
+ await click('.import-guide .primary-button')
  await wait('window.priorityImports===1&&document.querySelector(".action-dialog")')
  assert.equal(await evaluate('window.featureHarness.store.localLibrary.playlists.some(p=>p.id==="bundle:leave-test")'),true)
  assert.equal(await evaluate('window.featureHarness.store.libraryLoading'),false,'Import completes before the actual leave question')

@@ -14,6 +14,6 @@ if (!inject(navigationPreviewKey, false)) onMounted(load)
   </section>
 </template>
 <style scoped>
-.prefetch-setting { margin: 12px 0; padding: 8px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-.prefetch-setting .setting-note { line-height: 1.65; }
+.prefetch-setting { border-top: 1px solid var(--line); }
+.prefetch-setting .setting-note { margin: 0; line-height: 1.45; }
 </style>

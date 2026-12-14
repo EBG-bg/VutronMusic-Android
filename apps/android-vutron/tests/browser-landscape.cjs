@@ -146,7 +146,7 @@ module.exports = async ({ page, evaluate, wait, delay, root }) => {
     await reachable('.track-action-options > button:last-of-type', '.track-action-menu');
     await noOverflow('track menu');await escape();
     await wait("!document.querySelector('.track-action-menu')");
-    await evaluate("Array.from(document.querySelectorAll('.player-page > button')).find(e=>e.textContent.includes('歌曲评论')).click()");
+    await evaluate("Array.from(document.querySelectorAll('.player-page .player-action-row > button')).find(e=>e.textContent.includes('歌曲评论')).click()");
     await wait("document.querySelector('.comments-sheet')");await delay(400);
     await reachable('.comment-composer textarea', '.comments-sheet');
     await noOverflow('comments');await escape();

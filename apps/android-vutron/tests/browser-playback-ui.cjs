@@ -5,6 +5,7 @@ module.exports=async({page,evaluate,wait,delay,root})=>{
  const key=async(key,code)=>{await page.send('Input.dispatchKeyEvent',{type:'keyDown',key,code:key,windowsVirtualKeyCode:code});await page.send('Input.dispatchKeyEvent',{type:'keyUp',key,code:key,windowsVirtualKeyCode:code})};
  const screenshot=async name=>{const shot=await page.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});fs.writeFileSync(path.join(root,name),Buffer.from(shot.data,'base64'))};
  await navigate('settings');
+ await wait('Boolean(document.querySelector(".settings-page"))');
  assert.equal(await evaluate('Boolean(document.querySelector(".mini-player"))'),false,'Settings must hide mini player');
  assert.equal(await evaluate("document.querySelector('.settings-page').children[1].classList.contains('account-settings')&&document.querySelector('.settings-page').children[2].classList.contains('network-settings')"),true,'Account and network cards belong first');
  assert.equal(await evaluate("Boolean(document.querySelector('#tuning-speed, [data-settings-section=playback-advanced]'))"),false,'Speed and pitch are exclusive to the player');

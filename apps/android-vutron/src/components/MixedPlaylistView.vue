@@ -9,6 +9,7 @@ import type { CoverTargetSnapshot } from '../platform/playlistCoverDraft'
 import { openEditMixedPlaylist } from '../composables/mixedPlaylistActions'
 import { extractErrorCode, localizeMixedError } from '../platform/featureErrors'
 import { useTrackSelection, type TrackBatchAction } from '../composables/trackSelection'
+import { listControls, listEdge, listScrollTarget } from '../composables/listEdge'
 import { vRangeSelect } from '../composables/rangeSelect'
 import { vTrackMenu } from '../composables/trackActionMenu'
 import { askAction } from '../platform/actionDialog'
@@ -68,7 +69,8 @@ const reordering = ref(false)
 const reorderPreparing = ref(false)
 const reorderDraft = ref<VutronTrack[]>([])
 const reorderList = ref<HTMLElement>()
-const dragState = ref<{ entryId: string; pointer: number; startY: number }>()
+const draggingEntry = ref('')
+let dragState: { entryId: string; pointer: number; x: number; y: number; frame: number; last: number; scroll: Element; controls: Element[]; before: VutronTrack[] } | undefined
 let alive = true
 
 const displayedTracks = computed(() => reordering.value ? reorderDraft.value : store.mixedTracks)
@@ -271,7 +273,7 @@ async function enterReorderMode() {
 }
 
 function cancelReorder() {
-  dragState.value = undefined
+  endReorderDrag()
   reordering.value = false
   reorderDraft.value = []
 }
@@ -287,29 +289,62 @@ function moveEntry(entryId: string, delta: -1 | 1) {
 }
 
 function onReorderPointerDown(event: PointerEvent, entryId: string) {
-  if (!reordering.value || !event.isPrimary) return
+  const list = reorderList.value
+  if (!list || !reordering.value || !event.isPrimary || event.button !== 0 || dragState) return
   event.preventDefault()
-  dragState.value = { entryId, pointer: event.pointerId, startY: event.clientY }
-  ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
+  list.setPointerCapture(event.pointerId)
+  draggingEntry.value = entryId
+  dragState = { entryId, pointer: event.pointerId, x: event.clientX, y: event.clientY, last: 0, frame: 0,
+    scroll: listScrollTarget(list), controls: listControls(list), before: reorderDraft.value.slice() }
+  window.addEventListener('blur', abortReorderDrag)
 }
 
 function onReorderPointerMove(event: PointerEvent) {
-  const drag = dragState.value
-  if (!drag || drag.pointer !== event.pointerId || !reorderList.value) return
+  if (!dragState || dragState.pointer !== event.pointerId) return
   event.preventDefault()
-  const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-mixed-entry-id]')
-  const targetId = target?.dataset.mixedEntryId
-  if (!targetId || targetId === drag.entryId) return
-  const list = reorderDraft.value.slice()
-  const from = list.findIndex(row => row.mixedEntryId === drag.entryId)
-  const to = list.findIndex(row => row.mixedEntryId === targetId)
-  if (from < 0 || to < 0) return
-  const [moved] = list.splice(from, 1)
-  list.splice(to, 0, moved!)
-  reorderDraft.value = list
+  dragState.x = event.clientX
+  dragState.y = event.clientY
+  if (!dragState.frame) dragState.frame = requestAnimationFrame(reorderStep)
 }
 
-function endReorderDrag() { dragState.value = undefined }
+function reorderStep(now: number) {
+  const drag = dragState, list = reorderList.value
+  if (!drag || !list) return
+  drag.frame = 0
+  const bounds = listEdge(list, drag.scroll, drag.x, drag.y, drag.controls)
+  if (!bounds) return
+  const target = document.elementFromPoint(drag.x, bounds.hitY)?.closest<HTMLElement>('[data-mixed-entry-id]')
+  if (target && list.contains(target) && target.dataset.mixedEntryId !== drag.entryId) {
+    const rows = reorderDraft.value
+    const from = rows.findIndex(row => row.mixedEntryId === drag.entryId)
+    const to = rows.findIndex(row => row.mixedEntryId === target.dataset.mixedEntryId)
+    if (from >= 0 && to >= 0 && from !== to) rows.splice(to, 0, rows.splice(from, 1)[0]!)
+  }
+  if (!bounds.depth) { drag.last = 0; return }
+  const previous = drag.scroll.scrollTop
+  const elapsed = drag.last ? Math.min(48, now - drag.last) : 16
+  drag.last = now
+  drag.scroll.scrollTop += Math.sign(bounds.depth) * Math.max(1, Math.round(Math.abs(bounds.depth) * elapsed * .62))
+  if (previous !== drag.scroll.scrollTop) drag.frame = requestAnimationFrame(reorderStep)
+}
+
+function endReorderDrag(event?: PointerEvent) {
+  const drag = dragState
+  if (!drag || (event && event.pointerId !== drag.pointer)) return
+  if (drag.frame) {
+    cancelAnimationFrame(drag.frame)
+    if (event?.type === 'pointerup') { reorderStep(performance.now()); cancelAnimationFrame(drag.frame) }
+  }
+  window.removeEventListener('blur', abortReorderDrag)
+  dragState = undefined
+  draggingEntry.value = ''
+  if (reorderList.value?.hasPointerCapture(drag.pointer)) reorderList.value.releasePointerCapture(drag.pointer)
+}
+
+function abortReorderDrag() {
+  if (dragState) reorderDraft.value = dragState.before
+  endReorderDrag()
+}
 
 async function saveReorder() {
   const current = playlist.value
@@ -370,7 +405,7 @@ function handleBack(): boolean {
   return false
 }
 
-onUnmounted(() => { alive = false })
+onUnmounted(() => { alive = false; endReorderDrag() })
 defineExpose({ handleBack })
 </script>
 
@@ -453,8 +488,9 @@ defineExpose({ handleBack })
 
     <TrackSelectionBar v-if="selecting && !reordering" :count="selectedCount" :total="store.mixedTracks.length" :all="allSelected" :busy="batchBusy" :actions="batchActions" @all="selection.selectAll" @close="selection.close" @action="action => selection.run(action, runBatch)" />
 
-    <div v-if="reordering" ref="reorderList" class="track-list mixed-reorder-list" @pointermove="onReorderPointerMove" @pointerup="endReorderDrag" @pointercancel="endReorderDrag">
-      <div v-for="(track, index) in reorderDraft" :key="entryKey(track)" :data-mixed-entry-id="track.mixedEntryId" class="track-row mixed-track-row">
+    <div v-if="reordering" ref="reorderList" class="track-list mixed-reorder-list" @pointermove="onReorderPointerMove" @pointerup="endReorderDrag" @pointercancel="abortReorderDrag" @lostpointercapture.self="abortReorderDrag" data-no-page-swipe>
+      <TransitionGroup name="mixed-row">
+      <div v-for="(track, index) in reorderDraft" :key="entryKey(track)" :data-mixed-entry-id="track.mixedEntryId" :class="{ 'is-dragged': draggingEntry === track.mixedEntryId }" class="track-row mixed-track-row">
         <button type="button" class="mixed-drag-handle icon-button" :aria-label="$t('mobile.ordering.move', { name: track.name })" @pointerdown="track.mixedEntryId && onReorderPointerDown($event, track.mixedEntryId)" @keydown.up.prevent="track.mixedEntryId && moveEntry(track.mixedEntryId, -1)" @keydown.down.prevent="track.mixedEntryId && moveEntry(track.mixedEntryId, 1)"><OriginalIcon name="drag" /></button>
         <span class="track-copy">
           <b>{{ track.name }}</b>
@@ -465,9 +501,10 @@ defineExpose({ handleBack })
           <button type="button" class="icon-button" :disabled="index === reorderDraft.length - 1" :aria-label="$t('mobile.plugins.moveSourceDown', { name: track.name })" @click="track.mixedEntryId && moveEntry(track.mixedEntryId, 1)"><OriginalIcon name="down" /></button>
         </div>
       </div>
+      </TransitionGroup>
     </div>
 
-    <div v-else-if="displayedTracks.length" v-range-select="batchBusy || selecting ? selection.range.value : undefined" class="track-list">
+    <div v-else-if="displayedTracks.length" v-range-select="batchBusy || reorderPreparing ? undefined : selection.range.value" class="track-list">
       <WindowedTrackList :items="displayedTracks" :item-key="entryKey" :state-key="trackListStateKey">
         <template #default="{ item: track, index }">
           <div :data-range-key="entryKey(track)" class="track-row mixed-track-row" :class="{ 'track-current': currentEntryId === track.mixedEntryId, 'track-selected': selectedKeys.has(entryKey(track)), unavailable: !isPlayable(track) }" :aria-current="currentEntryId === track.mixedEntryId ? 'true' : undefined" :role="selecting ? 'checkbox' : 'button'" :aria-checked="selecting ? selectedKeys.has(entryKey(track)) : undefined" tabindex="0" v-track-menu="() => !selecting && emit('menu', track)" @click="selecting ? selection.toggle(track) : playEntry(track)" @keydown.enter.self.prevent="selecting ? selection.toggle(track) : playEntry(track)" @keydown.space.self.prevent="selecting ? selection.toggle(track) : playEntry(track)">
@@ -529,6 +566,11 @@ defineExpose({ handleBack })
 .mixed-artist { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .mixed-source-tag { flex: 0 0 auto; display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 6px; background: var(--surface); border: 1px solid var(--line); font-size: calc(10px * var(--ui-font-scale, 1)); line-height: 1.4; }
 .mixed-status-tag { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--accent); margin-top: 2px; }
+.mixed-row-move { transition: transform var(--motion-panel) ease; }
+.mixed-reorder-list { overflow-anchor: none; }
+.mixed-reorder-list .is-dragged { position: relative; z-index: 1; color: var(--accent-ink); background: var(--accent-soft); box-shadow: var(--shadow); }
+.mixed-reorder-list .mixed-row-move:not(.is-dragged) { pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .mixed-row-move { transition: none; } }
 .mixed-drag-handle { touch-action: none; cursor: grab; flex-shrink: 0; }
 .mixed-reorder-arrows { display: inline-flex; gap: 2px; flex-shrink: 0; }
 .danger-text { color: var(--danger); }

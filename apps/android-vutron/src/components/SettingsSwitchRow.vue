@@ -20,9 +20,9 @@ function requestChange(event: Event) {
 </template>
 
 <style scoped>
-.settings-switch-row { position: relative; min-height: 44px; cursor: pointer; gap: 12px; }
+.settings-switch-row { position: relative; flex-wrap: nowrap; min-height: 44px; padding-block: 4px; margin: 0; cursor: pointer; gap: 10px; }
 .settings-switch-row[data-disabled] { opacity: .55; cursor: default; }
 .settings-switch-row > input { position: absolute; inline-size: 1px; min-inline-size: 0; block-size: 1px; margin: 0; clip-path: inset(50%); }
 .settings-switch-row > .switch { flex: none; }
-.settings-switch-row > input:focus-visible + .switch { outline: 2px solid var(--accent); outline-offset: 3px; }
+.settings-switch-row > input:focus-visible + .switch { outline: 2px solid var(--accent-ink); outline-offset: 3px; }
 </style>

@@ -105,6 +105,7 @@ test('the actual queue component windows around a deep current track without mou
     const module = { exports: {} }
     const load = name => {
       if (name === 'vue') return vue
+      if (name === '@lucide/vue') return require(name)
       if (name === '../stores/androidShell') return { useAndroidShellStore: () => store }
       if (name === '../composables/libraryPresentation') return libraryHelpers()
       if (name === '../composables/windowedTracks') {

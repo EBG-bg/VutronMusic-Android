@@ -247,16 +247,7 @@ final class LibraryBackup {
     }
     /** Mirrors getLocalMusicIndex only when its aggregate has history worth restoring. */
     static JSONArray aggregateBackupRows(JSONArray folderIndex, JSONArray selected, boolean includeFolders) throws Exception {
-        if (!includeFolders) return selected;
-        JSONArray result = new JSONArray(); Set<String> uris = new HashSet<>();
-        for (int i = 0; i < folderIndex.length(); i++) {
-            JSONObject row = folderIndex.getJSONObject(i); result.put(row); uris.add(row.optString("localUri", row.optString("uri", "")));
-        }
-        for (int i = 0; i < selected.length(); i++) {
-            JSONObject row = selected.getJSONObject(i);
-            if (uris.add(row.optString("localUri", row.optString("uri", "")))) result.put(row);
-        }
-        return result;
+        return includeFolders ? LocalTrackStore.combinedIndex(folderIndex, selected) : selected;
     }
     static JSONObject snapshot(Context c, JSONObject frontend, JSONObject orders, boolean includePrivacy) throws Exception {
         String historyText = frontend.optString(CollectionOrderHistoryBackup.KEY, "{}");
@@ -295,12 +286,14 @@ final class LibraryBackup {
         JSONObject result = new JSONObject();
         Map<String, String> allowed = new HashMap<>();
         allowed.put("vutron:language", "zh|zht|en"); allowed.put("vutron:appearance", "auto|light|dark"); allowed.put("vutron:accent", "#[0-9a-fA-F]{6}");
-        allowed.put("vutron:motion-preference", "full|system|reduced"); allowed.put("vutron:playlist-view", "cards|list"); allowed.put("vutron:playlist-columns", "[1-6]");
+        allowed.put("vutron:motion-preference", "full|system|reduced"); allowed.put("vutron:playlist-view", "cards|list"); allowed.put("vutron:playlist-columns", "auto|[1-6]");
         allowed.put("vutron:local-track-order", "original|title|artist|album");
         allowed.put("vutron:font-scale", "1(?:[0-4][0-9]|50)");
         allowed.put("vutron:player-lyrics", "true|false");
         allowed.put("vutron:playlist-sort-hints", "true|false");
         allowed.put("vutron:timer-preset", "(?:[1-9][0-9]{0,3}|1[0-7][0-9]{3}|18000)");
+        allowed.put("vutron:sleep-ending", "pause|track|playlist");
+        allowed.put("vutron:floating-navigation", "true|false");
         allowed.put("vutron:sleep-mode", "duration|track|count");
         allowed.put("vutron:sleep-track-count", "(?:[1-9]|[1-9][0-9]|100)");
         allowed.put("vutron:sleep-fade-seconds", "0|5|15|30");

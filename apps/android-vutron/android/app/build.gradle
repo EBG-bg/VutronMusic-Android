@@ -67,6 +67,19 @@ def syncVutronRuntimeAssets = tasks.register('syncVutronRuntimeAssets', Sync) {
     }
     into(stagedRuntimeAssets)
 }
+def exporterAssets = layout.buildDirectory.dir('generated/desktop-exporter/assets')
+def packageDesktopExporter = tasks.register('packageDesktopExporter', Zip) {
+    destinationDirectory.set(exporterAssets)
+    archiveFileName.set('VutronMusic-Desktop-Exporter.zip')
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+    from(file('../../../..')) {
+        include 'LICENSE', 'NOTICE', 'tools/README.md', 'tools/desktop_account.py',
+                'tools/export-desktop-local-playlist.py', 'tools/export-desktop-local-playlist.cmd',
+                'tools/export-desktop-playlist-gui.py', 'tools/export-desktop-playlist-gui.cmd',
+                'tools/requirements-export.txt'
+    }
+}
 def publicLegalAssets = layout.buildDirectory.dir('generated/mobile-legal-assets')
 def syncMobileLegal = tasks.register('syncMobileLegal', Sync) {
     into(publicLegalAssets)
@@ -136,6 +149,7 @@ android {
         main.java.srcDir(reusedRuntimeSources)
         main.assets.srcDir(stagedRuntimeAssets)
         main.assets.srcDir(publicLegalAssets)
+        main.assets.srcDir(exporterAssets)
         main.assets.srcDir(updateAssets)
         main.jniLibs.srcDir(new File(legacyAndroidMain, 'jniLibs'))
     }
@@ -146,7 +160,7 @@ android {
     }
 }
 
-tasks.named('preBuild').configure { dependsOn(syncVutronRuntimeSources, syncVutronRuntimeAssets, syncMobileLegal, writeUpdateCompatibility) }
+tasks.named('preBuild').configure { dependsOn(syncVutronRuntimeSources, syncVutronRuntimeAssets, syncMobileLegal, packageDesktopExporter, writeUpdateCompatibility) }
 
 repositories {
     flatDir{

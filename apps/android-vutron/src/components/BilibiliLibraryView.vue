@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, useId, watch, type ObjectDirective } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAndroidShellStore } from '../stores/androidShell'
 import { musicPluginBridge } from '../plugins/bridge'
@@ -17,6 +17,7 @@ import OriginalIcon from './OriginalIcon.vue'
 import PluginArtwork from './PluginArtwork.vue'
 import PlaylistCoverSheet from './PlaylistCoverSheet.vue'
 import SheetDragHandle from './SheetDragHandle.vue'
+import TrackSourceCorrectionSheet from './TrackSourceCorrectionSheet.vue'
 import TrackMenuButton from './TrackMenuButton.vue'
 
 const props = withDefaults(defineProps<{
@@ -36,6 +37,102 @@ const store = useAndroidShellStore()
 const { t } = useI18n()
 
 const customOwnerId = ref('')
+const ownerInputId = useId()
+const filter = ref('')
+let lookupRevision = 0
+const lookingUpOwner = ref(false)
+const searchSection = computed(() => props.integrated && props.section === 'search')
+function isCurrentView() {
+  return mounted && (!props.integrated || store.activeTab === props.section && store.activeMusicSourceId === 'bilibili')
+}
+type Visit = { kind: 'uid' | 'folder'; id: string; name: string }
+const visits = ref<Visit[]>([])
+const historyKey = computed(() => store.bilibiliPlugin?.accountScope
+  ? 'vutron:bilibili:recent:' + store.bilibiliPlugin.accountScope : '')
+watch(historyKey, key => {
+  visits.value = []
+  filter.value = ''
+  customOwnerId.value = ''
+  if (!key) return
+  try {
+    const list = JSON.parse(localStorage.getItem(key) || '[]')
+    if (Array.isArray(list)) visits.value = list.filter(row => row && ['uid','folder'].includes(row.kind)
+      && typeof row.name === 'string' && /^[1-9]\d{0,15}$/.test(row.id)).slice(0, 24)
+  } catch { visits.value = [] }
+}, { immediate: true, flush: 'sync' })
+function saveVisits(rows: Visit[]) {
+  visits.value = rows
+  if (!historyKey.value) return
+  try {
+    if (rows.length) localStorage.setItem(historyKey.value, JSON.stringify(rows))
+    else localStorage.removeItem(historyKey.value)
+  } catch { console.warn('Bilibili history could not be stored') }
+}
+function remember(kind: Visit['kind'], id: string, name: string) {
+  if (!historyKey.value || !/^[1-9]\d{0,15}$/.test(id)) return
+  const previous = visits.value.filter(row => row.kind !== kind || row.id !== id)
+  saveVisits([{ kind, id, name: name.slice(0, 96) }, ...previous.filter(row => row.kind === kind).slice(0, 11),
+    ...previous.filter(row => row.kind !== kind)])
+}
+async function revisit(row: Visit) {
+  if (row.kind === 'uid') { customOwnerId.value = row.id; await inspectOwnerFavorites(); return }
+  try {
+    await store.openBilibiliFavorite(row.id)
+    const detail = store.selectedBilibiliFavorite
+    if (!isCurrentView() || String(detail?.id) !== row.id) return
+    if (!detail?.isPrivate) remember('folder', row.id, detail?.name || row.name)
+    if (props.integrated && props.section !== 'library') emit('openFavorites')
+  } catch { /* The store exposes access and availability errors. */ }
+}
+const historyGroups = computed(() => (['uid', 'folder'] as const).map(kind => ({
+  kind, items: visits.value.filter(row => row.kind === kind)
+})).filter(group => group.items.length))
+const filteredFolders = computed(() => {
+  const q = filter.value.trim().toLocaleLowerCase()
+  return q ? store.bilibiliFavorites.filter(row => row.name.toLocaleLowerCase().includes(q) || String(row.id).includes(q)) : store.bilibiliFavorites
+})
+const visibleFolders = new Set<string>()
+watch(() => props.localOnly, offline => {
+  if (!offline) for (const id of visibleFolders) store.requestBilibiliCover(id, true)
+})
+const coverObserver = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    const id = (entry.target as HTMLElement).dataset.folderId
+    if (!id) continue
+    if (entry.isIntersecting) visibleFolders.add(id)
+    else visibleFolders.delete(id)
+    store.requestBilibiliCover(id, entry.isIntersecting)
+  }
+}, { rootMargin: '100px 0px' })
+const vBiliCover: ObjectDirective<HTMLElement, PluginItem> = {
+  mounted(el, { value }) {
+    if (!value.picUrl && value.trackCount) coverObserver?.observe(el)
+  },
+  updated(el, { value, oldValue }) {
+    if (value.picUrl) { visibleFolders.delete(String(value.id)); coverObserver?.unobserve(el) }
+    else if (value !== oldValue) { coverObserver?.unobserve(el); coverObserver?.observe(el) }
+  },
+  beforeUnmount(el) {
+    coverObserver?.unobserve(el)
+    if (el.dataset.folderId) {
+      visibleFolders.delete(el.dataset.folderId)
+      store.requestBilibiliCover(el.dataset.folderId, false)
+    }
+  },
+}
+const more = ref<HTMLButtonElement>()
+async function loadPage() {
+  if (!canNetwork.value || store.bilibiliTracksLoading || !store.bilibiliHasMore) return
+  try { await store.loadMoreBilibiliTracks() } catch { /* Keep the retry button available. */ }
+}
+watch([more, () => store.bilibiliTracks.length, () => props.localOnly], ([element], _old, cleanup) => {
+  if (!element || props.localOnly || typeof IntersectionObserver === 'undefined') return
+  const observer = new IntersectionObserver(entries => {
+    if (entries.some(entry => entry.isIntersecting) && !store.bilibiliError) void loadPage()
+  }, { rootMargin: '440px 0px' })
+  observer.observe(element)
+  cleanup(() => observer.disconnect())
+}, { flush: 'post' })
 const activeOwnerId = computed(() => store.bilibiliOwnerId)
 const visibility = computed<BilibiliVisibility>(() => store.bilibiliVisibility)
 const accountExpanded = ref(false)
@@ -43,6 +140,7 @@ const uidLookupOpen = ref(false)
 const partsTrack = ref<PluginItem>()
 const partsPanel = ref<HTMLElement>()
 const menuTrack = ref<PluginItem>()
+const phoneTrack = ref<PluginItem>()
 const menuPanel = ref<HTMLElement>()
 let mounted = true
 let pollTimer: ReturnType<typeof setTimeout> | undefined
@@ -50,12 +148,13 @@ let polling = false
 
 const enabled = computed(() => Boolean(store.bilibiliPlugin?.enabled))
 const canNetwork = computed(() => enabled.value && !props.localOnly)
-const isDetail = computed(() => Boolean(store.selectedBilibiliFavorite))
+const isDetail = computed(() => !searchSection.value && Boolean(store.selectedBilibiliFavorite))
 const coverSheetRef = ref<{ handleBack(): boolean }>()
 const coverTarget = ref<{ item: PluginItem; snapshot: CoverTargetSnapshot }>()
 const canEditCover = computed(() => Boolean(musicPluginBridge.pickPlaylistCover && musicPluginBridge.setMusicPluginPlaylistCover && store.bilibiliPlugin?.enabled && store.bilibiliPlugin?.accountScope))
 const partsOpen = () => Boolean(partsTrack.value)
 const menuOpen = () => Boolean(menuTrack.value)
+const phoneOpen = () => Boolean(phoneTrack.value)
 const coverOpen = () => Boolean(coverTarget.value)
 function openCoverEditor(item: PluginItem) {
   const plugin = store.bilibiliPlugin
@@ -113,6 +212,7 @@ function stopQrPolling() {
 function shouldPollQr() {
   return mounted
     && document.visibilityState === 'visible'
+    && !activeOwnerId.value
     && canNetwork.value
     && !store.bilibiliLoggedIn
     && Boolean(store.bilibiliQr?.qrcode)
@@ -180,10 +280,10 @@ async function loadFavorites(options?: { ownerId?: string; visibility?: Bilibili
 }
 
 async function selectVisibility(next: BilibiliVisibility) {
-  if (activeOwnerId.value && next === 'private') return
   if (!canNetwork.value) return
   if (activeOwnerId.value) {
-    await loadFavorites({ ownerId: activeOwnerId.value, visibility: 'public' })
+    if (next === 'public') await loadFavorites({ ownerId: activeOwnerId.value, visibility: 'public' })
+    else await returnToOwnFavorites(next)
     return
   }
   if (store.bilibiliLoggedIn) await loadFavorites({ ownerId: '', visibility: next })
@@ -191,26 +291,50 @@ async function selectVisibility(next: BilibiliVisibility) {
 
 async function inspectOwnerFavorites() {
   const uid = customOwnerId.value.trim()
-  if (!uid || !canNetwork.value) return
+  if (!uid || !canNetwork.value || lookingUpOwner.value) return
+  const revision = ++lookupRevision
+  lookingUpOwner.value = true
   store.closeBilibiliFavorite()
   try {
-    await store.loadBilibiliFavorites({ ownerId: uid, visibility: 'public' })
+    const committed = await store.loadBilibiliFavorites({ ownerId: uid, visibility: 'public' })
+    if (!committed || !isCurrentView() || revision !== lookupRevision || customOwnerId.value.trim() !== uid) return
+    filter.value = ''
+    if (store.bilibiliQr) cancelQr()
+    remember('uid', uid, uid)
     uidLookupOpen.value = false
-    if (props.integrated && props.section === 'search') emit('openFavorites')
+    if (props.integrated && props.section !== 'library') {
+      emit('openFavorites')
+      if (store.activeTab === 'library') store.navigationScrollY = 0
+    } else window.scrollTo({ top: 0, behavior: 'instant' })
   } catch { /* bilibiliError exposed; keep previous owner/list */ }
+  finally { if (revision === lookupRevision) lookingUpOwner.value = false }
 }
 
-async function returnToOwnFavorites() {
+function editOwner(event: Event) {
+  ++lookupRevision
+  lookingUpOwner.value = false
+  store.cancelBilibiliOwnerLookup()
+  if (!(event.target as HTMLInputElement).value.trim()) void returnToOwnFavorites()
+}
+
+async function returnToOwnFavorites(next: BilibiliVisibility = 'all') {
+  ++lookupRevision
+  lookingUpOwner.value = false
   customOwnerId.value = ''
-  store.closeBilibiliFavorite()
-  if (!canNetwork.value || !store.bilibiliLoggedIn) return
-  try {
-    await store.loadBilibiliFavorites({ ownerId: '', visibility: 'all' })
-  } catch { /* bilibiliError exposed */ }
+  filter.value = ''
+  const wasVisiting = Boolean(activeOwnerId.value)
+  store.leaveBilibiliOwner()
+  if (!wasVisiting || searchSection.value || !canNetwork.value || !store.bilibiliLoggedIn) return
+  await loadFavorites({ ownerId: '', visibility: next })
 }
 
 async function openFavorite(item: PluginItem) {
-  try { await store.openBilibiliFavorite(item) } catch { /* bilibiliError exposed */ }
+  try {
+    await store.openBilibiliFavorite(item)
+    const detail = store.selectedBilibiliFavorite
+    if (detail && String(detail.id) === String(item.id) && !detail.isPrivate && !item.isPrivate)
+      remember('folder', String(item.id), item.name)
+  } catch { /* bilibiliError exposed */ }
 }
 
 async function expandParts(track: PluginItem) {
@@ -248,6 +372,7 @@ function isMultiPart(track: PluginItem): boolean {
 }
 
 function handleBack(): boolean {
+  if (phoneTrack.value) { phoneTrack.value = undefined; return true }
   if (coverSheetRef.value?.handleBack()) return true
   if (partsTrack.value) { closeParts(); return true }
   if (menuTrack.value) { closeMenu(); return true }
@@ -255,6 +380,11 @@ function handleBack(): boolean {
     store.closeBilibiliFavorite()
     return true
   }
+  if (lookingUpOwner.value || activeOwnerId.value && !searchSection.value) {
+    void returnToOwnFavorites()
+    return true
+  }
+  if (uidLookupOpen.value) { uidLookupOpen.value = false; return true }
   return false
 }
 
@@ -264,19 +394,31 @@ async function refresh() {
   else await loadFavorites()
 }
 
+watch([historyKey, enabled], () => {
+  uidLookupOpen.value = false
+  phoneTrack.value = undefined
+  closeMenu()
+  closeParts()
+  coverTarget.value = undefined
+}, { flush: 'sync' })
+
 function goRoot() {
+  phoneTrack.value = undefined
   coverTarget.value = undefined
   closeParts()
   closeMenu()
   store.closeBilibiliFavorite()
+  if (lookingUpOwner.value || activeOwnerId.value && !searchSection.value) void returnToOwnFavorites()
+  uidLookupOpen.value = false
 }
 
 defineExpose({ handleBack, refresh, goRoot })
 
-watch([isDetail, partsOpen, menuOpen, coverOpen, () => store.bilibiliLoading || store.bilibiliTracksLoading || store.bilibiliSessionLoading], () => {
+watch([isDetail, partsOpen, menuOpen, phoneOpen, coverOpen, activeOwnerId, lookingUpOwner, uidLookupOpen, () => store.bilibiliLoading || store.bilibiliTracksLoading || store.bilibiliSessionLoading], () => {
   emit('viewState', {
     isDetail: isDetail.value,
-    canGoBack: isDetail.value || partsOpen() || menuOpen() || coverOpen(),
+    canGoBack: isDetail.value || partsOpen() || menuOpen() || phoneOpen() || coverOpen()
+      || lookingUpOwner.value || Boolean(activeOwnerId.value && !searchSection.value) || uidLookupOpen.value,
     caption: store.selectedBilibiliFavorite?.name || t('mobile.bilibili.title'),
     loading: store.bilibiliLoading || store.bilibiliTracksLoading || store.bilibiliSessionLoading,
   })
@@ -291,13 +433,15 @@ onMounted(async () => {
   document.addEventListener('visibilitychange', visibilityChanged)
   if (store.bilibiliOwnerId && !customOwnerId.value) customOwnerId.value = store.bilibiliOwnerId
   try { await store.refreshBilibiliSession() } catch { /* ignore */ }
-  if (mounted && store.bilibiliLoggedIn && canNetwork.value && !store.bilibiliFavorites.length && !store.bilibiliOwnerId) {
+  if (mounted && !searchSection.value && store.bilibiliLoggedIn && canNetwork.value && !store.bilibiliFavorites.length && !store.bilibiliOwnerId) {
     await loadFavorites()
   }
 })
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
   mounted = false
+  ++lookupRevision
+  coverObserver?.disconnect()
   document.removeEventListener('visibilitychange', visibilityChanged)
   cancelQr()
   store.suspendBilibiliRequests()
@@ -305,7 +449,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="page bilibili-page">
+  <section class="bilibili-page" :class="searchSection ? 'bili-search-tools' : 'page'">
+    <TrackSourceCorrectionSheet v-if="phoneTrack" :track="{ id: 0, pluginId: 'bilibili', pluginTrackId: String(phoneTrack.id), pluginAccountScope: store.bilibiliPlugin?.accountScope, name: phoneTrack.name }" @close="phoneTrack = undefined" @saved="store.queueNotice = $event" />
     <div v-if="!integrated" class="section-heading">
       <div><div class="eyebrow">BILIBILI</div><h2>{{ $t('mobile.bilibili.title') }}</h2></div>
       <div class="bili-header-actions">
@@ -328,12 +473,27 @@ onUnmounted(() => {
     <template v-else>
       <p v-if="localOnly" class="library-mode-description" role="status">{{ $t('mobile.bilibiliErrors.offline') }}</p>
 
-      <!-- Search tab guidance -->
-      <section v-if="integrated && section === 'search'" class="settings-card bili-search-info">
-        <h3>{{ $t('mobile.bilibili.title') }}</h3>
-        <p class="setting-note">{{ $t('mobile.bilibili.searchUnsupported') }}</p>
+      <button v-if="searchSection" class="text-button bili-uid-toggle" type="button" :aria-expanded="uidLookupOpen" @click="uidLookupOpen = !uidLookupOpen">
+        <OriginalIcon name="library" />{{ $t('mobile.bilibili.lookupToggle') }}<OriginalIcon :name="uidLookupOpen ? 'up' : 'down'" />
+      </button>
+      <div v-if="visits.length && (searchSection ? uidLookupOpen : !isDetail && !activeOwnerId && (uidLookupOpen || !store.bilibiliLoggedIn))" class="bili-history">
+      <section v-for="group in historyGroups" :key="group.kind">
+        <header><strong>{{ $t(group.kind === 'uid' ? 'mobile.mobile150.uidHistory' : 'mobile.mobile150.listHistory') }}</strong>
+          <button type="button" class="text-button" @click="saveVisits(visits.filter(row => row.kind !== group.kind))">{{ $t('mobile.mobile150.clear') }}</button>
+        </header>
+        <div class="bili-history-items">
+          <span v-for="row in group.items" :key="row.id">
+            <button class="text-button" type="button" :disabled="!canNetwork || store.bilibiliLoading || store.bilibiliTracksLoading" @click="revisit(row)">{{ row.name }}</button>
+            <button class="icon-button" type="button" :aria-label="$t('mobile.mobile150.remove', { name: row.name })" @click="saveVisits(visits.filter(item => item !== row))"><OriginalIcon name="close" /></button>
+          </span>
+        </div>
+      </section>
+    </div>
+
+      <section v-if="searchSection" v-show="uidLookupOpen" class="settings-card bili-search-info">
+        <p v-if="localizedError" class="inline-error" role="alert">{{ localizedError }}</p>
         <form class="bili-uid-form" @submit.prevent="inspectOwnerFavorites">
-          <input v-model="customOwnerId" type="text" inputmode="numeric" :placeholder="$t('mobile.bilibili.ownerUidPlaceholder')" :aria-label="$t('mobile.bilibili.ownerUid')" />
+          <input v-model="customOwnerId" type="search" inputmode="numeric" @input="editOwner" :placeholder="$t('mobile.bilibili.ownerUidPlaceholder')" :aria-label="$t('mobile.bilibili.ownerUid')" />
           <button type="submit" class="secondary-button" :disabled="localOnly || store.bilibiliLoading || !customOwnerId.trim()">{{ $t('mobile.bilibili.loadOwner') }}</button>
         </form>
         <button type="button" class="primary-button bili-go-favs" @click="emit('openFavorites')">
@@ -343,7 +503,7 @@ onUnmounted(() => {
 
       <template v-else>
         <!-- Compact account bar (logged in) or QR login card (logged out) -->
-        <section v-if="!isDetail" class="settings-card bili-account-card" :class="{ compact: store.bilibiliLoggedIn }">
+        <section v-if="!isDetail && !activeOwnerId" class="settings-card bili-account-card" :class="{ compact: store.bilibiliLoggedIn }">
           <template v-if="store.bilibiliLoggedIn">
             <div class="bili-profile-bar">
               <img v-if="store.bilibiliProfile?.avatarUrl" :src="store.bilibiliProfile.avatarUrl" class="bili-avatar" alt="" />
@@ -441,43 +601,49 @@ onUnmounted(() => {
             </div>
           </div>
           <div v-else-if="!store.bilibiliTracksLoading" class="empty-state">{{ $t('mobile.bilibili.emptyTracks') }}</div>
-          <button v-if="store.bilibiliHasMore" type="button" class="load-more-button" :disabled="store.bilibiliTracksLoading" @click="store.loadMoreBilibiliTracks()">{{ store.bilibiliTracksLoading ? $t('mobile.plugins.loading') : $t('mobile.bilibili.moreTracks') }}</button>
+          <button ref="more" v-if="store.bilibiliHasMore" type="button" class="load-more-button" :disabled="store.bilibiliTracksLoading" @click="loadPage">{{ store.bilibiliTracksLoading ? $t('mobile.plugins.loading') : $t('mobile.bilibili.moreTracks') }}</button>
         </template>
 
         <!-- Favorites directory view -->
         <template v-else>
           <div v-if="activeOwnerId" class="library-mode-description bili-owner-banner" role="status">
             <span>{{ $t('mobile.bilibili.viewingOwner', { id: activeOwnerId }) }}</span>
-            <button v-if="store.bilibiliLoggedIn" type="button" class="text-button" :disabled="store.bilibiliLoading" @click="returnToOwnFavorites">{{ $t('mobile.bilibili.myFavorites') }}</button>
+            <button type="button" class="text-button" @click="returnToOwnFavorites()">{{ $t(store.bilibiliLoggedIn ? 'mobile.bilibili.myFavorites' : 'mobile.bilibili.leaveOwner') }}</button>
           </div>
 
-          <div class="bili-controls">
-            <div class="segmented-control bili-vis-tabs" role="group" :aria-label="$t('mobile.bilibili.favorites')">
-              <button v-for="mode in visibilityOptions" :key="mode" type="button" :class="{ selected: visibility === mode }" :disabled="(Boolean(activeOwnerId) && mode === 'private') || store.bilibiliLoading" @click="selectVisibility(mode)">
+          <div v-if="store.bilibiliLoggedIn || !activeOwnerId" class="bili-controls">
+            <div v-if="store.bilibiliLoggedIn" class="segmented-control bili-vis-tabs" role="group" :aria-label="$t('mobile.bilibili.favorites')">
+              <button v-for="mode in visibilityOptions" :key="mode" type="button" :class="{ selected: visibility === mode }" :disabled="store.bilibiliLoading" @click="selectVisibility(mode)">
                 {{ $t('mobile.bilibili.visibility' + mode[0]!.toUpperCase() + mode.slice(1)) }}
               </button>
             </div>
-            <button type="button" class="text-button bili-uid-toggle" :aria-expanded="uidLookupOpen || !store.bilibiliLoggedIn" @click="uidLookupOpen = !uidLookupOpen">
+            <button v-if="store.bilibiliLoggedIn && !activeOwnerId" type="button" class="text-button bili-uid-toggle" :aria-expanded="uidLookupOpen" @click="uidLookupOpen = !uidLookupOpen">
               <OriginalIcon name="search" /><span>{{ $t('mobile.bilibili.lookupToggle') }}</span>
             </button>
+            <label v-else-if="!activeOwnerId" class="bili-uid-toggle" :for="ownerInputId">
+              <OriginalIcon name="search" /><span>{{ $t('mobile.bilibili.lookupToggle') }}</span>
+            </label>
           </div>
 
-          <form v-if="!store.bilibiliLoggedIn || uidLookupOpen" class="bili-uid-form" @submit.prevent="inspectOwnerFavorites">
-            <input v-model="customOwnerId" type="text" inputmode="numeric" :placeholder="$t('mobile.bilibili.ownerUidPlaceholder')" :aria-label="$t('mobile.bilibili.ownerUid')" />
+          <form v-if="activeOwnerId || !store.bilibiliLoggedIn || uidLookupOpen" class="bili-uid-form" @submit.prevent="inspectOwnerFavorites">
+            <input :id="ownerInputId" v-model="customOwnerId" type="search" inputmode="numeric" @input="editOwner" :placeholder="$t('mobile.bilibili.ownerUidPlaceholder')" :aria-label="$t('mobile.bilibili.ownerUid')" />
             <button type="submit" class="secondary-button" :disabled="localOnly || store.bilibiliLoading || !customOwnerId.trim()">{{ $t('mobile.bilibili.loadOwner') }}</button>
           </form>
 
           <p v-if="store.bilibiliLoading && !store.bilibiliFavorites.length" class="setting-note" role="status">{{ $t('mobile.plugins.loading') }}</p>
-          <div v-if="store.bilibiliFavorites.length" class="playlist-grid bili-favorites-grid">
-            <button v-for="fav in store.bilibiliFavorites" :key="String(fav.id)" type="button" class="playlist-card bili-fav-card" :disabled="localOnly || store.bilibiliTracksLoading" @click="openFavorite(fav)">
-              <span class="cover-wrap"><PluginArtwork v-if="fav.picUrl" plugin-id="bilibili" :account-scope="fav.coverAccountScope || store.bilibiliPlugin?.accountScope" :uri="fav.picUrl" :source-context="fav.coverSourceContext ?? fav.sourceContext" /><span v-else class="cover-fallback"><OriginalIcon name="library" /></span></span>
+          <label v-if="store.bilibiliFavorites.length" class="search-box">
+            <OriginalIcon name="search" /><input v-model="filter" type="search" :placeholder="$t('mobile.bilibili.filterFavorites')" :aria-label="$t('mobile.bilibili.filterFavorites')" />
+          </label>
+          <div v-if="filteredFolders.length" class="playlist-grid bili-favorites-grid">
+            <button v-for="fav in filteredFolders" v-bili-cover="fav" :data-folder-id="fav.id" :key="String(fav.id)" type="button" class="playlist-card bili-fav-card" :disabled="localOnly || store.bilibiliTracksLoading" @click="openFavorite(fav)">
+              <span class="cover-wrap"><PluginArtwork v-if="fav.picUrl" plugin-id="bilibili" :account-scope="fav.coverAccountScope || store.bilibiliPlugin?.accountScope" :uri="fav.picUrl" :source-context="fav.coverSourceContext ?? fav.sourceContext" @unavailable="uri => store.requestBilibiliCover(String(fav.id), true, uri)" /><span v-else class="cover-fallback"><OriginalIcon name="library" /></span></span>
               <span class="playlist-copy">
                 <b>{{ fav.name }}</b>
                 <small>{{ $t('mobile.common.tracks', { count: fav.trackCount || 0 }) }}<template v-if="fav.isPrivate"> · {{ $t('mobile.bilibili.privateBadge') }}</template></small>
               </span>
             </button>
           </div>
-          <div v-else-if="!store.bilibiliLoading && (store.bilibiliLoggedIn || activeOwnerId)" class="empty-state">{{ $t('mobile.bilibili.emptyFavorites') }}</div>
+          <div v-else-if="!store.bilibiliLoading && (store.bilibiliLoggedIn || activeOwnerId)" class="empty-state">{{ $t(filter.trim() ? 'mobile.mobile150.empty' : 'mobile.bilibili.emptyFavorites') }}</div>
         </template>
       </template>
     </template>
@@ -520,7 +686,8 @@ onUnmounted(() => {
               <button type="button" class="bili-sheet-item" @click="queueTrack(menuTrack, 'append')">
                 <OriginalIcon name="down" /><span>{{ $t('mobile.bilibili.appendQueue') }}</span>
               </button>
-              <button type="button" class="bili-sheet-item" @click="addTrackToMixed(menuTrack)">
+              <button type="button" class="bili-sheet-item" @click="phoneTrack = menuTrack; closeMenu()"><OriginalIcon name="local" /><span>{{ $t('mobile.mobile150.selectPhone') }}</span></button>
+          <button type="button" class="bili-sheet-item" @click="addTrackToMixed(menuTrack)">
                 <OriginalIcon name="plus" /><span>{{ $t('mobile.bilibili.addToMixed') }}</span>
               </button>
             </div>
@@ -568,6 +735,13 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.bili-history header, .bili-history-items, .bili-history-items > span { display: flex; align-items: center; }
+.bili-history header { justify-content: space-between; font-size: calc(13px * var(--ui-font-scale, 1)); }
+.bili-history-items { gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.bili-history-items > span { min-width: 0; max-width: 100%; border-radius: 8px; background: var(--surface); }
+.bili-history-items .text-button { min-width: 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.bili-history-items .icon-button { width: 36px; height: 38px; flex-shrink: 0; }
+.bili-history-items .original-icon { width: 14px; height: 14px; }
 .bili-header-actions { display: flex; gap: 6px; }
 .bili-disabled-card { display: grid; justify-items: center; text-align: center; gap: 10px; padding: 26px 18px; margin-top: 8px; }
 .bili-disabled-icon { width: 52px; height: 52px; display: grid; place-items: center; border-radius: 16px; color: var(--accent-ink); background: var(--accent-soft); font-size: 24px; }

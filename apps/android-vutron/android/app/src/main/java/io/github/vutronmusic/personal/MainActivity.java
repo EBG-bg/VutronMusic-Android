@@ -48,14 +48,15 @@ public class MainActivity extends BridgeActivity {
         if (!pending && !LyricOverlaySettings.enabled(this)) return;
         preferences.edit().putBoolean("pending_enable", false).apply();
         LyricOverlaySettings.enabled(this, true);
-        androidx.core.content.ContextCompat.startForegroundService(this,
-                new android.content.Intent(this, AndroidLyricOverlayService.class)
-                        .setAction(AndroidLyricOverlayService.ACTION_SHOW));
+        AndroidLyricOverlayService.requestShow(this);
     }
 
     @Override public void onPause() {
         activityResumed = false;
         super.onPause();
+        if (!isChangingConfigurations() && !isFinishing()) {
+            ProcessExitDiagnostics.recordPause(this, AndroidPlaybackService.isActive(), AndroidLyricOverlayService.windowAttached());
+        }
     }
 
     private void recreateRenderer() {

@@ -313,8 +313,23 @@ async function run(page, session, out) {
   results.push('preloaded search playlist cards use the same grid and toolbar before and after release')
   await swipe('.search-page .section-heading', -145); await settle(page, 'player')
   await go('search')
-  await page.locator('.search-page .search-categories [role="tab"]').first().click(); await page.locator('.search-track-list .track-row').first().waitFor()
-  await swipe('.search-page .section-heading', 145); await settle(page, 'library')
+  // A swipe during the category transition belongs to Search. The same
+  // outward gesture can switch primary pages once the category has settled.
+  const searchEdge = await point(page, '.search-page .section-heading', .36)
+  const dragRight = async () => {
+    await touch.start(searchEdge)
+    await touch.move({ x: searchEdge.x + 145, y: searchEdge.y }, 3)
+  }
+  await page.locator('.search-page .search-categories [role="tab"]').first().click()
+  await page.waitForFunction(() => window.featureHarness.store.searchCategory === 'tracks' &&
+    document.querySelector('.search-page .swipe-deck > [data-slide-active][data-swipe-commit]'))
+  await dragRight()
+  assert.equal(await page.locator('.search-page .swipe-deck > [data-slide-active][data-swiping]').count(), 1, 'An interrupted category transition keeps the drag local')
+  await touch.end(); await settle(page, 'search')
+  assert.equal(await page.evaluate(() => window.featureHarness.store.searchCategory), 'tracks')
+  await page.locator('.search-track-list .track-row').first().waitFor()
+  await dragRight(); await touch.end(); await settle(page, 'library')
+  results.push('rapid outward drag stays in Search until the category settles, then returns to Library')
   await go('search'); await page.locator('.search-page .search-categories [role="tab"]').first().click(); await page.locator('.search-track-list .track-row').first().waitFor()
   const rowTap = await point(page, '.search-track-list .track-row')
   await page.touchscreen.tap(rowTap.x, rowTap.y); await settle(page, 'player')
@@ -674,5 +689,5 @@ async function main() {
     throw cause
   } finally { await context.close(); await browser.close() }
 }
-module.exports = { run }
+module.exports = { run, touchDriver, settle, point, navPoint, offset, indicator, screenshot }
 if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1 })

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import OriginalIcon from './OriginalIcon.vue'
-import { settingsMotionDuration } from '../platform/motion'
+import { isMotionReduced, settingsMotionDuration } from '../platform/motion'
 
 const props = withDefaults(defineProps<{
   sectionId: string
@@ -9,6 +9,7 @@ const props = withDefaults(defineProps<{
   subtitle?: string
   remember?: boolean
   initiallyOpen?: boolean
+  revealOnExpand?: boolean
 }>(), { subtitle: '', remember: true, initiallyOpen: false })
 const storageKey = 'vutron:settings-expanded:' + props.sectionId
 const sectionIcon = computed(() => props.sectionId === 'appearance' ? 'palette' : props.sectionId === 'language' ? 'explore' : props.sectionId === 'directory-management' ? 'folder' : props.sectionId === 'user-backup' ? 'storage' : 'settings')
@@ -25,6 +26,7 @@ let revision = 0
 async function setExpanded(open: boolean) {
   if (open === expanded.value && !animation) return
   const token = ++revision
+  const startScroll = window.scrollY
   const previous = content.value
   const startHeight = previous?.getBoundingClientRect().height ?? 0
   const startOpacity = previous ? Number(getComputedStyle(previous).opacity) : 0
@@ -58,6 +60,14 @@ async function setExpanded(open: boolean) {
   cardAnimation = undefined
   animation = undefined
   closing.value = false
+  if (open && props.revealOnExpand && card.value && startScroll === window.scrollY) {
+    const rect = card.value.getBoundingClientRect()
+    const nav = document.querySelector('.bottom-nav')?.getBoundingClientRect()
+    const limit = nav && nav.width > nav.height ? nav.top : window.innerHeight
+    // Expose the controls without jumping over the heading or fighting a manual scroll.
+    const delta = Math.min(rect.top - 12, rect.bottom + 12 - limit)
+    if (delta > 0 && rect.top < limit) window.scrollBy({ top: delta, behavior: isMotionReduced() ? 'instant' : 'smooth' })
+  }
   if (!open) {
     mountedContent.value = false
     renderedOpen.value = false
@@ -73,7 +83,7 @@ function onOpenSection(event: Event) {
   const targetId = (event as CustomEvent<string>).detail
   if (targetId !== props.sectionId) return
   void setExpanded(true).then(() => {
-    card.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    card.value?.scrollIntoView({ behavior: isMotionReduced() ? 'instant' : 'smooth', block: 'start' })
   })
 }
 onMounted(() => { window.addEventListener('vutron-open-settings-section', onOpenSection) })

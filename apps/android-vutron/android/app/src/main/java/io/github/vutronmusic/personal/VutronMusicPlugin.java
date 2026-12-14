@@ -186,6 +186,35 @@ public final class VutronMusicPlugin extends Plugin {
         catch (Exception failure) { call.reject(message(failure, "UPDATE_CONFIRMATION_FAILED")); }
     }
 
+    @PluginMethod public void saveDesktopExporter(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/zip").putExtra(Intent.EXTRA_TITLE, "VutronMusic-Desktop-Exporter.zip");
+        try { startActivityForResult(call, intent, "desktopExporterSaved"); }
+        catch (RuntimeException unavailable) { call.reject("EXPORT_TOOL_UNAVAILABLE"); }
+    }
+
+    @ActivityCallback private void desktopExporterSaved(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Uri uri = result.getData() == null ? null : result.getData().getData();
+        if (result.getResultCode() != android.app.Activity.RESULT_OK || uri == null) {
+            call.resolve(new JSObject().put("saved", false));
+            return;
+        }
+        Context context = getContext().getApplicationContext();
+        worker.execute(() -> {
+            try {
+                try (java.io.InputStream input = context.getAssets().open("VutronMusic-Desktop-Exporter.zip");
+                     java.io.OutputStream output = context.getContentResolver().openOutputStream(uri, "wt")) {
+                    if (output == null) throw new java.io.IOException("EXPORT_TOOL_WRITE_FAILED");
+                    byte[] buffer = new byte[16384];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                }
+                call.resolve(new JSObject().put("saved", true));
+            } catch (Exception failure) { call.reject("EXPORT_TOOL_WRITE_FAILED"); }
+        });
+    }
+
     @PluginMethod public void exportAppUpdateInstaller(PluginCall call) {
         try {
             JSObject state = appUpdates().getState();
@@ -730,27 +759,32 @@ public final class VutronMusicPlugin extends Plugin {
         String keywords = call.getString("keywords", "").trim();
         int page = Math.max(1, call.getInt("page", 1));
         if (keywords.isEmpty()) { call.reject("请输入搜索内容"); return; }
-        worker.execute(() -> {
-            try {
-                Context context = getContext();
-                JSONObject result = authenticated().search(category, keywords, page);
-                JSONArray items = result.optJSONArray("items");
-                JSONArray resolved = new JSONArray();
-                if (items != null) for (int i = 0; i < items.length(); i++) {
-                    JSONObject item = items.optJSONObject(i);
-                    if (item == null) continue;
-                    if ("tracks".equals(category)) resolved.put(track(item, context));
-                    else if ("playlists".equals(category)) resolved.put(playlist(item, context));
-                    else {
-                        String cover = item.optString("picUrl", "");
-                        ArtworkCache.enqueue(context, cover);
-                        if (!cover.isEmpty()) item.put("picLocalUri", ArtworkCache.resolve(context, cover));
-                        resolved.put(item);
-                    }
+        Context context = getContext();
+        String initialCookie = SessionStore.load(context);
+        libraryReads.submit(call, worker, "search:" + initialCookie + ":" + readArguments(call), group -> {
+            if (!initialCookie.equals(SessionStore.load(context))) throw new java.io.InterruptedIOException();
+            boolean guest = LocalOnlyMode.guestAllowed(context, category);
+            NeteaseApi api = guest ? catalogApi(category, true) : authenticated(initialCookie);
+            JSONObject result = api.search(category, keywords, page);
+            NetworkReadScope.check();
+            if (!initialCookie.equals(SessionStore.load(context))) throw new java.io.InterruptedIOException();
+            JSONArray items = result.optJSONArray("items");
+            JSONArray resolved = new JSONArray();
+            if (items != null) for (int i = 0; i < items.length(); i++) {
+                NetworkReadScope.check();
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) continue;
+                if ("tracks".equals(category)) resolved.put(catalogTrack(item, context, guest));
+                else if ("playlists".equals(category)) resolved.put(playlist(item, context));
+                else {
+                    String cover = item.optString("picUrl", "");
+                    ArtworkCache.enqueue(context, cover);
+                    if (!cover.isEmpty()) item.put("picLocalUri", ArtworkCache.resolve(context, cover));
+                    resolved.put(item);
                 }
-                result.put("items", resolved);
-                call.resolve(new JSObject(result.toString()));
-            } catch (Exception error) { call.reject(message(error, "歌曲搜索失败")); }
+            }
+            result.put("items", resolved);
+            return new JSObject(result.toString());
         });
     }
 
@@ -762,7 +796,9 @@ public final class VutronMusicPlugin extends Plugin {
             try {
                 Context context = getContext();
                 JSONArray rows = new JSONArray();
-                for (JSONObject item : authenticated().entityTracks(category, id)) rows.put(track(item, context));
+                boolean guest = LocalOnlyMode.guestAllowed(context, category);
+                for (JSONObject item : catalogApi(category, guest).entityTracks(category, id))
+                    rows.put(catalogTrack(item, context, guest));
                 call.resolve(new JSObject().put("tracks", rows));
             } catch (Exception error) { call.reject(message(error, "读取搜索结果歌曲失败")); }
         });
@@ -959,7 +995,7 @@ public final class VutronMusicPlugin extends Plugin {
     public void setSleepTimer(PluginCall call) {
         getActivity().runOnUiThread(()->{
             try {
-                AndroidPlaybackService.setSleepTimer(getContext(),call.getString("mode","duration"),longArg(call,"durationMs",0L),call.getInt("trackCount",1),call.getInt("fadeSeconds",0));
+                AndroidPlaybackService.setSleepTimer(getContext(),call.getString("mode","duration"),longArg(call,"durationMs",0L),call.getInt("trackCount",1),call.getInt("fadeSeconds",0),call.getString("afterDeadline","pause"));
                 call.resolve(sleepTimerSnapshot());
             }catch(Exception error){call.reject(message(error,"睡眠定时设置失败"));}
         });
@@ -1011,10 +1047,26 @@ public final class VutronMusicPlugin extends Plugin {
         getSourceSettings(call);
     }
 
+    @PluginMethod public void localAudioChoice(PluginCall call) {
+        pluginWorker.execute(() -> {
+            try {
+                JSONObject origin = call.getObject("track");
+                String target = LocalAudioChoice.origin(getContext(), origin);
+                if (call.getData().has("localKey")) {
+                    String localKey = call.getString("localKey");
+                    if (!target.equals(call.getString("target", ""))) throw new java.io.IOException("歌曲或账号已变化");
+                    LocalAudioChoice.set(getContext(), origin, target, localKey);
+                    AndroidPlaybackService.invalidatePrefetchForPolicyChange();
+                }
+                call.resolve(new JSObject().put("target", target).put("localKey", LocalAudioChoice.get(getContext(), target)));
+            } catch (Exception failure) { call.reject(message(failure, "本机歌曲不可用")); }
+        });
+    }
+
     @PluginMethod public void getTrackSourceMatches(PluginCall call) {
         pluginWorker.execute(() -> {
             try {
-                long trackId = call.getLong("trackId", 0L);
+                long trackId = sourceTrackId(call);
                 JSONObject result = PlaybackSourceResolver.matchCandidates(getContext(), trackId)
                         .put("override", TrackSourceOverrides.get(getContext(), trackId));
                 call.resolve(new JSObject(result.toString()));
@@ -1024,7 +1076,7 @@ public final class VutronMusicPlugin extends Plugin {
 
     @PluginMethod public void setTrackSourceOverride(PluginCall call) {
         try {
-            long trackId = call.getLong("trackId", 0L);
+            long trackId = sourceTrackId(call);
             String source = call.getString("source", "");
             call.resolve(new JSObject(TrackSourceOverrides.set(getContext(), trackId, source).toString()));
         } catch (Exception failure) { call.reject(message(failure, "保存单曲音源选择失败")); }
@@ -1152,10 +1204,19 @@ public final class VutronMusicPlugin extends Plugin {
         if (expectedOwner != null && !expectedOwner.equals(accountBefore))
             throw new AndroidPluginManager.PluginFailure("PLUGIN_ACCOUNT_CHANGED", "Plugin account changed");
         if ("local".equals(selected.optString("type"))) AndroidPluginManager.syncLocalLibrary(getContext(), PluginLocalLibrary.tracks(getContext(), id));
-        Object result = AndroidPluginManager.invoke(getContext(), id, call.getString("method", ""),
-                call.getObject("params", new JSObject()), call.getString("accountScope", accountBefore));
+        String method = call.getString("method", "");
+        String scope = call.getString("accountScope", accountBefore);
+        JSObject paramsForCall = call.getObject("params", new JSObject());
+        PlaybackQueue.Snapshot browsingQueue = "bilibili".equals(id) && "getPlaylistTracks".equals(method)
+                ? PlaybackQueue.load(getContext()) : null;
+        BilibiliQueuePage page = browsingQueue == null ? null : browsingQueue.continuation;
+        Object result = page != null && scope.equals(accountBefore) && page.matches(scope, paramsForCall)
+                ? page.read(() -> AndroidPluginManager.callScoped(getContext(), id, method, page.params(), scope))
+                : AndroidPluginManager.invoke(getContext(), id, method, paramsForCall, scope);
         if (!accountBefore.equals(AndroidPluginManager.accountScope(getContext(), id))) AndroidPlaybackService.invalidatePluginSource(id);
         JSONObject response = result instanceof JSONObject ? (JSONObject) result : new JSONObject().put("result", result);
+        if (page != null && page.matches(accountBefore, paramsForCall) && response.optInt("code") == 200)
+            AndroidPlaybackService.acceptFavoritePage(browsingQueue.token, page, new JSONObject(response.toString()));
         PluginPlaylistCovers.decorateResult(getContext(), id, accountBefore, call.getString("method", ""), call.getObject("params", new JSObject()), response);
         if (response.optInt("code") == 200 && "deletePlaylist".equals(call.getString("method"))) {
             JSONObject params = call.getObject("params", new JSObject());
@@ -1311,7 +1372,10 @@ public final class VutronMusicPlugin extends Plugin {
                 PlaybackQueue.Snapshot saved;
                 synchronized (playbackCommandLock) {
                     if (epoch != playbackCommandEpoch) throw new java.io.IOException("播放请求已被后续操作取消");
-                    saved = PlaybackQueue.replace(getContext(), queue, index);
+                    BilibiliQueuePage page = "bilibili".equals(id) ? BilibiliQueuePage.start(playlistAccountScope,
+                            call.getString("playlistKey", ""), call.getString("playlistName", id), call.getObject("favoriteCursor")) : null;
+                    saved = PlaybackQueue.create(queue, index).withContinuation(page);
+                    PlaybackQueue.persist(getContext(), saved);
                     ContextCompat.startForegroundService(getContext(), new Intent(getContext(), AndroidPlaybackService.class)
                             .setAction(AndroidPlaybackService.ACTION_QUEUE).putExtra("queueToken", saved.token)
                             .putExtra("resumePosition", (int)Math.min(Integer.MAX_VALUE, Math.max(-1L, longArg(call,"position",-1))))
@@ -1842,17 +1906,7 @@ public final class VutronMusicPlugin extends Plugin {
     public void getLocalMusicIndex(PluginCall call) {
         worker.execute(() -> {
             Context context = getContext();
-            JSONArray rows = LocalTrackStore.loadFolderIndex(context);
-            java.util.Set<String> uris = new java.util.HashSet<>();
-            for (int index = 0; index < rows.length(); index++) {
-                JSONObject row = rows.optJSONObject(index);
-                if (row != null) uris.add(row.optString("localUri", row.optString("uri", "")));
-            }
-            JSONArray selected = LocalTrackStore.load(context);
-            for (int index = 0; index < selected.length(); index++) {
-                JSONObject row = selected.optJSONObject(index);
-                if (row != null && uris.add(row.optString("localUri", row.optString("uri", "")))) rows.put(row);
-            }
+            JSONArray rows = LocalTrackStore.combinedIndex(LocalTrackStore.loadFolderIndex(context), LocalTrackStore.load(context));
             call.resolve(new JSObject().put("tracks", localLibraryTracks(rows))
                     .put("indexed", LocalTrackStore.hasFolderIndex(context))
                     .put("incomplete",context.getSharedPreferences("local_tracks",Context.MODE_PRIVATE).getBoolean("folder_scan_incomplete",false))
@@ -2106,19 +2160,11 @@ public final class VutronMusicPlugin extends Plugin {
         context.getSharedPreferences("lyric_overlay", Context.MODE_PRIVATE).edit()
                 .putBoolean("pending_enable", false).apply();
         LyricOverlaySettings.enabled(context, true);
-        if (!AndroidLyricOverlayService.isRunning()) {
-            ContextCompat.startForegroundService(context,
-                    new Intent(context, AndroidLyricOverlayService.class).setAction(AndroidLyricOverlayService.ACTION_SHOW));
-        }
-        return true;
+        return AndroidLyricOverlayService.requestShow(context);
     }
 
     private void disableLyricOverlay() {
-        Context context = getContext();
-        context.getSharedPreferences("lyric_overlay", Context.MODE_PRIVATE).edit()
-                .putBoolean("pending_enable", false).remove("web_hidden_until").apply();
-        LyricOverlaySettings.enabled(context, false);
-        context.stopService(new Intent(context, AndroidLyricOverlayService.class).setAction(AndroidLyricOverlayService.ACTION_HIDE));
+        AndroidLyricOverlayService.disable(getContext());
     }
 
     @PluginMethod
@@ -2176,6 +2222,12 @@ public final class VutronMusicPlugin extends Plugin {
      * Double, which otherwise silently falls back to zero (for example the
      * logged-in user's id becomes "用户 ID 无效").
      */
+    static long sourceTrackId(PluginCall call) {
+        long id = longArg(call, "trackId", 0L);
+        if (id <= 0 || id > 9007199254740991L) throw new IllegalArgumentException("歌曲 ID 无效");
+        return id;
+    }
+
     static long longArg(PluginCall call, String name, long fallback) {
         Object value = call.getData().opt(name);
         if (value instanceof Number) {
@@ -2408,9 +2460,24 @@ public final class VutronMusicPlugin extends Plugin {
         }
     }
 
+    private NeteaseApi catalogApi(String category, boolean guest) throws Exception {
+        if (!guest) return authenticated();
+        Context context = getContext();
+        return MusicConnectivity.netease(context, "", () -> LocalOnlyMode.guestAllowed(context, category));
+    }
+
+    static JSObject catalogTrack(JSONObject item, Context context, boolean guest) {
+        JSObject row = track(item, context);
+        if (guest) row.put("guestCatalog", true);
+        return row;
+    }
+
     private NeteaseApi authenticated() throws Exception {
+        return authenticated(SessionStore.load(getContext()));
+    }
+
+    private NeteaseApi authenticated(String cookie) throws Exception {
         LocalOnlyMode.requireOnline(getContext());
-        String cookie = SessionStore.load(getContext());
         if (cookie.isEmpty()) throw new Exception("请先登录网易云");
         return MusicConnectivity.netease(getContext(), cookie, () -> !LocalOnlyMode.enabled(getContext()) && cookie.equals(SessionStore.load(getContext())));
     }
@@ -2451,11 +2518,15 @@ public final class VutronMusicPlugin extends Plugin {
     private static JSObject track(JSONObject value, Context context) {
         JSONArray artists = value.optJSONArray("ar");
         if (artists == null) artists = value.optJSONArray("artists");
-        JSArray names = new JSArray();
+        JSArray names = new JSArray(), ids = new JSArray();
+        JSONArray savedIds = value.optJSONArray("artistIds");
         if (artists != null) for (int i = 0; i < artists.length(); i++) {
             JSONObject artist = artists.optJSONObject(i);
             String name = artist == null ? artists.optString(i, "") : artist.optString("name", "");
-            if (!name.trim().isEmpty()) names.put(name);
+            if (name.trim().isEmpty()) continue;
+            names.put(name);
+            long id = artist == null ? (savedIds == null ? 0 : savedIds.optLong(i)) : artist.optLong("id");
+            ids.put(id > 0 && id <= 9007199254740991L ? id : 0);
         }
         if (names.length() == 0 && !value.optString("artist", "").trim().isEmpty()) names.put(value.optString("artist"));
         JSONObject album = value.optJSONObject("al");
@@ -2469,15 +2540,19 @@ public final class VutronMusicPlugin extends Plugin {
                 .put("picUrl", cover).put("picLocalUri", local)
                 .put("artists", names)
                 .put("album", album == null ? value.optString("album", "") : album.optString("name", ""));
+        if (!PluginMedia.isPlugin(value) && ids.length() != 0) result.put("artistIds", ids);
         if (!LocalLibraryIds.uri(value).isEmpty() || !value.optString("localEntryKey").isEmpty()) result.put("localKey", LocalLibraryIds.key(value));
         for (String key : new String[]{"localUri", "localPath", "source", "trackVolumeKey", "playlistVolumeKey", "playlistVolumeName", "playlistOrderScope", "playlistOrderKey",
-                "metadataTitle", "localFileName", "localFolderId", "localPlaylistId", "localEntryKey", "cacheSource", "cacheFormat",
+                "metadataTitle", "localFileName", "originalLocalKey", "localFolderId", "localPlaylistId", "localEntryKey", "cacheSource", "cacheFormat",
                 "cueUri", "cueTitle", "cuePerformer", "cueAlbum", "cueWarning", "mixedPlaylistId", "mixedEntryId", "mixedSourceKind", "mixedAvailability"}) {
             if (value.has(key)) result.put(key, value.optString(key, ""));
         }
         for (String key : new String[]{"cacheBitrate", "bytes", "cueTrackNo", "cueOffsetMs", "cueDurationMs", "radioId", "radioProgramId"}) if (value.has(key)) result.put(key, value.optLong(key));
         if (value.has("cacheLossless")) result.put("cacheLossless", value.optBoolean("cacheLossless"));
         if (value.has("neteaseId")) result.put("neteaseId", value.optLong("neteaseId"));
+        if (value.optBoolean("guestCatalog")) result.put("guestCatalog", true);
+        if (value.optBoolean("manualLocalAudio")) result.put("manualLocalAudio", true);
+        if (value.optBoolean("matchedLocalAudio")) result.put("matchedLocalAudio", true);
         if (value.has("cached")) result.put("cached", value.optBoolean("cached"));
         if (value.has("offlineOnly")) result.put("offlineOnly", value.optBoolean("offlineOnly"));
         if (value.has("onlineOnly")) result.put("onlineOnly", value.optBoolean("onlineOnly"));

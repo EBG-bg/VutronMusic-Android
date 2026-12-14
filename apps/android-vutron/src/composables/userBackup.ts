@@ -6,7 +6,7 @@ import { notifyMusicSourcesChanged } from '../plugins/useMusicSources'
 import { publishPlaylistCovers } from '../plugins/protocol'
 import { appearance, accent, type Appearance } from '../platform/appearance'
 import { motionPreference, type MotionPreference } from '../platform/motion'
-import { playlistView, playlistColumns } from '../platform/libraryLayout'
+import { playlistView, playlistColumns, parsePlaylistColumns } from '../platform/libraryLayout'
 import { ORDER_STORAGE_KEY } from './localTrackOrdering'
 import { ORDER_HISTORY_STORAGE_KEY, exportCollectionOrderHistories, restoreCollectionOrderHistories } from './collectionOrderHistory'
 import { INTERFACE_KEYS } from '../platform/interfacePreferences'
@@ -161,7 +161,7 @@ export function useUserBackup() {
       if (values['vutron:accent']) accent.value = values['vutron:accent']
       if (values['vutron:motion-preference']) motionPreference.value = values['vutron:motion-preference'] as MotionPreference
       if (values['vutron:playlist-view']) playlistView.value = values['vutron:playlist-view'] as 'cards' | 'list'
-      if (values['vutron:playlist-columns']) playlistColumns.value = Number(values['vutron:playlist-columns'])
+      if (values['vutron:playlist-columns']) playlistColumns.value = parsePlaylistColumns(values['vutron:playlist-columns'])
       window.dispatchEvent(new Event('vutron-backup-restored'))
       const refreshOffline = result.cacheItems !== undefined || result.cacheIncomplete || result.neteaseRestored || result.pluginAccountsRestored
       await Promise.all([

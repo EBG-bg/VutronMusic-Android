@@ -11,6 +11,7 @@ import { usePluginTrackLikes } from '../plugins/usePluginLikes'
 import OriginalIcon from './OriginalIcon.vue'
 import SheetDragHandle from './SheetDragHandle.vue'
 import PluginCommentSheet from './PluginCommentSheet.vue'
+import TrackSourceCorrectionSheet from './TrackSourceCorrectionSheet.vue'
 import PluginMatchSheet from './PluginMatchSheet.vue'
 
 const props=defineProps<{track:PluginItem;pluginId:string;accountScope?:string;plugins?:MusicPlugin[];localOnly:boolean;disabled?:boolean}>()
@@ -24,7 +25,8 @@ const {value:liked,loading:likesLoading,saving:likesSaving,error:likesError,load
   plugin:()=>source.value,track:()=>props.track,accountScope:()=>props.accountScope,localOnly:()=>props.localOnly,active:()=>likesVisible.value
 })
 const adding=ref(false),choices=ref<PluginItem[]>([]),matching=ref(false),comments=ref(false),trigger=ref<HTMLElement>(),panel=ref<HTMLElement>()
-const nested=computed(()=>adding.value||matching.value||comments.value)
+const choosingPhone = ref(false)
+const nested=computed(()=>adding.value||matching.value||comments.value||choosingPhone.value)
 let generation=0,alive=true
 const supported=(method:string)=>accountValid.value&&hasPluginMethod(source.value,method)&&(!props.localOnly||source.value?.type==='local')
 const canMatch=computed(()=>accountValid.value&&installed.value.some(row=>hasPluginMethod(row,'matchTrack')&&row.capabilities?.matchTrack!==false&&(!props.localOnly||row.type==='local')))
@@ -60,7 +62,7 @@ async function like(event?:Event){
   finally{if(token===generation){busy.value=false;choosingLike.value=false;await nextTick();if(alive&&origin?.isConnected&&!origin.closest('[inert]')&&!actionDialog.value&&(document.activeElement===document.body||document.activeElement===origin||Boolean(document.activeElement?.closest('.action-dialog'))))origin.focus({preventScroll:true})}}
 }
 function closeAdd(){++generation;adding.value=false;choices.value=[];busy.value=false;error.value=''}
-function handleBack(){if(matching.value){matching.value=false;return true}if(comments.value){comments.value=false;return true}if(adding.value){closeAdd();return true}return false}
+function handleBack(){if(choosingPhone.value){choosingPhone.value=false;return true}if(matching.value){matching.value=false;return true}if(comments.value){comments.value=false;return true}if(adding.value){closeAdd();return true}return false}
 defineExpose({handleBack})
 async function add(event:Event){
   if(busy.value||props.disabled)return
@@ -84,7 +86,7 @@ useModalFocus(panel,{close:closeAdd,open:()=>adding.value,returnFocus:()=>trigge
 useModalIsolation(panel,()=>adding.value)
 useSheetDrag(panel,{close:closeAdd,enabled:()=>adding.value&&!busy.value})
 watch(nested,value=>emit('modal',value),{flush:'sync'})
-watch(()=>[props.pluginId,props.track.id,props.track.pluginId,props.accountScope,source.value?.accountScope,props.localOnly],()=>{++generation;adding.value=false;matching.value=false;comments.value=false;busy.value=false;choosingLike.value=false;error.value='';notice.value=''})
+watch(()=>[props.pluginId,props.track.id,props.track.pluginId,props.accountScope,source.value?.accountScope,props.localOnly],()=>{++generation;choosingPhone.value=false;adding.value=false;matching.value=false;comments.value=false;busy.value=false;choosingLike.value=false;error.value='';notice.value=''})
 let rowDetails:HTMLDetailsElement|null= null
 function updateLikesVisibility(){likesVisible.value=!rowDetails||rowDetails.open}
 onMounted(async()=>{
@@ -103,11 +105,13 @@ onUnmounted(()=>{alive=false;++generation;rowDetails?.removeEventListener('toggl
     <button v-if="supported('likeATrack')&&liked===undefined&&!likesLoading" type="button" class="text-button" :disabled="busy||disabled||likesSaving" @click="loadLikes(true)"><OriginalIcon name="refresh" />{{ $t('mobile.plugins.likeRefresh') }}</button>
     <button v-if="supported('userPlaylist')&&supported('addOrRemoveTracksToPlaylist')" type="button" class="text-button" :disabled="busy||disabled" @click="add"><OriginalIcon name="plus" />{{ $t('mobile.plugins.addToPlaylist') }}</button>
     <button v-if="canComment&&source" type="button" class="text-button" :disabled="busy||disabled" @click="openComments"><OriginalIcon name="list" />{{ $t('mobile.plugins.comments') }}</button>
+    <button v-if="source && accountValid && source.type !== 'local'" type="button" class="text-button" :disabled="busy||disabled" @click="choosingPhone = true"><OriginalIcon name="local" />{{ $t('mobile.mobile150.selectPhone') }}</button>
     <button v-if="canMatch" type="button" class="text-button" :disabled="busy||disabled" @click="matching=true"><OriginalIcon name="search" />{{ $t('mobile.plugins.match') }}</button>
     <p v-if="error&&!adding" class="inline-error" role="alert">{{ error }}</p><p v-if="notice" class="setting-note" role="status">{{ notice }}</p>
     <p v-if="source&&!accountValid" class="setting-note">{{ $t('mobile.plugins.accountChanged') }}</p>
   </div>
   <PluginCommentSheet v-if="comments&&source" :plugin="source" :item="track" content-type="track" :local-only="localOnly" :return-focus="trigger" @close="comments=false" />
+  <TrackSourceCorrectionSheet v-if="choosingPhone && source" :track="{ id: 0, name: track.name, pluginId: sourceId, pluginAccountScope: source.accountScope, pluginTrackId: String(track.id) }" @saved="notice = $event" @close="choosingPhone = false" />
   <PluginMatchSheet v-if="matching" :track="track" :source-plugin-id="pluginId" :source-account-scope="accountScope" :plugins="installed" :local-only="localOnly" @close="matching=false" @play="matched" />
   <Teleport to="body"><div v-if="adding" class="plugin-add-track-layer" @click.self="closeAdd"><section ref="panel" class="plugin-edit-panel plugin-add-track-panel" role="dialog" aria-modal="true" :aria-label="$t('mobile.plugins.addToPlaylist')" tabindex="-1"><SheetDragHandle @close="closeAdd" /><header><h3>{{ $t('mobile.plugins.addToPlaylist') }}</h3><button type="button" class="icon-button" :aria-label="$t('mobile.common.close')" @click="closeAdd"><OriginalIcon name="close" /></button></header><p v-if="error" class="inline-error" role="alert">{{ error }}</p><p v-if="busy" class="setting-note" role="status">{{ $t('mobile.plugins.loading') }}</p><button v-for="playlist in choices" :key="String(playlist.id)" type="button" class="plugin-playlist-choice" :disabled="busy" @click="addTo(playlist)">{{ playlist.name }}</button><p v-if="!busy&&!choices.length&&!error" class="setting-note">{{ $t('mobile.plugins.noOwnedPlaylist') }}</p></section></div></Teleport>
 </template>

@@ -69,6 +69,8 @@ public final class AndroidPlaybackService extends Service {
     private static final long PLUGIN_RECOVERY_TIMEOUT_MS = 6_000L;
     private static final long RELAY_DIAGNOSTIC_TIMEOUT_MS = 1_500L;
     private static volatile AndroidPlaybackService activeInstance;
+    // The overlay keeps this opaque token, never a playback Service reference.
+    private final Object lyricHost = new Object();
     private static final PlaybackRouteGuard routeGuard = new PlaybackRouteGuard();
     static final String ROUTE_EPOCH = "routeEpoch";
     static long routeEpoch() { return routeGuard.capture(); }
@@ -134,6 +136,10 @@ public final class AndroidPlaybackService extends Service {
         if(!destroyed)checkSleepTimer();
     };
     private PlaybackQueue.Snapshot queue;
+    private Future<?> favoriteTask;
+    private BilibiliQueuePage loadingFavorite;
+    private boolean waitingForFavorite;
+    private boolean automaticFavoriteAdvance;
     private Future<?> urlTask;
     private final NextTrackPrefetch nextPrefetch = new NextTrackPrefetch();
     private final NextTrackPrefetch.QueueSignature prefetchQueueSignature = new NextTrackPrefetch.QueueSignature();
@@ -158,7 +164,6 @@ public final class AndroidPlaybackService extends Service {
         @Override public void run() {
             if (destroyed) return;
             checkSleepTimer();
-            AndroidLyricOverlayService.recoverIfEnabled(AndroidPlaybackService.this);
             long now = SystemClock.elapsedRealtime();
             sampleRemoteProgress(now);
             maybeCachePlayingTrack(now);
@@ -171,6 +176,7 @@ public final class AndroidPlaybackService extends Service {
     };
 
     private final AudioManager.OnAudioFocusChangeListener focusListener = change -> {
+        if (destroyed) return;
         if (change == AudioManager.AUDIOFOCUS_GAIN) {
             focusVolume = 1f;
             if (!applyEffectiveVolume()) return;
@@ -226,6 +232,11 @@ public final class AndroidPlaybackService extends Service {
         if (mode < 0 || mode > 2) throw new IllegalArgumentException("播放模式无效");
         context.getSharedPreferences(PLAYBACK_PREFS, MODE_PRIVATE).edit().putInt("mode", mode).apply();
         invalidatePrefetchForPolicyChange();
+        AndroidPlaybackService service = activeInstance;
+        if (service != null && !service.destroyed && service.progressHandler != null)
+            service.progressHandler.post(() -> {
+                if (!service.destroyed) service.syncQueuePlan(service.sleepPlan);
+            });
     }
 
     interface QueueResult {
@@ -270,7 +281,13 @@ public final class AndroidPlaybackService extends Service {
                 if ("clearNext".equals(operation) && current.upNext.length() == 0) { result.success(current); return; }
                 PlaybackQueue.persist(context, updated);
                 if ("undo".equals(operation)) PlaybackQueueUndo.discard(track.getString("undoToken"));
-                if (active) { service.queue = updated; service.invalidatePrefetch(); }
+                if (active) {
+                    service.queue = updated;
+                    service.invalidatePrefetch();
+                    PlaybackSleepPlan plan = service.sleepPlan;
+                    if ("remove".equals(operation) && !upNext) plan = plan.afterRemoval(index);
+                    service.syncQueuePlan(plan);
+                }
                 if (select || "undo".equals(operation) && wasEmpty) {
                     if (updated.count() == 0) {
                         if (active) service.stopPlayback(true);
@@ -323,7 +340,7 @@ public final class AndroidPlaybackService extends Service {
                 if (next == current) { result.success(current); return; }
                 PlaybackQueue.persist(context, next);
                 AndroidPlaybackService service = activeInstance;
-                if (service != null && !service.destroyed) { service.queue = next; service.invalidatePrefetch(); service.publish(); }
+                if (service != null && !service.destroyed) { service.queue = next; service.syncQueuePlan(service.sleepPlan); service.invalidatePrefetch(); service.publish(); }
                 result.success(next);
             } catch (Exception error) { result.failure(error); }
         });
@@ -470,10 +487,14 @@ public final class AndroidPlaybackService extends Service {
     }
 
     static void setSleepTimer(Context context,String mode,long durationMs,int tracks,int fadeSeconds) {
+        setSleepTimer(context, mode, durationMs, tracks, fadeSeconds, "pause");
+    }
+    static void setSleepTimer(Context context,String mode,long durationMs,int tracks,int fadeSeconds,String ending) {
         AndroidPlaybackService service=activeInstance;
         String key=service!=null&&!service.destroyed&&service.playerPrepared&&service.duration>0?PlaybackVolume.trackKey(service.trackMetadata):"";
         PlaybackSleepPlan next=PlaybackSleepPlan.create(mode,durationMs,tracks,fadeSeconds,System.currentTimeMillis(),key,
-                service!=null&&!service.destroyed&&service.abLoop.enabled);
+                service!=null&&!service.destroyed&&service.abLoop.enabled)
+                .withEnding(ending, service!=null&&!service.destroyed&&service.abLoop.enabled);
         saveSleepPlan(context,next);
         ContextCompat.startForegroundService(context,new Intent(context,AndroidPlaybackService.class).setAction(ACTION_TIMER_WAKE));
     }
@@ -508,7 +529,7 @@ public final class AndroidPlaybackService extends Service {
     }
 
     private void onSleepTimerCleared() {
-        if (player == null && !urlLookupPending && !sleepPlan.active()) { stopForeground(true);stopSelf(); }
+        if (player == null && !urlLookupPending && !sleepPlan.active()) { leavePlaybackForeground(); stopSelf(); }
     }
 
     static JSONObject sleepTimerSnapshot(Context context) {
@@ -545,7 +566,7 @@ public final class AndroidPlaybackService extends Service {
         AndroidPlaybackService service=activeInstance;
         if(service==null||service.destroyed||!service.playerPrepared)throw new IllegalArgumentException("歌曲尚未准备好，暂时无法设置 A/B 循环");
         service.abLoop=service.abLoop.forTrack(PlaybackVolume.trackKey(service.trackMetadata),service.trackId,service.duration)
-                .update(expected,"clear".equals(action),start,end,enabled,service.sleepPlan.byTrack());
+                .update(expected,"clear".equals(action),start,end,enabled,service.sleepPlan.blocksLoop());
         service.cancelAbLoopWatchdog();
         service.invalidatePrefetch();
         if(service.abLoop.enabled) {
@@ -659,12 +680,34 @@ public final class AndroidPlaybackService extends Service {
         }
     }
 
+    private void syncQueuePlan(PlaybackSleepPlan plan) {
+        if (!plan.waitQueue()) return;
+        PlaybackSleepPlan updated = plan.atQueue(queue, getMode(this));
+        if (updated != sleepPlan) saveSleepPlan(this, updated);
+    }
+
     private void advanceQueue(boolean automatic) {
         if (queue == null || queue.count() == 0 && queue.upNext.length() == 0) return;
         try {
             PlaybackQueue.Snapshot latest = PlaybackQueue.load(this);
             if (latest == null || !latest.token.equals(queue.token)) return;
             queue = latest;
+            if (!automatic) syncQueuePlan(sleepPlan);
+            boolean canLoadPage = queue.continuation != null && AndroidPluginManager.networkAllowed(this);
+            // Completion has already consumed one count. A manual skip has not.
+            if (!automatic && sleepPlan.stopBeforeWrap(queue, canLoadPage)) {
+                expireSleepPlan();
+                return;
+            }
+            boolean needsPage = queue.index == queue.count() - 1
+                    || !automatic && sleepPlan.waitQueue() && sleepPlan.finalTrack();
+            if (canLoadPage && needsPage && queue.upNext.length() == 0
+                    && !(automatic && getMode(this) == 1 && !queue.insertedPlaying && !sleepPlan.waitQueue())) {
+                waitingForFavorite = true;
+                automaticFavoriteAdvance = automatic;
+                loadFavoritePage();
+                return;
+            }
             if (queue.upNext.length()==0 && queue.index==queue.count()-1) {
                 JSONObject radio = null;
                 for (int i=queue.index; i>=0; i--) {
@@ -674,7 +717,11 @@ public final class AndroidPlaybackService extends Service {
                 if (radio!=null) { refillPluginRadio(radio); return; }
             }
             int random = queue.count() > 1 ? java.util.concurrent.ThreadLocalRandom.current().nextInt(queue.count() - 1) : 0;
-            PlaybackQueue.Snapshot next = queue.next(getMode(this), automatic, random);
+            int mode = getMode(this);
+            if (sleepPlan.waitQueue() && mode == 1) mode = 0;
+            int shuffled = mode == 2 && queue.upNext.length() == 0 && sleepPlan.waitQueue()
+                    ? sleepPlan.shuffleNext(java.util.concurrent.ThreadLocalRandom.current().nextInt()) : -1;
+            PlaybackQueue.Snapshot next = shuffled >= 0 ? queue.at(shuffled) : queue.next(mode, automatic, random);
             // Consuming inserts changes the durable history and pending list together.
             if (next.songs != queue.songs || next.upNext != queue.upNext) PlaybackQueue.persist(this, next);
             queue = next;
@@ -688,6 +735,70 @@ public final class AndroidPlaybackService extends Service {
     /** Keep queue ownership in this service so screen-off completion needs no WebView. */
     private void selectQueueTrack(boolean restorePosition) {
         selectQueueTrack(restorePosition, true);
+    }
+
+    static void acceptFavoritePage(String token, BilibiliQueuePage page, JSONObject result) {
+        AndroidPlaybackService service = activeInstance;
+        if (service == null || service.destroyed || service.progressHandler == null) return;
+        service.progressHandler.post(() -> service.applyFavoritePage(token, page, result));
+    }
+
+    private void cancelFavoriteRead() {
+        if (favoriteTask != null) favoriteTask.cancel(true);
+        favoriteTask = null;
+        loadingFavorite = null;
+    }
+
+    private void loadFavoritePage() {
+        if (destroyed || queue == null || queue.continuation == null || !AndroidPluginManager.networkAllowed(this)) return;
+        BilibiliQueuePage page = queue.continuation;
+        if (loadingFavorite == page) return;
+        cancelFavoriteRead();
+        loadingFavorite = page;
+        String token = queue.token;
+        favoriteTask = urlWorker.submit(() -> {
+            try {
+                JSONObject result = page.read(() -> AndroidPluginManager.callScoped(this, "bilibili", "getPlaylistTracks", page.params(), page.account));
+                if (!Thread.currentThread().isInterrupted()) progressHandler.post(() -> applyFavoritePage(token, page, result));
+            } catch (Exception failure) {
+                if (!Thread.currentThread().isInterrupted()) progressHandler.post(() -> applyFavoritePage(token, page, null));
+            }
+        });
+    }
+
+    private void applyFavoritePage(String token, BilibiliQueuePage page, JSONObject result) {
+        if (destroyed || queue == null || !queue.token.equals(token) || queue.continuation != page) return;
+        if (loadingFavorite == page) cancelFavoriteRead();
+        try {
+            if (result == null || result.optInt("code") != 200 || !AndroidPluginManager.networkAllowed(this)
+                    || !page.account.equals(AndroidPluginManager.accountScope(this, "bilibili")))
+                throw new java.io.IOException("收藏夹暂不可用");
+            AndroidPluginManager.requireEnabled(this, "bilibili");
+            synchronized (PlaybackQueue.class) {
+                PlaybackQueue.Snapshot current = PlaybackQueue.load(this);
+                if (current == null || !token.equals(current.token) || current.continuation != page) return;
+                PlaybackQueue.Snapshot merged = page.merge(current, result);
+                PlaybackQueue.persist(this, merged);
+                queue = merged;
+                if (sleepPlan.waitQueue() && queue.token.equals(sleepPlan.queueToken) && merged.count() > current.count())
+                    saveSleepPlan(this, sleepPlan.extend(merged.count() - current.count()));
+            }
+            invalidatePrefetch();
+            publish();
+            if (waitingForFavorite) {
+                waitingForFavorite = false;
+                if (automaticFavoriteAdvance && sleepPlan.waitQueue() && completedGeneration == generation) {
+                    completedGeneration = -1;
+                    completeTrack(generation);
+                } else advanceQueue(automaticFavoriteAdvance);
+            } else if (queue.count() - queue.index <= 4) loadFavoritePage();
+        } catch (Exception failure) {
+            Log.w("VutronPlayback", "Favorite continuation unavailable: " + failure.getClass().getSimpleName());
+            if (waitingForFavorite) {
+                waitingForFavorite = false;
+                publishError("收藏夹下一页读取失败，请重试");
+            }
+        }
     }
 
     private void refillPluginRadio(JSONObject radio) throws Exception {
@@ -756,12 +867,16 @@ public final class AndroidPlaybackService extends Service {
         sleepStoppedAtTrackEnd=false;
         trackMetadata = selected;
         abLoop=PlaybackAbLoop.empty();
-        PlaybackSleepPlan retained=sleepPlan.onTrack(PlaybackVolume.trackKey(selected));
+        PlaybackSleepPlan retained = sleepPlan.waitQueue() ? sleepPlan.atQueue(queue, getMode(this))
+                : sleepPlan.onTrack(PlaybackVolume.trackKey(selected));
         if(retained!=sleepPlan)saveSleepPlan(this,retained);
         title = selected.optString("name", BuildConfig.APP_DISPLAY_NAME);
         artist = PlaybackRequest.artistText(selected);
         duration = selected.optLong("duration", selected.optLong("dt", 0));
         PlaybackQueue.cursor(this, queue);
+        waitingForFavorite = false;
+        if (queue.continuation != loadingFavorite) cancelFavoriteRead();
+        if (queue.count() - queue.index <= 4 || getMode(this) == 2 && queue.index > 0) loadFavoritePage();
         saved.edit().putString("current_track", selected.toString()).putLong(LAST_TRACK_ID, id)
                 .putInt(LAST_POSITION, position).putInt("position", position).putLong(LAST_DURATION, duration)
                 .putString(LAST_TITLE, title).putString(LAST_ARTIST, artist).putBoolean(LAST_PLAYING, autoPlay)
@@ -829,6 +944,10 @@ public final class AndroidPlaybackService extends Service {
 
     private void expireSleepTimer() {
         if(!sleepPlan.expires(System.currentTimeMillis()))return;
+        if (desiredPlayback && playerPrepared && trackMetadata != null && duration > 0 && !abLoop.enabled) {
+            PlaybackSleepPlan waiting = sleepPlan.onDeadline(PlaybackVolume.trackKey(trackMetadata), queue, getMode(this));
+            if (waiting.active()) { saveSleepPlan(this, waiting); return; }
+        }
         expireSleepPlan();
     }
 
@@ -843,12 +962,13 @@ public final class AndroidPlaybackService extends Service {
             preferences.edit().putBoolean(LAST_PLAYING, false).putBoolean("playing", false).apply();
             playing = false;desiredPlayback=false;
             saveSleepPlan(this,PlaybackSleepPlan.none());
-            stopForeground(true);
+            leavePlaybackForeground();
             stopSelf();
         }
     }
 
     private void startTrack(Intent intent) {
+        if (destroyed) return;
         invalidatePrefetch();
         String url = intent.getStringExtra("url");
         boolean remote = url != null && (url.startsWith("http://") || url.startsWith("https://"));
@@ -861,6 +981,7 @@ public final class AndroidPlaybackService extends Service {
         if (!isSupportedSource(url)) {
             publishError(PlaybackFailure.of("source_unavailable")); return;
         }
+        LyricOverlayController.attachPlayback(this, lyricHost);
         // Keep the old song's position before replacing its player. The next
         // start can use this value when the requested track is the same.
         persistPosition();
@@ -1252,6 +1373,17 @@ public final class AndroidPlaybackService extends Service {
         remoteProgress.stop();
         cancelPlayerDeadline(); cancelSegmentWatchdog();
         cancelAbLoopWatchdog();cancelSleepFade();
+        if (sleepPlan.expires(System.currentTimeMillis())) expireSleepTimer();
+        syncQueuePlan(sleepPlan);
+        if (desiredPlayback && sleepPlan.waitQueue() && queue != null && queue.continuation != null
+                && (sleepPlan.finalTrack() || queue.index == queue.count()-1) && queue.upNext.length() == 0
+                && AndroidPluginManager.networkAllowed(this)) {
+            playing = false;
+            waitingForFavorite = true;
+            automaticFavoriteAdvance = true;
+            loadFavoritePage();
+            return;
+        }
         if(desiredPlayback&&sleepPlan.byTrack()) {
             PlaybackSleepPlan next=sleepPlan.completed();
             if(!next.active()){sleepStoppedAtTrackEnd=true;expireSleepPlan();return;}
@@ -1325,6 +1457,7 @@ public final class AndroidPlaybackService extends Service {
 
     private float currentSleepGain(){
         if(!desiredPlayback||!playerPrepared||seeking||waitingForAudio())return 1f;
+        if (sleepPlan.waitQueue() && queue != null && queue.continuation != null) return 1f;
         return sleepPlan.gain(System.currentTimeMillis(),remainingTrackWallMs(),trackFadeWindowMs);
     }
 
@@ -1442,6 +1575,7 @@ public final class AndroidPlaybackService extends Service {
     }
 
     private void pause() {
+        waitingForFavorite = false;
         stableCachePlaybackSince = 0;
         pluginPreparation.cancel();
         remoteProgress.pause();
@@ -1459,7 +1593,7 @@ public final class AndroidPlaybackService extends Service {
             playing = false;
             publish();
             if (sleepTimerRemainingMs(this) <= 0L) {
-                stopForeground(true);
+                leavePlaybackForeground();
                 stopSelf();
             }
             return;
@@ -1536,6 +1670,8 @@ public final class AndroidPlaybackService extends Service {
     }
 
     private void stopPlayback(boolean clearRemembered) {
+        waitingForFavorite = false;
+        cancelFavoriteRead();
         invalidatePrefetch();
         generation++;
         cancelUrlTask();
@@ -1554,6 +1690,11 @@ public final class AndroidPlaybackService extends Service {
         }
         publish();
         if (clearRemembered) clearRememberedPlayback();
+        leavePlaybackForeground();
+    }
+
+    private void leavePlaybackForeground() {
+        LyricOverlayController.releasePlayback(lyricHost);
         stopForeground(true);
     }
 
@@ -1809,7 +1950,12 @@ public final class AndroidPlaybackService extends Service {
     }
 
     @Override public void onDestroy() {
+        // A stopped playback service must not leave its lyric host eligible for
+        // retries. Normal foreground exits already release this token. This also
+        // covers system/service teardown paths that bypass those exits.
+        LyricOverlayController.releasePlayback(lyricHost);
         if (noisyReceiverRegistered) { unregisterReceiver(noisyReceiver); noisyReceiverRegistered = false; }
+        cancelFavoriteRead();
         invalidatePrefetch(); prefetchWorker.shutdownNow();
         destroyed = true;
         if (connectivity != null) try { connectivity.close(); } catch (RuntimeException ignored) { }

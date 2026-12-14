@@ -10,6 +10,8 @@ interface Gesture {
   claimed: boolean
   travel: number
   base: number
+  searchPressAt?: number
+  strip?: { left: number; right: number }
 }
 
 /** Set one frame of explicit positioning before Vue puts on its leave classes. */
@@ -43,6 +45,9 @@ export function finishNavigationSwipeEnter(element: Element) {
   element.removeAttribute('data-swipe-interrupted')
   if (element instanceof HTMLElement) element.style.removeProperty('--page-enter-start')
 }
+
+// Nested listeners see the same DOM event even when the WebView makes it non-cancelable.
+const consumedMoves = new WeakSet<Event>()
 
 /** Taps and vertical scrolling stay with the surface; only a clear horizontal drag changes its tabs. */
 export function useMainNavigationSwipe<T extends string>(
@@ -110,15 +115,24 @@ export function useMainNavigationSwipe<T extends string>(
     cancel(); suppressClick = false; releasedOffset.value = 0; releasedDirection.value = 0; releasedTo = undefined
     if (!enabled() || event.defaultPrevented || !tabs.value.includes(current.value as T)) return
     const target = event.target as Element | null
-    if (!target?.closest || target.closest('[inert],input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=slider],[role=textbox],video,.thumb-range,.lyric-offset-control,.offset-slider,.arc-wheel-control,.hero-carousel,.plugin-result-strip,.plugin-banners,.sort-handle,.playlist-drag-handle,.plugin-order-handle,.plugin-priority-handle,.custom-playlists,[data-sheet-drag-handle],[data-no-page-swipe],[draggable=true]')) return
+    if (!target?.closest || target.closest('[inert],textarea,select,[contenteditable]:not([contenteditable=false]),[role=slider],[role=textbox],video,.thumb-range,.lyric-offset-control,.offset-slider,.arc-wheel-control,.hero-carousel,.plugin-result-strip,.plugin-banners,.sort-handle,.playlist-drag-handle,.plugin-order-handle,.plugin-priority-handle,.custom-playlists,[data-sheet-drag-handle],[data-no-page-swipe],[draggable=true]')) return
+    // Touch taps focus on release. Keep that native path, and reserve an already
+    // focused field, mouse/pen input and long presses for editing and selection.
+    const field = target.closest('input')
+    if (field && (kind !== 'touch' || field === document.activeElement || field.disabled || field.readOnly
+      || !field.matches('input[type=search]') || !field.closest('.search-box,.remote-search-box,.bili-uid-form'))) return
     if (!options.allowLyrics?.() && target.closest('.original-lyrics-view')) return
+    let strip: Gesture['strip']
     for (let node: Element | null = target; node && !node.classList.contains('page-stage'); node = node.parentElement) {
-      if (node.scrollWidth > node.clientWidth + 2 && /auto|scroll/.test(getComputedStyle(node).overflowX)) return
+      if (node === field || node.scrollWidth <= node.clientWidth + 2 || !/auto|scroll/.test(getComputedStyle(node).overflowX)) continue
+      if (!node.matches('.search-categories.navigation-tabs')) return
+      strip = { left: node.scrollLeft, right: node.scrollWidth - node.clientWidth - node.scrollLeft }
     }
     const viewport = options.viewport?.()
     // Geometry is captured once per gesture; don't cause layout on touchmove.
     travel.value = viewport?.clientWidth || innerWidth
-    gesture = { kind, id, x, y, target, current: current.value, claimed: false, travel: travel.value, base: 0 }
+    gesture = { kind, id, x, y, target, current: current.value, claimed: false, travel: travel.value, base: 0,
+      searchPressAt: field ? event.timeStamp : undefined, strip }
     document.addEventListener('visibilitychange', visibility)
     window.addEventListener('blur', cancel)
     window.addEventListener('resize', cancel)
@@ -141,16 +155,24 @@ export function useMainNavigationSwipe<T extends string>(
   function update(x: number, y: number, event: Event) {
     const active = gesture
     if (!active) return
-    if (!enabled() || current.value !== active.current || active.target.closest('[inert],[data-no-page-swipe]') || event.defaultPrevented) { cancel(); return }
+    if (consumedMoves.has(event) || !enabled() || current.value !== active.current || active.target.closest('[inert],[data-no-page-swipe],[data-range-selecting]') || event.defaultPrevented) { cancel(); return }
     const dx = x - active.x, dy = y - active.y
     if (!active.claimed) {
+      if (active.searchPressAt !== undefined && (document.activeElement === active.target || event.timeStamp - active.searchPressAt >= 420)) {
+        reset(); return
+      }
       if (Math.max(Math.abs(dx), Math.abs(dy)) < 12) return
       if (Math.abs(dx) < Math.abs(dy) * 1.35) { reset(); return }
+      // A wide category strip scrolls natively. Only an outward drag that
+      // started at its edge can be handed to the page.
+      if (active.strip && (dx > 0 ? active.strip.left : active.strip.right) > 2) { reset(); return }
       const next = tabs.value.indexOf(active.current as T) + (dx < 0 ? 1 : -1)
       // A nested surface owns its interior pages. At its outer edge leave this
       // same event untouched so the surrounding primary navigation can claim it.
-      if (!tabs.value[next] && options.yieldAtBoundary?.()) { reset(); return }
       const viewport = options.viewport?.()
+      const settling = viewport?.querySelector(':scope > [data-swipe-commit]')
+      const readingLyrics = active.target.closest('.player-lyrics-content,.original-lyrics-view')
+      if (!tabs.value[next] && options.yieldAtBoundary?.() && !settling && !readingLyrics) { reset(); return }
       const pane = viewport?.querySelector<HTMLElement>(':scope > [data-slide-active]')
       active.base = pane ? parseFloat(getComputedStyle(pane).translate) || 0 : 0
       if (pane && viewport) takeOver(pane, viewport)
@@ -159,6 +181,7 @@ export function useMainNavigationSwipe<T extends string>(
       // A coalesced mouse move may leave its row before the local long-press handler runs.
       active.target.dispatchEvent(new Event('vutron-navigation-swipe', { bubbles: true }))
     }
+    consumedMoves.add(event)
     if (event.cancelable) event.preventDefault()
     const index = tabs.value.indexOf(active.current as T), next = index + (dx < 0 ? 1 : -1)
     const available = Boolean(tabs.value[next])

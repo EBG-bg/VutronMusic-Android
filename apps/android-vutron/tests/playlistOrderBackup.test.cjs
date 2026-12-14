@@ -6,12 +6,18 @@ test('export includes scoped online track orders and restore merges them with ex
  const store={flushLiveSettings:async()=>{},reloadManagedLibrary:async()=>{},loadOverlaySettings:async()=>{},loadSourceSettings:async()=>{},loadCacheStatus:async()=>{}}
  let offlineRefreshed=0;store.loadOfflinePlaylists=async()=>{offlineRefreshed++}
  let receipt={frontend:{[key]:JSON.stringify(restored)},orders:{'backup:new':{mode:'custom',keys:['restored']}},collectionCount:1,collectionSkipped:0,cacheItems:3,cacheSkipped:1}
+ const layout={exports:{}}
+ storage.set('vutron:playlist-columns','2')
+ const layoutSource=fs.readFileSync(path.join(__dirname,'../src/platform/libraryLayout.ts'),'utf8')
+ vm.runInNewContext(ts.transpileModule(layoutSource,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{
+  module:layout,exports:layout.exports,require,localStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)}
+ })
  const translations=[],coverBatches=[]
  const plugin={exportUserBackup:async value=>{captured.push(value);return{collectionCount:0}},inspectUserBackup,completeUserBackupImport:async()=>receipt}
  const deps={
   '../plugins/protocol':{publishPlaylistCovers:changes=>coverBatches.push(changes)},
   '../platform/vutronPlugin':{vutronPlugin:plugin},'../platform/actionDialog':{askAction:async()=> 'confirm'},'../platform/i18n':{appLocale:vue.ref('zh'),translate:(key,values)=>{translations.push([key,values]);return key},setAppLocale:()=>{}},
-  '../platform/appearance':{appearance:vue.ref('light'),accent:vue.ref('#000000')},'../platform/motion':{motionPreference:vue.ref('full')},'../platform/libraryLayout':{playlistView:vue.ref('cards'),playlistColumns:vue.ref(3)},
+  '../platform/appearance':{appearance:vue.ref('light'),accent:vue.ref('#000000')},'../platform/motion':{motionPreference:vue.ref('full')},'../platform/libraryLayout':layout.exports,
   './localTrackOrdering':{ORDER_STORAGE_KEY:key},'../platform/interfacePreferences':{INTERFACE_KEYS:[]},'./playlistOrdering':{PLAYLIST_ORDER_KEY:'vutron:playlist-orders:v1',sanitizePlaylistOrders:value=>value},
   './collectionOrderHistory':{ORDER_HISTORY_STORAGE_KEY:'vutron:collection-order-history:v1',exportCollectionOrderHistories:()=>({}),restoreCollectionOrderHistories:()=>{}},
   '../platform/libraryActivity':{libraryMutationBusy:vue.ref(false)},'../stores/androidShell':{useAndroidShellStore:()=>store},'./playbackTuning':{usePlaybackTuning:()=>({load:async()=>{}})}
@@ -37,6 +43,15 @@ test('export includes scoped online track orders and restore merges them with ex
  receipt={frontend:{},orders:{},pluginPlaylistCoversRestored:[]}
  await state.importBackup()
  assert.equal(coverBatches.length,1,'Duplicate-only restores do not invalidate loaded pages')
+ const columns='vutron:playlist-columns'
+ assert.equal(layout.exports.playlistColumns.value,2,'Existing two-column preference is preserved')
+ for (const choice of ['auto','6','1','auto']) {
+  receipt={frontend:{[columns]:choice},orders:{}}
+  await state.importBackup()
+  assert.equal(layout.exports.playlistColumns.value,choice==='auto'?'auto':Number(choice))
+  await state.exportBackup()
+  assert.equal(captured.at(-1).frontend[columns],choice)
+ }
 })
 
 test('backup keeps named permanent history, merges duplicate sequences and refreshes per-account and restored local scopes',async()=>{

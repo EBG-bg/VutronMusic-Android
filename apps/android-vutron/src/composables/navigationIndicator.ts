@@ -9,6 +9,18 @@ export function useNavigationIndicator(root: Readonly<Ref<HTMLElement | undefine
     geometry.value = [...root.value?.querySelectorAll<HTMLElement>(':scope > button') ?? []]
       .map(button => ({ x: button.offsetLeft, y: button.offsetTop, width: button.offsetWidth, height: button.offsetHeight }))
   }
+  // A large font can turn a tab strip into a scroller. Move only the strip,
+  // never the document, and leave intermediate swipe positions under the finger.
+  function revealSelection() {
+    const strip = root.value
+    if (!strip || !Number.isInteger(position.value) || strip.scrollWidth <= strip.clientWidth + 1) return
+    const button = strip.querySelectorAll<HTMLElement>(':scope > button')[position.value]
+    if (!button) return
+    const left = button.offsetLeft, right = left + button.offsetWidth
+    if (left < strip.scrollLeft) strip.scrollLeft = left
+    else if (right > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = right - strip.clientWidth
+  }
+  watch([position, geometry], revealSelection, { flush: 'post' })
   watch([root, count], async () => {
     await nextTick()
     if (disposed) return

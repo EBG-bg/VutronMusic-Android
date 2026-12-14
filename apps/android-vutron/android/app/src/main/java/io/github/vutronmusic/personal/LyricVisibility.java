@@ -1,22 +1,27 @@
 package io.github.vutronmusic.personal;
 
-/** Pure visibility policy shared by the renderer ticker and independent window watchdog. */
+/** A denied window stays suspended until explicit restore or renewed permission. */
 final class LyricVisibility {
     static final long PAUSE_GRACE_MS = 3000L;
     static final long TEMPORARY_HIDE_MS = 30_000L;
     private long pausedAt = -1L;
     private long previewUntil;
+    private boolean windowSuspended;
 
-    static boolean shouldRecoverService(boolean playing, boolean loading) { return playing || loading; }
+    static boolean hasActivePlayback(boolean playing, boolean loading) { return playing || loading; }
 
-    void preview(long elapsedNow) { previewUntil = elapsedNow + PAUSE_GRACE_MS; }
+    void suspendWindow() { windowSuspended = true; }
+    void allowWindow() { windowSuspended = false; }
+    void preview(long elapsedNow) { allowWindow(); previewUntil = elapsedNow + PAUSE_GRACE_MS; }
+    boolean previewing(long elapsedNow) { return previewUntil > elapsedNow; }
 
     boolean visible(boolean playing, boolean loading, boolean hasTrack, long elapsedNow,
                     long wallNow, long hiddenUntil) {
-        if (playing || loading) pausedAt = -1L;
+        boolean active = hasActivePlayback(playing, loading);
+        if (active) pausedAt = -1L;
         else if (pausedAt < 0) pausedAt = elapsedNow;
-        if (hiddenUntil > wallNow) return false;
-        if (previewUntil > elapsedNow) return true;
-        return hasTrack && (playing || loading || elapsedNow - pausedAt < PAUSE_GRACE_MS);
+        if (windowSuspended || hiddenUntil > wallNow) return false;
+        if (previewing(elapsedNow)) return true;
+        return hasTrack && (active || elapsedNow - pausedAt < PAUSE_GRACE_MS);
     }
 }

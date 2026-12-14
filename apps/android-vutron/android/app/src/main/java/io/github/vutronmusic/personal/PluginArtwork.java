@@ -136,15 +136,17 @@ final class PluginArtwork {
         // HTTPS CDN directly, like native NetEase covers; a Node media proxy is
         // unnecessary and its public-IP lookup rejects VPN fake-IP DNS routes.
         JSONObject location;
-        if (directPublicImage(uri)) {
+        boolean bilibili = "bilibili".equals(id) && publicBilibiliImage(uri);
+        boolean direct = bilibili || directPublicImage(uri);
+        if (direct) {
             AndroidPluginManager.requireEnabled(context, id);
             location = new JSONObject().put("url", uri);
         } else location = AndroidPluginManager.resolveMedia(context, id, uri, headers);
         HttpURLConnection connection = (HttpURLConnection) new URL(location.getString("url")).openConnection();
         connection.setConnectTimeout(5000); connection.setReadTimeout(15000); connection.setInstanceFollowRedirects(false);
-        if (directPublicImage(uri)) {
+        if (direct) {
             connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36");
-            connection.setRequestProperty("Referer", "https://www.kugou.com/");
+            connection.setRequestProperty("Referer", bilibili ? "https://www.bilibili.com/" : "https://www.kugou.com/");
         }
         MusicConnectivity.Request network = MusicConnectivity.capture(context);
         try {
@@ -171,6 +173,17 @@ final class PluginArtwork {
             if ("http".equalsIgnoreCase(uri.getScheme())) return "https" + template.substring(template.indexOf(':'));
             return "https".equalsIgnoreCase(uri.getScheme()) ? template : original;
         } catch (java.net.URISyntaxException invalid) { return original; }
+    }
+
+    static boolean publicBilibiliImage(String value) {
+        try {
+            java.net.URI uri = new java.net.URI(value);
+            return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null
+                    && uri.getHost().matches("i[0-2]\\.hdslb\\.com")
+                    && uri.getPort() == -1 && uri.getRawUserInfo() == null
+                    && uri.getRawQuery() == null && uri.getRawFragment() == null
+                    && uri.getRawPath().startsWith("/bfs/") && uri.normalize().equals(uri);
+        } catch (java.net.URISyntaxException invalid) { return false; }
     }
 
     static boolean directPublicImage(String value) {

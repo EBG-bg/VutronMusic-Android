@@ -160,7 +160,7 @@ onUnmounted(() => { mounted = false; volumeRead++; for (const lane of volumeLane
         <div class="track-action-options">
           <PluginTrackActions v-if="pluginItem&&track.pluginId" ref="pluginActions" :track="pluginItem" :plugin-id="track.pluginId" :account-scope="pluginScope" :local-only="store.manualLocalOnly||!store.networkConnected" :disabled="busy" @modal="pluginModal=$event" @play="playPlugin" />
           <button v-if="canUseOnline" type="button" :disabled="busy" @click="emit('comments', track); close()"><OriginalIcon name="lyrics" /><span>{{ $t('mobile.comments.title') }}</span></button>
-          <button v-if="canUseOnline" type="button" :disabled="busy" @click="sourceCorrectionOpen = true"><OriginalIcon name="search" /><span>{{ $t('mobile.trackSource.action') }}<small>{{ $t('mobile.trackSource.actionHint') }}</small></span></button>
+          <button v-if="!track.pluginId && !track.radioProgramId && !track.missingLocal" type="button" :disabled="busy" @click="sourceCorrectionOpen = true"><OriginalIcon name="search" /><span>{{ $t('mobile.trackSource.action') }}<small>{{ $t('mobile.trackSource.actionHint') }}</small></span></button>
           <button v-if="canUseOnline" type="button" :disabled="busy || store.onlineMutationBusy || store.onlineNeedsRefresh || !store.likedLoaded" @click="toggleLike"><OriginalIcon :name="store.isTrackLiked(track) ? 'heartSolid' : 'heart'" /><span>{{ store.likedLoaded ? $t(store.isTrackLiked(track) ? 'mobile.netease.unlike' : 'mobile.netease.like') : $t('mobile.netease.likeLoading') }}</span></button>
           <button v-if="canUseOnline" type="button" :disabled="busy || store.onlineMutationBusy || store.onlineNeedsRefresh" @click="addToPlaylist"><OriginalIcon name="plus" /><span>{{ $t('mobile.netease.addTo') }}</span></button>
           <button v-if="canAddToMixed" type="button" :disabled="busy" @click="addToMixed"><OriginalIcon name="plus" /><span>{{ $t('mobile.mixed.addTo') }}</span></button>
@@ -179,7 +179,7 @@ onUnmounted(() => { mounted = false; volumeRead++; for (const lane of volumeLane
         </CollapsibleSettingsCard>
         <Transition name="track-feedback" mode="out-in"><p v-if="notice" :key="notice" class="track-action-notice" role="status">{{ notice }}</p></Transition>
       </section>
-      <TrackSourceCorrectionSheet v-if="sourceCorrectionOpen" :track="track" @close="sourceCorrectionOpen = false" @saved="notice = $event" />
+      <TrackSourceCorrectionSheet v-if="sourceCorrectionOpen" :track="track" :online="canUseOnline" @close="sourceCorrectionOpen = false" @saved="notice = $event" />
     </div>
 </template>
 

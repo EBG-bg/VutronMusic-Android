@@ -142,6 +142,7 @@ export function createShellCache(options: ShellCacheOptions) {
   const sleepTimerNow = ref(Date.now())
   const sleepTimerBusy = ref(false)
   const sleepTimerMinutes = ref(30)
+  const sleepWaiting = ref<'track' | 'playlist' | ''>('')
   const sleepTimerMode = ref<VutronSleepTimerMode>('duration')
   const sleepTimerRemainingTracks = ref(0)
   const sleepTimerFadeSeconds = ref(0)
@@ -168,6 +169,7 @@ export function createShellCache(options: ShellCacheOptions) {
 
   function syncSleepTimer(sample: VutronSleepTimerState) {
     sleepTimerNow.value = Date.now()
+    sleepWaiting.value = sample.waiting && (sample.afterDeadline === 'track' || sample.afterDeadline === 'playlist') ? sample.afterDeadline : ''
     sleepTimerMode.value = sample.mode ?? 'duration'
     sleepTimerRemainingTracks.value = sample.remainingTracks ?? 0
     sleepTimerFadeSeconds.value = sample.fadeSeconds ?? 0
@@ -227,7 +229,7 @@ export function createShellCache(options: ShellCacheOptions) {
     cacheStatus, cacheCapacityMb, artworkCacheCapacityMb, cachedTracks,
     loadCacheStatus, refreshCacheAfterMutation, setAutomaticCache, setLibraryAutomaticCache, setCacheCapacity, setArtworkCacheCapacity,
     cacheCurrent, clearCache, pollCacheStatus,
-    sleepTimerDeadline, sleepTimerNow, sleepTimerBusy, sleepTimerMinutes, sleepTimerMode, sleepTimerRemainingTracks, sleepTimerFadeSeconds, sleepTimerActive,
+    sleepTimerDeadline, sleepTimerNow, sleepTimerBusy, sleepTimerMinutes, sleepWaiting, sleepTimerMode, sleepTimerRemainingTracks, sleepTimerFadeSeconds, sleepTimerActive,
     sleepTimerRemainingMs, sleepTimerLabel,
     stopSleepClock, startSleepClock, syncSleepTimer,
     setSleepTimer, setSleepTimerSeconds, setSleepTimerSettings, clearSleepTimer,

@@ -39,9 +39,15 @@ body .library-sidebar {
 }
 
 /* Use the available window size, so split screen falls back to the phone UI. */
+@media (min-width: 960px) and (orientation: landscape) {
+  .app-shell { --playlist-columns: 4; }
+}
+@media (min-width: 1200px) and (orientation: landscape) {
+  .app-shell { --playlist-columns: 5; }
+}
 @media (min-width: 840px) and (orientation: landscape) {
   :root {
-    --navigation-rail: 96px;
+    --navigation-rail: max(96px, 4.75rem);
     --landscape-content: 1440px;
     --page-gutter: 26px;
   }
@@ -62,7 +68,7 @@ body .library-sidebar {
     min-height: 0;
     display: flex;
     flex-direction: column;
-    justify-content: center;
+    justify-content: safe center;
     gap: 8px;
     padding: max(14px, env(safe-area-inset-top)) 10px max(14px, env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left));
     border-top: 0;
@@ -102,7 +108,14 @@ body .library-sidebar {
   .app-shell .player-page > .player-visual {
     display: contents;
   }
-  .player-page .player-visual .player-artwork { grid-column: 1; grid-row: 2; width: min(100%, clamp(170px, 37dvh, 360px)); }
+  .player-page .player-visual .player-artwork {
+    grid-column: 1;
+    grid-row: 2;
+    margin-top: 8px;
+    /* Leave room for a wrapped quality label and volume summary at larger text sizes. */
+    --cover-room: calc(100dvh - 21rem - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    width: min(100%, clamp(170px, min(37dvh, var(--cover-room)), 360px));
+  }
   .player-page .player-visual .artwork-toggle { border-radius: 22px; }
   .player-page .player-visual .player-lyrics-view { grid-column: 2; grid-row: 1 / span 12; position: sticky; top: max(16px, env(safe-area-inset-top)); height: auto; min-height: 0; min-width: 0; overflow: hidden; margin: 0; }
   .app-shell .player-page .player-visual .original-lyrics-view { height: auto; display: block; }
@@ -110,20 +123,12 @@ body .library-sidebar {
   .app-shell .player-page .player-visual .original-lyrics-scroll { flex: none; height: clamp(220px, calc(100dvh - 220px - env(safe-area-inset-top) - env(safe-area-inset-bottom)), 660px); }
 }
 
-/* Keep the transport above the navigation on small portrait screens at large
-   text sizes. At the normal font scale this preserves the original artwork. */
-@media (max-width: 370px) and (max-height: 820px) and (orientation: portrait) {
-  .player-page .player-visual {
-    --player-art-size: min(68vw, max(112px, calc(68vw - (var(--ui-font-scale, 1) - 1) * 208px)));
-  }
-}
-
 /* A short landscape window must remain scrollable, including with a keyboard. */
 @media (orientation: landscape) and (max-height: 500px) {
   .app-shell { padding-top: max(8px, env(safe-area-inset-top)); }
   .app-header { margin-bottom: 14px; }
   .app-shell .bottom-nav { gap: 4px; }
-  .app-shell .bottom-nav > button { min-height: 48px; }
+  .app-shell .bottom-nav > button { min-height: 48px; padding-block: 5px; gap: 3px; }
   .player-page .player-visual:not(.player-visual-wide) { --player-art-size: min(70vw, 140px); }
   body .track-action-menu, body .comments-sheet, body .tuning-sheet, body .queue-panel { border-radius: 14px 14px 0 0; }
   .qr-image-frame { width: min(180px, 45dvh); height: min(180px, 45dvh); }

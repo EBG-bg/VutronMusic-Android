@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { listControls, listEdge, listScrollTarget } from '../composables/listEdge'
 import { computed, inject, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { VutronTrack } from '../platform/vutronPlugin'
@@ -55,6 +56,7 @@ const historyItems = computed(() => source.value.map(track => ({ key: trackKey(t
 const list = ref<HTMLElement>()
 const drag = ref<{ key: string; pointer: number; x: number; y: number; startX: number; startY: number; active: boolean; anchor: string; after: boolean; label: string }>()
 let animation = 0
+let dragViewport: { scroll: Element; controls: Element[] } | undefined
 const canDrag = computed(() => mode.value === 'custom' && !selecting.value && !normalizedQuery.value && !orderLoading.value && !syncBusy.value)
 const playable = computed(() => incomplete.value ? [] : ordered.value.filter(row => !cachedUnavailable(row) && !row.missingLocal && (!props.localOnly || !row.onlineOnly)))
 const missingCount = computed(() => displayOrder.value.filter(row => row.missingLocal).length)
@@ -136,14 +138,18 @@ function restoreOrder() {
 }
 function startDrag(event: PointerEvent, track: VutronTrack) {
   if (!canDrag.value || event.button !== 0 || !event.isPrimary) return
-  list.value?.setPointerCapture(event.pointerId)
+  if (!list.value) return
+  list.value.setPointerCapture(event.pointerId)
+  dragViewport = { scroll: listScrollTarget(list.value), controls: listControls(list.value) }
   drag.value = { key: trackKey(track), pointer: event.pointerId, x: event.clientX, y: event.clientY,
     startX: event.clientX, startY: event.clientY, active: false, anchor: '', after: false, label: track.name }
 }
 function findAnchor() {
   const state = drag.value
   if (!state?.active) return
-  const row = document.elementFromPoint(state.x, state.y)?.closest<HTMLElement>('[data-local-track-key]')
+  const boundsAtFinger = list.value && dragViewport && listEdge(list.value, dragViewport.scroll, state.x, state.y, dragViewport.controls)
+  if (!boundsAtFinger) return
+  const row = document.elementFromPoint(state.x, boundsAtFinger.hitY)?.closest<HTMLElement>('[data-local-track-key]')
   if (!row || !list.value?.contains(row) || row.dataset.localTrackKey === state.key) return
   state.anchor = row.dataset.localTrackKey || ''
   const bounds = row.getBoundingClientRect(); state.after = state.y > bounds.top + bounds.height / 2
@@ -151,9 +157,10 @@ function findAnchor() {
 function autoscroll() {
   const state = drag.value
   if (!state?.active) return
-  const top = 90, bottom = window.innerHeight - 150
-  const speed = state.y < top ? -Math.min(20, (top - state.y) / 3) : state.y > bottom ? Math.min(20, (state.y - bottom) / 3) : 0
-  if (speed) { window.scrollBy({ top: speed, behavior: 'instant' }); findAnchor() }
+  if (!list.value || !dragViewport) return
+  const { scroll, controls } = dragViewport
+  const bounds = listEdge(list.value, scroll, state.x, state.y, controls)
+  if (bounds?.depth) { scroll.scrollTop += bounds.depth * 10; findAnchor() }
   animation = requestAnimationFrame(autoscroll)
 }
 function moveDrag(event: PointerEvent) {
@@ -172,7 +179,7 @@ function finishDrag(event: PointerEvent) {
   }
   cancelDrag()
 }
-function cancelDrag() { cancelAnimationFrame(animation); drag.value = undefined }
+function cancelDrag() { cancelAnimationFrame(animation); drag.value = undefined; dragViewport = undefined }
 function keyboard(event: KeyboardEvent) { if (event.key === 'Escape' && drag.value) { event.preventDefault(); event.stopImmediatePropagation(); cancelDrag() } }
 function moveKeyboard(event: KeyboardEvent, track: VutronTrack) {
   if (!canDrag.value || !['ArrowUp', 'ArrowDown'].includes(event.key)) return
@@ -202,7 +209,7 @@ onBeforeUnmount(() => { cancelDrag(); document.removeEventListener('keydown', ke
   <div class="local-track-section">
     <PlaylistContinueButton v-if="!incomplete" :tracks="playable" :playlist-key="collectionKey" :scope="continueScope" />
     <div class="local-order-tools">
-      <button class="text-button" type="button" :disabled="!playable.length || loading || selecting" @click="playable[0] && play(playable[0])"><OriginalIcon name="play" />{{ $t('mobile.ordering.playAll', { count: playable.length }) }}</button>
+      <button class="text-button play-all-button" type="button" :disabled="!playable.length || loading || selecting" @click="playable[0] && play(playable[0])"><OriginalIcon name="play" />{{ $t('mobile.ordering.playAll', { count: playable.length }) }}</button>
       <button v-if="currentIndex >= 0" class="text-button locate-current" type="button" @click="locateCurrent"><OriginalIcon name="locate" />{{ $t('mobile.player.locateCurrent') }}</button>
       <button v-if="batchActions?.length && (!cachedOnly || selectable.length > 0) && !selecting" type="button" class="text-button" :disabled="orderLoading || syncBusy" @click="cancelDrag(); selecting = true">{{ $t('mobile.batch.select') }}</button>
       <div class="local-order-select"><span>{{ $t('mobile.library.sort') }}</span><AppSelect :model-value="mode" :disabled="syncBusy || incomplete" :label="$t('mobile.library.sortLabel')" :options="sortModes.map(value => ({ value, label: value === 'original' && originalOrderLabel ? originalOrderLabel : $t(sortLabels[value]) }))" @update:model-value="changeMode" /><button class="icon-button local-history-button" type="button" :disabled="syncBusy || incomplete" :aria-label="$t('mobile.orderHistory.title')" :title="$t('mobile.orderHistory.title')" aria-haspopup="dialog" :aria-expanded="historyOpen" @click="openHistory"><OriginalIcon name="refresh" /></button></div>

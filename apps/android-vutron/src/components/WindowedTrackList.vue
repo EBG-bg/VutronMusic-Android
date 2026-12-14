@@ -256,7 +256,13 @@ function captureScrollPosition(): WindowedScrollPosition {
 async function restoreScrollPosition(position: WindowedScrollPosition) {
   const found = model.value.keys.indexOf(position.key), index = found < 0 ? Math.min(position.index, props.items.length - 1) : found
   await scrollToIndex(index, { align: 'start' })
-  if (!disposed && target) scroll(listOrigin() + model.value.offset(index) + position.offset)
+  if (disposed || !target || !root.value) return
+  const row = elements.get(index)
+  // All non-windowed rows already exist, even before the first resize notification.
+  const top = !windowed.value && row
+    ? row.getBoundingClientRect().top - root.value.getBoundingClientRect().top
+    : model.value.offset(index)
+  scroll(listOrigin() + top + position.offset)
 }
 defineExpose({ scrollToIndex, refresh, indexAtClientY, captureScrollPosition, restoreScrollPosition })
 </script>

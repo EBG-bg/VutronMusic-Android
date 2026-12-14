@@ -24,7 +24,7 @@ async function main() {
     await server.listen()
     const baseUrl = `http://127.0.0.1:${port}/`
     console.log('Navigation regression fixture: ' + baseUrl)
-    for (const [script, output] of [['browser-navigation-feedback.cjs', 'feedback'], ['browser-main-navigation-touch.cjs', 'touch']]) {
+    for (const [script, output] of [['browser-navigation-feedback.cjs', 'feedback'], ['browser-main-navigation-touch.cjs', 'touch'], ['browser-search-swipe.cjs', 'search'], ['browser-platform-search.cjs', 'platform-search']]) {
       if (interrupted) throw new Error('Navigation checks interrupted.')
       console.log('Running ' + script + ' with pinned Playwright Chromium')
       await new Promise((resolve, reject) => {

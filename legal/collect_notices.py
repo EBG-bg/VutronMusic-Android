@@ -48,9 +48,15 @@ def package(path: Path, category: str) -> None:
         return
     identifier = re.sub(r'[^A-Za-z0-9_.-]', '_', name) + '-' + version
     files = [p for p in path.iterdir() if p.is_file() and re.match(r'^(licen[cs]e|copying|notice|unlicense)', p.name, re.I)]
-    copied = [copy_license(p, LICENSES / category / identifier / p.name) for p in files]
+    lucide = category == 'frontend' and name == '@lucide/vue'
+    copied = []
+    for p in files:
+        destination = 'Lucide-LICENSE.txt' if lucide and p.name == 'LICENSE' else Path(identifier) / p.name
+        copied.append(copy_license(p, LICENSES / category / destination))
     entries.append({'category': category, 'name': name, 'version': version, 'declaredLicense': data.get('license', 'UNSPECIFIED'),
                     'source': relative(path), 'licenseFiles': copied, 'repository': data.get('repository')})
+    if lucide and version == '1.91.0':
+        entries[-1]['licenseMapping'] = 'The package declares ISC. Its LICENSE also includes the MIT notice for the listed icons derived from Feather.'
     if not files:
         missing.append({'name': name, 'version': version, 'reason': 'Package has no top-level license text'})
 
@@ -66,7 +72,7 @@ def scan_runtime(path: Path) -> None:
         if nested.is_dir():
             scan_runtime(nested)
 
-package_names = ['vue', 'pinia', 'vue-demi', '@capacitor/core', '@capacitor/android', '@capacitor/app',
+package_names = ['vue', 'pinia', 'vue-demi', '@capacitor/core', '@capacitor/android', '@capacitor/app', '@lucide/vue',
                  'vue-i18n', '@intlify/shared', '@intlify/core-base', '@intlify/message-compiler', '@intlify/devtools-types', 'source-map-js',
                  '@vue/runtime-core', '@vue/runtime-dom', '@vue/reactivity', '@vue/shared', '@vue/devtools-api']
 for name in package_names:

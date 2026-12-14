@@ -10,6 +10,7 @@ import type { VutronPlaylist, VutronSearchCategory, VutronSearchEntity, VutronSe
 import { useAndroidShellStore } from '../stores/androidShell'
 import placeholder from '../../../../src/renderer/assets/images/vutronmusic-icon.png'
 import CoverImage from './CoverImage.vue'
+import NativeSearchStart from './NativeSearchStart.vue'
 import LibraryLayoutControls from './LibraryLayoutControls.vue'
 import OnlinePlaylistCard from './OnlinePlaylistCard.vue'
 import OriginalIcon from './OriginalIcon.vue'
@@ -28,7 +29,7 @@ const props = defineProps<{
   selectedKeys?: ReadonlySet<string>
   selectionRevision?: number
 }>()
-const emit = defineEmits<{ select: []; track: [VutronTrack]; menu: [VutronTrack]; entity: [VutronSearchEntity]; more: [] }>()
+const emit = defineEmits<{ submit: []; select: []; track: [VutronTrack]; menu: [VutronTrack]; entity: [VutronSearchEntity]; more: [] }>()
 const store = useAndroidShellStore()
 const preview = inject(navigationPreviewKey, false)
 const tracks = computed(() => props.items as readonly VutronTrack[])
@@ -46,7 +47,8 @@ function cancelPreviewActivation(event: Event) {
 
 <template>
   <div :inert="preview" @click.capture="cancelPreviewActivation">
-    <LibraryLayoutControls v-if="category === 'playlists'" class="search-layout-controls" />
+    <NativeSearchStart v-if="!searched && !loading && !items.length" :category="category" @submit="emit('submit')" />
+    <LibraryLayoutControls v-if="category === 'playlists' && items.length" class="search-layout-controls" />
     <div v-if="category === 'tracks'" v-range-select="preview ? undefined : range" class="track-list search-track-list" :data-selection-revision="selectionRevision ?? 0">
       <button v-if="tracks.length && !selecting" type="button" class="text-button select-tracks-button" @click="emit('select')">{{ $t('mobile.batch.select') }}</button>
       <slot v-if="selecting" name="selection" />

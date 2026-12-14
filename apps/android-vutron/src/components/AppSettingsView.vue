@@ -25,13 +25,12 @@ const emit = defineEmits<{ requestLogin: []; localMode: []; openOffline: []; ope
 <template>
 <section class="page settings-page">
         <div class="section-heading"><div><h2>{{ $t('nav.settings') }}</h2></div></div>
-        <h3 class="settings-group-label">{{ $t('mobile.experience.accountGroup') }}</h3>
-        <section v-if="store.loggedIn" class="settings-card account-settings">
+        <section v-if="store.loggedIn" class="settings-card account-settings" :aria-label="$t('mobile.experience.accountGroup')">
           <ProfileAvatar :user-id="store.profile!.userId" :nickname="store.profile!.nickname" :src="store.profile?.avatarUrl" />
           <div class="settings-account-copy"><b>{{ store.profile?.nickname }}</b><small>{{ $t('mobile.settingsUi.account') }}</small></div>
           <button type="button" class="text-button" @click="appNavigation.run(()=>store.logout())">{{ $t('mobile.settingsUi.logout') }}</button>
         </section>
-        <section v-else class="settings-card account-settings">
+        <section v-else class="settings-card account-settings" :aria-label="$t('mobile.experience.accountGroup')">
           <div class="settings-avatar"><OriginalIcon name="local" /></div>
           <div class="settings-account-copy"><b>{{ $t('mobile.login.localEntry') }}</b><small>{{ $t('mobile.settingsUi.guestHint') }}</small></div>
           <button type="button" class="text-button" @click="appNavigation.run(()=>emit('requestLogin'))">{{ $t('mobile.settingsUi.login') }}</button>
@@ -51,7 +50,7 @@ const emit = defineEmits<{ requestLogin: []; localMode: []; openOffline: []; ope
         <PluginSourcePrioritySettings />
         <h3 class="settings-group-label">{{ $t('mobile.experience.storageGroup') }}</h3>
         <CollapsibleSettingsCard section-id="local" :title="$t('nav.localMusic')">
-          <template #heading><span class="settings-icon violet"><OriginalIcon name="local" /></span><div><h3>{{ $t('nav.localMusic') }}</h3><p>{{ $t('mobile.settingsUi.localSubtitle') }}</p></div></template>
+          <template #heading><span class="settings-icon"><OriginalIcon name="local" /></span><div><h3>{{ $t('nav.localMusic') }}</h3><p>{{ $t('mobile.settingsUi.localSubtitle') }}</p></div></template>
           <div class="settings-detail"><span>{{ store.folderName }}</span><button class="secondary-button" type="button" @click="store.pickMusicFolder">{{ $t('mobile.library.chooseFolder') }}</button></div>
           <button class="wide-outline-button" type="button" :disabled="store.localScanLoading" @click="store.loadLocalMusic(true)">{{ $t('mobile.settingsUi.rescan', { count: store.localTracks.length }) }}</button>
           <LocalDirectoryManagement />
@@ -65,13 +64,17 @@ const emit = defineEmits<{ requestLogin: []; localMode: []; openOffline: []; ope
 </template>
 
 <style scoped>
-.settings-page > .settings-group-label:first-of-type { margin-top: 10px; }
-.settings-network-copy { display: grid; gap: 5px; min-width: 0; }
-.settings-network-copy b { font-weight: 650; }
-.settings-network-copy small { color: var(--muted); line-height: 1.4; }
+.settings-page > .section-heading { margin: 2px 0 10px; }
+.settings-page > .account-settings { padding-block: 8px; gap: 10px; }
+.settings-page > .account-settings .text-button { min-height: 44px; padding-inline: 8px; }
+.settings-page > .network-settings { padding-block: 6px; }
+.settings-page > .network-settings .settings-detail { margin: 0; flex-wrap: nowrap; }
+.settings-network-copy { flex: 1; display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.settings-network-copy b { font-size: .875rem; font-weight: 650; }
+.settings-network-copy small { font-size: .75rem; color: var(--muted); line-height: 1.4; }
 .network-retry-row { display: grid; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .network-retry-row .secondary-button { justify-self: start; }
-.settings-source-link { width: 100%; display: flex; align-items: center; gap: 12px; color: var(--ink); text-align: start; font-weight: 650; }
+.settings-source-link { width: 100%; min-height: 48px; font-size: .875rem; display: flex; align-items: center; gap: 10px; color: var(--ink); text-align: start; font-weight: 650; }
 .settings-source-link > span:nth-child(2) { flex: 1; min-width: 0; }
 .settings-link-chevron { transform: rotate(-90deg); color: var(--muted); }
 </style>

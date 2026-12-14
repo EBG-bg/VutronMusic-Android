@@ -93,6 +93,15 @@ test('processExitDiagnostics helpers normalize unknown reasons and format memory
   const mod = loadTs('platform/processExitDiagnostics.ts')
   assert.equal(mod.normalizeExitReason('low_memory'), 'low_memory')
   assert.equal(mod.normalizeExitReason('something_new'), 'other')
+  for (const reason of ['unknown', 'exit_self', 'signal', 'low_memory', 'crash', 'native_crash', 'anr',
+    'initialization_failure', 'permission_change', 'resource', 'user_requested', 'user_stopped',
+    'dependency', 'other', 'freezer', 'package_state', 'updated']) {
+    assert.equal(mod.normalizeExitReason(reason), reason)
+    for (const language of ['zh-hans', 'zh-hant', 'en']) {
+      const about = require('../src/locales/' + language + '.json').about
+      assert.ok(about['exitReason_' + reason])
+    }
+  }
   assert.equal(mod.formatMemoryMb(143360), '140 MB')
   assert.equal(mod.formatMemoryMb(5120), '5.0 MB')
   assert.equal(mod.formatMemoryMb(0), '')

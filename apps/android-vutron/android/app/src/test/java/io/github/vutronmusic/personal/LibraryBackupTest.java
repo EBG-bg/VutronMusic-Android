@@ -156,6 +156,15 @@ public class LibraryBackupTest {
                 .put("vutron_user", "secret").put("vutron:language", "../../secret").put("vutron:playlist-columns", "999"));
         assertEquals(2, safe.length()); assertFalse(safe.toString().contains("secret"));
     }
+    @Test public void playlistColumnsAcceptAutomaticAndExistingFixedLayouts() throws Exception {
+        String key = "vutron:playlist-columns";
+        for (String value : new String[] {"auto", "1", "2", "3", "4", "5", "6"}) {
+            assertEquals(value, LibraryBackup.safeFrontend(new JSONObject().put(key, value)).getString(key));
+        }
+        for (String value : new String[] {"0", "7", "automatic", "auto2", ""}) {
+            assertFalse(LibraryBackup.safeFrontend(new JSONObject().put(key, value)).has(key));
+        }
+    }
     @Test public void wrongBackupSourceIsRejected() throws Exception {
         try { LibraryBackup.validate(backup(new JSONArray()).put("generator", "other")); fail(); } catch (java.io.IOException expected) { }
         try { LibraryBackup.validate(backup(new JSONArray()).put("format", "1")); fail(); } catch (java.io.IOException expected) { }

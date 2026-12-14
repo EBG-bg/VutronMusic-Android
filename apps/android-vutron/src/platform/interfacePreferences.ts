@@ -1,6 +1,6 @@
 import { ref, watch } from 'vue'
 
-export const INTERFACE_KEYS = ['vutron:font-scale', 'vutron:player-lyrics', 'vutron:timer-preset', 'vutron:playlist-sort-hints', 'vutron:sleep-mode', 'vutron:sleep-track-count', 'vutron:sleep-fade-seconds'] as const
+export const INTERFACE_KEYS = ['vutron:font-scale', 'vutron:player-lyrics', 'vutron:timer-preset', 'vutron:playlist-sort-hints', 'vutron:sleep-mode', 'vutron:sleep-track-count', 'vutron:sleep-fade-seconds', 'vutron:sleep-ending', 'vutron:floating-navigation'] as const
 export function boundedNumber(value: unknown, fallback: number, min: number, max: number): number {
   if (value === null || value === '') return fallback
   const number = Number(value)
@@ -15,6 +15,14 @@ const readSleepFade = () => { const value = Number(localStorage.getItem(INTERFAC
 export const sleepMode = ref<'duration' | 'track' | 'count'>(readSleepMode())
 export const sleepTrackCount = ref(boundedNumber(localStorage.getItem(INTERFACE_KEYS[5]), 1, 1, 100))
 export const sleepFadeSeconds = ref(readSleepFade())
+function readEnding() {
+  const ending = localStorage.getItem(INTERFACE_KEYS[7])
+  return ending === 'track' || ending === 'playlist' ? ending : 'pause'
+}
+export const sleepEnding = ref<'pause' | 'track' | 'playlist'>(readEnding())
+export const floatingNavigation = ref(localStorage.getItem(INTERFACE_KEYS[8]) === 'true')
+watch(sleepEnding, value => setIfChanged(INTERFACE_KEYS[7], value), { flush: 'sync' })
+watch(floatingNavigation, value => setIfChanged(INTERFACE_KEYS[8], String(value)), { flush: 'sync' })
 function setIfChanged(key: string, value: string) { if (localStorage.getItem(key) !== value) localStorage.setItem(key, value) }
 watch(fontScale, value => {
   const valid = boundedNumber(value, 100, 100, 150)
@@ -36,4 +44,6 @@ window.addEventListener('vutron-backup-restored', () => {
   sleepMode.value = readSleepMode()
   sleepTrackCount.value = boundedNumber(localStorage.getItem(INTERFACE_KEYS[5]), 1, 1, 100)
   sleepFadeSeconds.value = readSleepFade()
+  sleepEnding.value = readEnding()
+  floatingNavigation.value = localStorage.getItem(INTERFACE_KEYS[8]) === 'true'
 })

@@ -110,7 +110,7 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     }
   })
   const {
-    profile, localOnly, manualLocalOnly, networkConnected, networkReason, connectivityRetrying, connectivityError, loginRequested, localModeLoading, loggedIn, hasAccess, loginVisible, onlineAvailable,
+    profile, localOnly, manualLocalOnly, networkConnected, networkReason, connectivityRetrying, connectivityError, loginRequested, localModeLoading, loggedIn, hasAccess, loginVisible, onlineAvailable, catalogAvailable,
     qrLoginKey, qrLoginImage, qrLoginStatus, qrLoginLoading,
     restore, enterLocalOnly, useAutomaticMode, refreshConnectivity, retryConnectivity, disposeNetworkMonitoring, requestLogin, login, createQrLogin, checkQrLogin, cancelQrLogin, logout
   } = authSession
@@ -122,11 +122,18 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     }
   }, { flush: 'sync' })
 
-  const search = createShellSearch({ onlineAvailable, error, t, formatError: errorMessage, getAccountId: () => profile.value?.userId })
+  const search = createShellSearch({ onlineAvailable: catalogAvailable, error, t, formatError: errorMessage, getAccountId: () => profile.value?.userId })
   const { searchCategory, searchKeywords, submittedSearch, searchResults, searchCount,
     searchNextPage, searchLoading, runSearch, loadMoreSearch } = search
+  watch([catalogAvailable, () => profile.value?.userId], ([available, user], [, previous]) => {
+    if (!available || user !== previous) {
+      search.resetSearch()
+      searchCategory.value = 'tracks'
+      if (!activeMusicSourceId.value && ['search', 'entity'].includes(activeTab.value)) resetToLocalLibrary()
+    }
+  }, { flush: 'sync' })
   const navigation = createShellNavigation({
-    loading, searchLoading, localOnly, loginRequested, onlineAvailable,
+    loading, searchLoading, localOnly, loginRequested, onlineAvailable, catalogAvailable,
     selectedPlaylist, selectedEntity, selectedLocalCollection, tracks,
     incrementTrackListRequest: () => { invalidateTrackList() },
     incrementSearchRequest: search.incrementSearchRequest,
@@ -153,7 +160,7 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
   })
   const { cacheStatus, cacheCapacityMb, artworkCacheCapacityMb, cachedTracks,
     loadCacheStatus, refreshCacheAfterMutation, setAutomaticCache, setLibraryAutomaticCache, setCacheCapacity, setArtworkCacheCapacity,
-    cacheCurrent, clearCache, sleepTimerBusy, sleepTimerMinutes, sleepTimerActive, sleepTimerMode, sleepTimerRemainingTracks, sleepTimerFadeSeconds,
+    cacheCurrent, clearCache, sleepTimerBusy, sleepTimerMinutes, sleepTimerActive, sleepWaiting, sleepTimerMode, sleepTimerRemainingTracks, sleepTimerFadeSeconds,
     sleepTimerRemainingMs, sleepTimerLabel, stopSleepClock, startSleepClock,
     setSleepTimer, setSleepTimerSeconds, setSleepTimerSettings, clearSleepTimer } = cache
 
@@ -419,7 +426,7 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
   }
 
   async function openEntityTracks(category: 'albums' | 'artists', id: number, name: string, picUrl?: string) {
-    if (!onlineAvailable.value || !vutronPlugin.getEntityTracks) return
+    if (!catalogAvailable.value || !vutronPlugin.getEntityTracks) return
     rememberPage()
     const requestId = invalidateTrackList()
     loading.value = true
@@ -746,8 +753,11 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
   const neteaseRadio = createNeteaseRadio(profile, onlineAvailable, async () => { await Promise.all([refreshPlaybackState(), loadPlaybackQueue()]) })
   const bilibiliLibrary = createBilibiliLibrary(manualLocalOnly, networkConnected, async () => { await Promise.all([refreshPlaybackState(), loadPlaybackQueue()]) })
   watch([activeTab, activeMusicSourceId], ([tab, source], [previousTab, previousSource]) => {
+    if (previousTab === 'search' && tab !== 'search' || source !== previousSource) search.incrementSearchRequest()
     if (playlistReads.pending && (previousTab === 'playlist' && tab !== 'playlist' || source !== previousSource)) { invalidateTrackList(); loading.value = false }
     bilibiliLibrary.suspendBilibiliRequests()
+    // Public UID results belong to the library. Home always opens the active account's root.
+    if (tab === 'home' && source === 'bilibili' && bilibiliLibrary.bilibiliOwnerId.value) bilibiliLibrary.leaveBilibiliOwner()
     neteaseRadio.suspendNeteaseRadioRequests()
   }, { flush: 'sync' })
   return {
@@ -755,13 +765,14 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     profile, playlists, playlistsLoading, cachedPlaylists, cachedPlaylistsLoading, removeCachedPlaylistView, tracks, playlistLoadIncomplete, playlistLoadError, selectedPlaylist, selectedEntity, localTracks, cachedTracks, folderName, cacheStatus, cacheCapacityMb,
     localLibrary, selectedLocalCollection, libraryLoading, localScanLoading, loadLocalLibrary, importLocalPlaylist, openLocalCollection, reloadManagedLibrary,
     homeData, homeLoading, searchCategory, searchKeywords, submittedSearch, searchResults, searchCount, searchNextPage, searchLoading,
-    sleepTimerRemainingMs, sleepTimerMinutes, sleepTimerLabel, sleepTimerActive, sleepTimerMode, sleepTimerRemainingTracks, sleepTimerFadeSeconds, cacheAllPlaylistsLoading, cacheAllPlaylistsResult,
-    lyrics, lyricsLoading, activeTab, loading, error, playback, abLoopEnabled, applyAbLoopState, loggedIn, localOnly, manualLocalOnly, networkConnected, networkReason, connectivityRetrying, connectivityError, hasAccess, onlineAvailable, loginVisible, localModeLoading, enterLocalOnly, useAutomaticMode, refreshConnectivity, retryConnectivity, disposeNetworkMonitoring, requestLogin,
+    sleepTimerRemainingMs, sleepTimerMinutes, sleepTimerLabel, sleepTimerActive, sleepWaiting, sleepTimerMode, sleepTimerRemainingTracks, sleepTimerFadeSeconds, cacheAllPlaylistsLoading, cacheAllPlaylistsResult,
+    lyrics, lyricsLoading, activeTab, loading, error, playback, abLoopEnabled, applyAbLoopState, loggedIn, localOnly, manualLocalOnly, networkConnected, networkReason, connectivityRetrying, connectivityError, hasAccess, onlineAvailable, catalogAvailable, loginVisible, localModeLoading, enterLocalOnly, useAutomaticMode, refreshConnectivity, retryConnectivity, disposeNetworkMonitoring, requestLogin,
     playbackQueue, queueOpen, queueNotice, queueMutationBusy, showPlaybackQueue, loadPlaybackQueue, trackWithContext, queueTrackNext, appendTrackToQueue, queueTracks, playQueueIndex, removeQueueTrack, clearPlayNext,
     canNavigateBack, playlistOrigin, navigationDirection, navigationScrollY, tabScrollFor, navigateTo, navigateBack, activePluginId, openPlugins, activeMusicSourceId, selectMusicSource, discardMusicSource, retainMusicSources,
     qrLoginKey, qrLoginImage, qrLoginStatus, qrLoginLoading,
     restore, refreshRestoredAccount, login, createQrLogin, checkQrLogin, cancelQrLogin, loadPlaylists, loadOfflinePlaylists, loadHomeData, openPlaylist, cachePlaylist, cachingPlaylistId, cachePluginPlaylist, cachingPluginPlaylist, cacheAllPlaylists, syncOfflinePlaylistSources, openCachedPlaylist, openEntityTracks,
-    runSearch, loadMoreSearch, warmSearchCategory: search.warmSearchCategory, adjacentSearch: search.adjacentSearch, openMv, play, playPlugin, queuePlugin, queuePluginBatch, pluginRadioTrash, reorderLocalPlayback, playAdjacent, pause, resume, stop, seek, cyclePlaybackMode, setPlaybackMode, playbackModeBusy, refreshPlaybackState,
+    recentSearches: search.recentSearches, rememberSearch: search.rememberSearch, updateSearchDraft: search.updateSearchDraft,
+    runSearch, loadMoreSearch, cancelSearchReads: search.incrementSearchRequest, warmSearchCategory: search.warmSearchCategory, adjacentSearch: search.adjacentSearch, openMv, play, playPlugin, queuePlugin, queuePluginBatch, pluginRadioTrash, reorderLocalPlayback, playAdjacent, pause, resume, stop, seek, cyclePlaybackMode, setPlaybackMode, playbackModeBusy, refreshPlaybackState,
     pickMusicFolder, loadLocalMusic, loadCacheStatus, refreshCacheAfterMutation, setCacheCapacity, setArtworkCacheCapacity, artworkCacheCapacityMb, cacheCurrent, clearCache,
     setSleepTimer, setSleepTimerSeconds, setSleepTimerSettings, sleepTimerBusy, clearSleepTimer, setAutomaticCache, setLibraryAutomaticCache, temporarilyHideOverlay, restoreOverlay,
     autoMatchSources, loadSourceSettings, setAutoMatchSources, setCurrentTrackVolume, setCurrentPlaylistVolume,

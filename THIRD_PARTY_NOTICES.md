@@ -8,6 +8,7 @@ The original [LICENSE](LICENSE) is preserved verbatim. Individual third-party co
 | --- | --- | --- |
 | VutronMusic / Vutron scaffold, shared original UI and assets | stark81/VutronMusic; jooy2/Vutron | Original MIT notice, `LICENSE`, `legal/licenses/Vutron-MIT.txt`; upstream attribution retained |
 | YesPlayMusic design/code attribution referenced by upstream | qier222/YesPlayMusic | MIT, `legal/licenses/YesPlayMusic-MIT.txt`; included conservatively, without asserting every upstream UI asset's origin |
+| Lucide Vue icons | 1.91.0 | ISC and MIT, `legal/licenses/frontend/Lucide-LICENSE.txt` |
 | Vue and used `@vue/runtime-core`, `runtime-dom`, `reactivity`, `shared` | 3.5.44 resolved in mobile lock | MIT, `legal/licenses/frontend/` |
 | Pinia | 2.3.1 | MIT, `legal/licenses/frontend/pinia-2.3.1/` |
 | vue-demi / Vue Devtools API transitive code | 0.14.10 / 6.6.4 | MIT, component copyright notices retained in `legal/licenses/frontend/` |

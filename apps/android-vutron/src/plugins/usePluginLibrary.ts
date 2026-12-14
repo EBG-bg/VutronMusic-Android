@@ -91,6 +91,13 @@ export function usePluginLibrary(pluginId: Ref<string>, localOnly: Ref<boolean>,
     return result
   }
   function cancelReads() { generation++; hydration++; reads.cancel(); loading.value = false }
+  function clearSearch() {
+    if (detail.value) return
+    cancelReads()
+    pendingRestore = undefined
+    rows.value = []; method.value = ''; requestParams.value = {}; context.value = {}
+    count.value = 0; more.value = false; error.value = ''
+  }
   const stopCoverChanges = onPlaylistCoversChanged(changes => {
     if (disposed) return
     const matching = changes.filter(change => pluginId.value === change.pluginId && plugin.value?.accountScope === change.accountScope)
@@ -302,5 +309,5 @@ export function usePluginLibrary(pluginId: Ref<string>, localOnly: Ref<boolean>,
   }
   onScopeDispose(() => { saveSnapshot(); disposed = true; cancelReads(); stopCoverChanges() })
   return { plugin, plugins, allowed, busy, loading, error, status, profile, kind, rows, count, more, context, detail, method,
-    requestParams, history, features, call, refreshPlugins, list, open, mutate, initialize, back, backToRoot, cancelReads, viewState, restored, saveSnapshot, setPlaylistCover }
+    requestParams, history, features, call, refreshPlugins, list, open, mutate, initialize, back, backToRoot, cancelReads, clearSearch, viewState, restored, saveSnapshot, setPlaylistCover }
 }

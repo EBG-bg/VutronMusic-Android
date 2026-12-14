@@ -59,6 +59,22 @@ final class LocalTrackStore {
                 .commit()) throw new IllegalStateException("本地索引保存失败");
     }
 
+    /** A CUE track shares its file URI with all other tracks on that disc. */
+    static JSONArray combinedIndex(JSONArray folders, JSONArray selected) {
+        JSONArray result = new JSONArray();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (JSONArray source : new JSONArray[]{folders, selected}) {
+            for (int i = 0; i < source.length(); i++) {
+                JSONObject row = source.optJSONObject(i);
+                if (row == null) continue;
+                String uri = LocalLibraryIds.uri(row);
+                String identity = uri.isEmpty() ? LocalLibraryIds.key(row) : uri + PlaybackSegment.suffix(row);
+                if (seen.add(identity) || source == folders) result.put(row);
+            }
+        }
+        return result;
+    }
+
     static String exclusionKey(JSONObject track) { return track.optString("localFolderId") + "\n" + track.optString("localUri", track.optString("uri", track.optString("localPath"))) + PlaybackSegment.suffix(track); }
     static java.util.Set<String> exclusions(Context context) {
         return new java.util.HashSet<>(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getStringSet("excluded_tracks", java.util.Collections.emptySet()));

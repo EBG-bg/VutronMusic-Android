@@ -126,6 +126,44 @@ test('touch drags can start on ordinary buttons, role-button songs, normal playl
   }
 })
 
+test('only an unfocused search field in a page search bar lends touch drags to navigation', () => {
+  for (const kind of ['search-box', 'remote-search-box', 'focused', 'focus-after-down', 'long-press', 'pointer', 'ordinary', 'unrelated', 'sheet']) {
+    const f = fixture()
+    const box = f.child('label', kind === 'unrelated' ? 'other' : kind === 'remote-search-box' ? kind : 'search-box',
+      kind === 'sheet' ? { 'data-no-page-swipe': '' } : {})
+    const field = f.child('input', '', { type: kind === 'ordinary' ? 'text' : 'search' }, box)
+    if (kind === 'focused') f.document.activeElement = field
+    if (kind === 'pointer') {
+      f.api.pointerStart(f.event(field, 300))
+      f.api.pointerMove(f.event(field, 150))
+      f.api.pointerEnd(f.event(field, 140))
+    } else {
+      f.api.start(f.touch(field, 300, 100, { type: 'touchstart' }))
+      if (kind === 'focus-after-down') f.document.activeElement = field
+      if (kind === 'long-press') f.advance(500)
+      const move = f.touch(field, 150)
+      f.api.move(move)
+      assert.equal(move.defaultPrevented, kind.endsWith('-box'), kind)
+      f.api.end(f.touch(field, 140, 100, { type: 'touchend', touches: [] }))
+    }
+    assert.deepEqual(f.calls, kind.endsWith('-box') ? ['search'] : [], kind)
+    f.assertReleased(); f.destroy()
+  }
+})
+
+test('an overflowing category strip hands off at the starting edge only', () => {
+  for (const [left, dx, expected] of [[0, 120, 'home'], [0, -120], [80, 120], [80, -120], [160, 120], [160, -120, 'search']]) {
+    const f = fixture(), strip = f.child('div', 'search-categories navigation-tabs')
+    strip.scrollWidth = 520; strip.scrollLeft = left; strip.css.overflowX = 'auto'
+    const target = f.child('button', '', {}, strip)
+    f.api.start(f.touch(target, 180, 100, { type: 'touchstart' }))
+    f.api.move(f.touch(target, 180 + dx))
+    f.api.end(f.touch(target, 180 + dx, 100, { type: 'touchend', touches: [] }))
+    assert.deepEqual(f.calls, expected ? [expected] : [])
+    f.assertReleased(); f.destroy()
+  }
+})
+
 test('mouse and pen use the pointer path while touch pointers do not duplicate the touch path', () => {
   for (const pointerType of ['mouse','pen','touch']) {
     const f=fixture(),target=f.child('button','playlist-card')

@@ -5,6 +5,16 @@ import java.net.URI;
 import static org.junit.Assert.*;
 
 public class PluginArtworkTest {
+    @Test public void onlyPublicBilibiliArtworkUsesTheDirectPath() {
+        assertTrue(PluginArtwork.publicBilibiliImage("https://i0.hdslb.com/bfs/archive/example.png"));
+        assertTrue(PluginArtwork.publicBilibiliImage("https://i2.hdslb.com/bfs/music/cover.jpg@200w"));
+        for (String value : new String[]{"http://i1.hdslb.com/bfs/a", "https://i0.hdslb.com.example.org/bfs/a",
+                "https://i1.hdslb.com/bfs/a?x=1", "https://i0.hdslb.com/bfs/../other", "https://i0.hdslb.com:999/bfs/a",
+                "https://i1.hdslb.com/not-art", "https://other@i2.hdslb.com/bfs/cover.jpg"}) {
+            assertFalse(PluginArtwork.publicBilibiliImage(value));
+        }
+    }
+
     @Test public void cacheNamespacesSeparateInstancesAndAccountChanges() {
         assertNotEquals(PluginArtwork.cacheKey("emby", "https://host/art", 1), PluginArtwork.cacheKey("emby:home", "https://host/art", 1));
         assertNotEquals(PluginArtwork.cacheKey("emby", "https://host/art", 1), PluginArtwork.cacheKey("emby", "https://host/art", 2));

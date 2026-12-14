@@ -68,7 +68,12 @@ export function appUpdateSummary(state: VutronAppUpdateState, informationOnly = 
         ? t('mobile.updatePreview.reinstallReady', { version: state.latestVersion ?? '' })
         : t('mobile.updateStatus.ready')
     case 'permissionRequired': return t('mobile.updateStatus.permission')
-    case 'error': return localizeAppUpdateError(state.error) || t('mobile.updateStatus.error')
+    case 'error':
+      if (state.error === 'UPDATE_RATE_LIMIT' && state.retryAt) {
+        const time = new Date(state.retryAt).toLocaleTimeString()
+        return [state.stableHint && t('mobile.mobile150.stable', { version: state.stableHint }), t('mobile.mobile150.rate', { time })].filter(Boolean).join(' · ')
+      }
+      return localizeAppUpdateError(state.error) || t('mobile.updateStatus.error')
     default: return t('mobile.updateStatus.idle')
   }
 }

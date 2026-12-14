@@ -86,7 +86,7 @@ async function integration(page, artifacts) {
     return stage?.querySelector('.plugin-detail') && stage.getAnimations().some(animation => animation.transitionProperty === 'transform' && Number(animation.effect.getTiming().duration) > 1 && animation.currentTime < animation.effect.getTiming().duration)
   })
   await expect(page.locator('.plugin-detail')).toContainText('Alpha playlist')
-  const rapidNavigation = await page.locator('.page-stage').evaluate(element => {
+  const rapidNavigation = await page.locator('.page-stage[data-slide-active]').evaluate(element => {
     const animation = element.getAnimations().find(row => row.transitionProperty === 'transform')
     return { phase: element.className, time: animation?.currentTime, duration: animation?.effect.getTiming().duration }
   })
@@ -104,19 +104,46 @@ async function integration(page, artifacts) {
   await expect(page.locator('.plugin-manager-page')).toHaveCount(0)
 
   // Returning from the shared player restores a deep plugin position and the
-  // progressive row count before the restored page is painted.
+  // full list extent before the restored page is painted. Track rows are now
+  // virtualized, so check all 240 items and only require the playing row in DOM.
   await page.evaluate(() => window.musicSourcesHarness.backend.setPlaylistLength('fixture', 240))
-  await page.locator('.plugin-result-card').first().click(); await expect(page.locator('.plugin-track')).toHaveCount(80)
-  await page.locator('.plugin-pagination button').first().click(); await expect(page.locator('.plugin-track')).toHaveCount(160)
-  await page.locator('.plugin-pagination button').first().click(); await expect(page.locator('.plugin-track')).toHaveCount(240)
-  await page.locator('.plugin-track-play').nth(180).scrollIntoViewIfNeeded()
+  await page.locator('.plugin-result-card').first().click()
+  const list = page.locator('.plugin-track-list .windowed-track-list')
+  const deepRow = list.locator('[data-windowed-index="180"][aria-setsize="240"] .plugin-track-play')
+  await expect(list.locator('.windowed-track-item').first()).toHaveAttribute('aria-setsize', '240')
+  assert.ok(await page.locator('.plugin-track').count() < 80, 'The visible window stays bounded')
+  await list.evaluate(element => {
+    const top = element.getBoundingClientRect().top + scrollY
+    scrollTo({ top: top + element.scrollHeight * (180 / 240) - innerHeight / 2, behavior: 'instant' })
+  })
+  await expect(deepRow).toContainText('Alpha song 181')
+  await deepRow.evaluate(row => row.scrollIntoView({ block: 'center', behavior: 'instant' }))
+  await settlePage(page)
   const deepScroll = await page.evaluate(() => scrollY)
   assert.ok(deepScroll > 5000, 'The test leaves from beyond the initial 80 rows')
-  await page.locator('.plugin-track-play').nth(180).click(); await expect(page.locator('.player-page')).toBeVisible(); await settlePage(page)
-  await page.evaluate(() => { window.deepReturnFrames = []; window.deepReturnProbe = true; const frame = () => { if (!window.deepReturnProbe) return; const stage = document.querySelector('.page-stage'); if (stage?.querySelectorAll('.plugin-track').length === 240) window.deepReturnFrames.push({scrollY, height:document.documentElement.scrollHeight}); requestAnimationFrame(frame) }; requestAnimationFrame(frame) })
-  await page.locator('.collapse-player').click(); await expect(page.locator('.plugin-track')).toHaveCount(240); await settlePage(page)
+  const songBox = await deepRow.boundingBox()
+  assert.ok(songBox && songBox.y > 0 && songBox.y + songBox.height < page.viewportSize().height)
+  await page.touchscreen.tap(songBox.x + songBox.width / 2, songBox.y + songBox.height / 2)
+  await expect(page.locator('.player-page')).toBeVisible()
+  await settlePage(page)
+  await page.evaluate(() => {
+    window.deepReturnFrames = []
+    window.deepReturnProbe = true
+    const frame = () => {
+      if (!window.deepReturnProbe) return
+      if (document.querySelector('.page-stage[data-slide-active] .plugin-track-list [aria-setsize="240"]'))
+        window.deepReturnFrames.push({ scrollY, height: document.documentElement.scrollHeight })
+      requestAnimationFrame(frame)
+    }
+    requestAnimationFrame(frame)
+  })
+  await page.locator('.collapse-player').click()
+  await expect(deepRow).toContainText('Alpha song 181')
+  await settlePage(page)
   const restoredDeep = await page.evaluate(() => { window.deepReturnProbe = false; return {scrollY, frames:window.deepReturnFrames} })
   assert.ok(Math.abs(restoredDeep.scrollY - deepScroll) < 2, JSON.stringify({deepScroll,restoredDeep}))
+  const restoredBox = await deepRow.boundingBox()
+  assert.ok(restoredBox && Math.abs(restoredBox.y - songBox.y) < 2, 'Song 181 stays at the same position after returning')
   assert.ok(restoredDeep.frames.length > 0 && restoredDeep.frames.every(frame => Math.abs(frame.scrollY - deepScroll) < 2), 'A fully restored list does not paint at the top before jumping back')
   await page.locator('.plugin-detail-back').click(); await expect(page.locator('.plugin-detail')).toHaveCount(0)
   await page.evaluate(() => window.musicSourcesHarness.backend.setPlaylistLength('fixture', 2))
@@ -128,8 +155,22 @@ async function integration(page, artifacts) {
   const alphaSearch = (await calls('search')).at(-1)
   assert.equal(alphaSearch.pluginId, 'fixture')
   assert.equal(alphaSearch.accountScope, 'alpha-account')
-  await expect(page.locator('.source-strip')).toBeVisible()
-  await page.locator('.source-strip button', { hasText: 'Beta library' }).click()
+  await page.locator('[data-platform-toggle]').click()
+  const alpha = page.locator('[data-platform-id="plugin:fixture"]')
+  const beta = page.locator('[data-platform-id="plugin:fixture:second"]')
+  await expect(alpha).toHaveAttribute('aria-checked', 'true')
+  await expect(beta).toContainText('Beta library')
+  await beta.click()
+  await expect(page.locator('.platform-search-view input')).toHaveValue('shared-id')
+  assert.equal((await calls('search')).length, 1, 'Checking another source does not submit the current query')
+  await page.locator('.platform-search-view button[type=submit]').click()
+  await expect(page.locator('[data-platform-source="plugin:fixture"]')).toHaveCount(2)
+  await expect(page.locator('[data-platform-source="plugin:fixture:second"]')).toHaveCount(2)
+  assert.deepEqual((await calls('search')).slice(1).map(row => row.accountScope).sort(), ['alpha-account', 'beta-account'])
+  await alpha.click()
+  await expect(beta).toHaveAttribute('aria-checked', 'true')
+  await page.locator('[data-platform-toggle]').click()
+  await expect(page.locator('.plugin-search input')).toHaveValue('shared-id')
   await expect.poll(() => state(() => window.musicSourcesHarness.store.activeMusicSourceId)).toBe('fixture:second')
   await settlePage(page)
   await nav('Search')

@@ -125,7 +125,20 @@ onUnmounted(() => { cancel(); document.removeEventListener('keydown', escape, tr
 </script>
 <template>
   <section class="playlist-library">
-    <div class="playlist-toolbar"><div class="playlist-primary-tools"><slot name="actions"></slot><div class="playlist-sort"><button v-if="mode==='custom'&&!editing" type="button" class="icon-button playlist-edit-order" :aria-label="$t('mobile.ordering.editSort')" :title="$t('mobile.ordering.editSort')" @click="selectSort('custom')"><OriginalIcon name="drag" /></button><OriginalIcon v-else name="sort" /><AppSelect :model-value="mode" :label="$t('mobile.refinements.playlistSort')" :options="sortModes.map(value => ({ value, label: $t('mobile.refinements.sort_' + value) }))" @update:model-value="selectSort" /></div></div><LibraryLayoutControls /></div>
+    <div class="playlist-toolbar">
+      <div class="playlist-primary-tools">
+        <slot name="actions"></slot>
+        <div class="playlist-sort">
+          <button v-if="mode === 'custom' && !editing" type="button" class="icon-button playlist-edit-order"
+            :aria-label="$t('mobile.ordering.editSort')" :title="$t('mobile.ordering.editSort')" @click="selectSort('custom')">
+            <OriginalIcon name="drag" />
+          </button>
+          <AppSelect :model-value="mode" :label="$t('mobile.refinements.playlistSort')" :trigger-label="$t('mobile.refinements.sortShort_' + mode)"
+            :options="sortModes.map(value => ({ value, label: $t('mobile.refinements.sort_' + value) }))" @update:model-value="selectSort" />
+        </div>
+      </div>
+      <LibraryLayoutControls />
+    </div>
     <div v-if="editing" class="playlist-edit-tools"><button type="button" class="secondary-button playlist-finish-order" @click="finishEditing"><OriginalIcon name="check" />{{ $t('mobile.ordering.finishSort') }}</button><button type="button" class="text-button" @click="restoreOriginal">{{ $t('mobile.ordering.restore') }}</button><button v-if="drag?.active" type="button" class="text-button" @click="cancel">{{ $t('mobile.management.cancel') }}</button></div>
     <div v-if="editing&&playlistSortHints" class="local-order-hint playlist-sort-hint"><span>{{ $t(query ? 'mobile.ordering.clearFilter' : playlistView === 'list' ? 'mobile.refinements.dragList' : 'mobile.refinements.dragCards') }}</span><button type="button" class="icon-button" :aria-label="$t('mobile.ordering.dismissSortHint')" @click="playlistSortHints=false"><OriginalIcon name="close" /></button></div>
     <p v-if="message" class="setting-note" role="status">{{ message }}</p>
@@ -150,19 +163,35 @@ onUnmounted(() => { cancel(); document.removeEventListener('keydown', escape, tr
   </section>
 </template>
 <style scoped>
-.playlist-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin: 6px 0 10px; }
-.playlist-primary-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; flex: 1 1 auto; max-width: 100%; }
+.playlist-toolbar { container: playlist-toolbar / inline-size; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin: 6px 0 10px; }
+.playlist-primary-tools { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; max-width: 100%; }
+.playlist-primary-tools:has(> :nth-child(3)) { flex-wrap: wrap; flex-basis: 100%; }
+.playlist-primary-tools :deep(.create-playlist-button) { flex-shrink: 0; min-height: 40px; background: var(--accent-soft); border: 0; color: var(--accent-ink); }
 .playlist-edit-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 .playlist-sort-hint { display: flex; align-items: center; gap: 8px; margin: 6px 0 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); font-size: calc(12px * var(--ui-font-scale, 1)); color: var(--muted); }
 .playlist-sort-hint > span { flex: 1; min-width: 0; line-height: 1.5; }
 .playlist-sort-hint > .icon-button { flex: 0 0 38px; width: 38px; height: 38px; }
-.playlist-edit-order { padding: 4px; width: 34px; min-width: 34px; height: 36px; }
-.playlist-sort { display: inline-flex; gap: 4px; align-items: center; min-width: 0; flex-shrink: 1; color: var(--muted); font-size: calc(12px * var(--ui-font-scale, 1)); }
-.playlist-sort :deep(.app-select-trigger) { min-height: 36px; padding: 5px 9px; max-width: 132px; }
+.playlist-edit-order { flex: 0 0 38px; height: 40px; }
+.playlist-sort { display: inline-flex; align-items: center; min-width: 0; color: var(--muted); font-size: .8125rem; }
+.playlist-sort :deep(.app-select-trigger) { min-height: 40px; padding: 5px 8px; max-width: 148px; border: 0; background: transparent; gap: 6px; }
 .playlist-sort :deep(.app-select-trigger > span) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.playlist-toolbar > .library-layout-controls { flex-shrink: 0; margin: 0; max-width: 100%; gap: 4px; }
-.playlist-toolbar > .library-layout-controls > button { min-height: 36px; padding: 5px 9px; gap: 4px; }
-.playlist-toolbar > .library-layout-controls :deep(.app-select-trigger) { min-height: 36px; }
+.playlist-toolbar > .library-layout-controls { flex-shrink: 0; margin: 0 0 0 auto; max-width: 100%; gap: 2px; }
+.playlist-toolbar > .library-layout-controls :deep(.app-select-trigger) { min-height: 40px; padding: 4px 8px; border: 0; }
+@container playlist-toolbar (max-width: 310px) {
+  .playlist-primary-tools { gap: 2px; }
+  .playlist-sort :deep(.app-select-trigger) { gap: 3px; padding-inline: 3px; }
+  .playlist-toolbar > .library-layout-controls { gap: 0; }
+  .playlist-toolbar > .library-layout-controls :deep(.app-select-trigger) { padding-inline: 5px; gap: 3px; }
+}
+@container playlist-toolbar (max-width: calc(15rem + 120px)) {
+  .playlist-primary-tools:lang(en) :deep(.create-playlist-button) { width: 40px; padding: 0; justify-content: center; }
+  .playlist-primary-tools:lang(en) :deep(.create-playlist-button > .button-label) { display: none; }
+}
+@container playlist-toolbar (max-width: calc(12rem + 120px)) {
+  .playlist-primary-tools :deep(.create-playlist-button) { width: 40px; padding: 0; justify-content: center; }
+  .playlist-primary-tools :deep(.create-playlist-button > .button-label) { display: none; }
+  .playlist-primary-tools :deep(.create-playlist-button .original-icon) { font-size: 17px; }
+}
 .playlist-item { position: relative; min-width: 0; transition: opacity 180ms ease, box-shadow 200ms ease; }
 .playlist-item.playlist-moving { opacity: .22; transform: none; }
 .playlist-card { width: 100%; }
@@ -192,6 +221,17 @@ html[data-motion='reduced'] :is(.playlist-item, .playlist-reorder-move, .playlis
 .playlist-layout-list .playlist-remove { right: 4px; top: 50%; transform: translateY(-50%); }
 .playlist-layout-list .playlist-item:has(.playlist-drag-handle) .playlist-remove { right: 43px; }
 .playlist-layout-list .playlist-item:has(.playlist-remove):has(.playlist-drag-handle) .playlist-card { padding-right: 80px; }
+@container playlist-tile (max-width: 95px) {
+  .custom-playlists .playlist-card .playlist-copy { padding-right: 0; }
+  .playlist-item :is(.playlist-drag-handle, .playlist-remove) {
+    position: static;
+    width: 100%;
+    min-width: 0;
+    height: 40px;
+    margin-top: 4px;
+    background: var(--surface);
+  }
+}
 .empty-state .original-icon { display: block; margin: 0 auto 10px; font-size: 24px; }
 .playlist-item > :deep(.playlist-menu-list) { position:absolute; right:4px; top:50%; transform:translateY(-50%); }
 .playlist-item:has(.playlist-menu-list) .playlist-card { padding-right:52px; }

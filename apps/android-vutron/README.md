@@ -1,6 +1,6 @@
 # Vutron Music - Mobile Android
 
-Vutron Music - Mobile 的 Android 开发与构建说明。当前版本为 [1.4.2 / versionCode 85](https://github.com/EBG-bg/VutronMusic-Android/releases/tag/mobile-v1.4.2)。使用介绍、用前须知和发行状态见[仓库首页](../../README.md)，源码来源见[迁移说明](../../docs/MIGRATION.md)。
+Vutron Music - Mobile 的 Android 开发与构建说明。正式版为 [1.4.2](https://github.com/EBG-bg/VutronMusic-Android/releases/tag/mobile-v1.4.2)，当前预览版为 [1.5.0-preview.1](https://github.com/EBG-bg/VutronMusic-Android/releases/tag/mobile-v1.5.0-preview.1)。使用介绍、用前须知和发行状态见[仓库首页](../../README.md)，源码来源见[迁移说明](../../docs/MIGRATION.md)。
 
 ## 技术与目录
 
@@ -53,7 +53,7 @@ sh scripts/build-mobile.sh Debug mobile
 
 ## 版本与 Release 签名
 
-1.4.2 发行身份为 `versionName 1.4.2`、`versionCode 85`；发布标签为 `mobile-v1.4.2`，资产名为 `Vutron-Music-Mobile-1.4.2-arm64.apk` 及同名 `.sha256` 文件。
+当前源码构建 `1.5.0-preview.1`（`versionCode 92`）。发布标签为 `mobile-v1.5.0-preview.1`，安装包为 `Vutron-Music-Mobile-1.5.0-preview.1-arm64.apk`，另附同名 `.sha256` 文件。
 
 实际身份由 `package.json`、`mobile-release.json` 与构建入口生成，并由 Gradle 校验。不要只修改显示文字或手工替换网页中的版本号。
 
@@ -70,7 +70,7 @@ Gradle 从以下环境变量读取 Release 签名；值不得写入源码或提�
 
 未配置签名时生成 unsigned release APK，需自行签名后安装。仓库不附带签名私钥。覆盖升级要求保持 applicationId `io.github.vutronmusic.personal.webshell` 与原签名，并使用递增 `versionCode`。
 
-1.4.2 沿用与既有已发布版本相同的证书：
+预览版和正式版沿用同一张证书。
 
 ```text
 Subject: C=US, O=Android, CN=Android Debug

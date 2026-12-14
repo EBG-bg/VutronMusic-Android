@@ -9,10 +9,13 @@ import { actionDialog, askAction } from '../platform/actionDialog'
 import { useModalFocus } from '../composables/modalFocus'
 import { useModalIsolation } from '../composables/modalIsolation'
 import { useSheetDrag } from '../composables/sheetDrag'
+import ScrollReturn from './ScrollReturn.vue'
+import { useCommentViewport } from '../composables/commentViewport'
 import SheetDragHandle from './SheetDragHandle.vue'
 import OriginalIcon from './OriginalIcon.vue'
 import { useI18n } from 'vue-i18n'
 const { t } = useI18n()
+const viewportStyle = useCommentViewport()
 const props = defineProps<{ track: VutronTrack; returnFocus?: HTMLElement }>(), emit = defineEmits<{ close: [] }>()
 const store = useAndroidShellStore()
 const target = computed<VutronCommentTarget>(() => ({ targetType: 'track', targetId: String(onlineTrackId(props.track)) }))
@@ -32,7 +35,7 @@ function visibleQuotes(replies: VutronComment["replies"], owner: VutronComment, 
   })
 }
 function date(time: number) { return time > 0 ? new Date(time).toLocaleDateString() : '' }
-function replyTo(row: VutronComment) { reply.value = row; void nextTick(() => composer.value?.focus()) }
+function replyTo(row: VutronComment) { reply.value = row; void nextTick(() => composer.value?.focus({ preventScroll: true })) }
 function collapseFloor(row: VutronComment,event: MouseEvent) {
   const trigger=(event.currentTarget as HTMLElement).closest('.comment-row')?.querySelector<HTMLButtonElement>('button[aria-controls]')
   thread.toggleFloor(row)
@@ -56,7 +59,7 @@ onMounted(() => {
 onUnmounted(() => { observer?.disconnect() })
 </script>
 <template>
-  <div class="comments-layer" @click.self="emit('close')">
+  <div class="comments-layer" :style="viewportStyle" @click.self="emit('close')">
     <section ref="sheet" class="comments-sheet" :inert="Boolean(actionDialog)" role="dialog" aria-modal="true" :aria-label="$t('mobile.comments.title')" tabindex="-1">
       <SheetDragHandle @close="emit('close')" />
       <header data-sheet-drag-handle><div><h2>{{ $t('mobile.comments.title') }} <small>{{ total }}</small></h2><p>{{ track.name }}</p></div><button class="icon-button" :aria-label="$t('mobile.common.close')" @click="emit('close')"><OriginalIcon name="close" /></button></header>
@@ -84,17 +87,20 @@ onUnmounted(() => { observer?.disconnect() })
       </article>
       <p v-if="comments.length" class="comment-count" role="status">{{ $t('mobile.commentPerformance.shown', { count: comments.length, total }) }}<span v-if="comments.length >= MAX_AUTO_COMMENTS && more"> · {{ $t('mobile.commentPerformance.paused') }}</span></p>
       <div ref="sentinel" class="comment-more"><span v-if="loading">{{ $t('mobile.comments.loading') }}</span><button v-else-if="more && enabled && !expired" class="text-button" @click="thread.load()">{{ $t(comments.length >= MAX_AUTO_COMMENTS ? 'mobile.commentPerformance.continue' : 'mobile.comments.more') }}</button><span v-else-if="comments.length">{{ $t('mobile.comments.noMore') }}</span></div>
+      <div class="comment-dock">
+      <ScrollReturn :target="sheet" :key="JSON.stringify([account, target.targetId, sort])" />
       <form v-if="enabled" class="comment-composer" @submit.prevent="send">
         <button v-if="reply" class="text-button reply-target" type="button" @click="reply = undefined">{{ $t('mobile.comments.replyTo', { name: reply.nickname }) }}</button>
         <textarea ref="composer" v-model="text" rows="2" :placeholder="$t('mobile.comments.draft')" :aria-label="$t('mobile.comments.content')" :disabled="busy || expired"></textarea>
         <div><small :class="{ 'inline-error': length > 140 }">{{ length }}/140</small><button class="secondary-button" :disabled="busy || expired || !text.trim() || length > 140">{{ $t(busy ? 'mobile.comments.sending' : reply ? 'mobile.comments.reply' : 'mobile.comments.send') }}</button></div>
       </form>
+    </div>
     </section>
   </div>
 </template>
 <style scoped>
-.comments-layer { position: fixed; inset: 0; z-index: 125; background: var(--scrim); backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); display: flex; align-items: flex-end; justify-content: center; }
-.comments-sheet { width: min(100%, 640px); max-height: 90dvh; overflow: auto; overscroll-behavior: contain; background: var(--color-body-bg); color: var(--color-text); border: 1px solid var(--line); border-bottom: 0; border-radius: var(--radius-sheet) var(--radius-sheet) 0 0; padding: 16px 16px max(12px, env(safe-area-inset-bottom)); box-shadow: var(--shadow-sheet); }
+.comments-layer { position: fixed; inset: auto 0 0; height: 100dvh; z-index: 125; background: var(--scrim); backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); display: flex; align-items: flex-end; justify-content: center; }
+.comments-sheet { width: min(100%, 640px); max-height: 90%; overflow: auto; overscroll-behavior: contain; background: var(--color-body-bg); color: var(--color-text); border: 1px solid var(--line); border-bottom: 0; border-radius: var(--radius-sheet) var(--radius-sheet) 0 0; padding: 16px 16px 0; box-shadow: var(--shadow-sheet); }
 header { display: flex; align-items: center; gap: 12px; padding: 0 2px 12px; border-bottom: 1px solid var(--line); }
 header > div { flex: 1; min-width: 0; }
 h2 { margin: 0; font-size: calc(18px * var(--ui-font-scale, 1)); font-weight: 700; }
@@ -123,7 +129,7 @@ blockquote { margin: 8px 0; padding: 9px 12px; border: 1px solid var(--line); bo
 .comment-floor { border: 1px solid var(--line); background: var(--surface-card); border-radius: 14px; padding: 10px 12px; margin-top: 8px; }
 .comment-floor article + article { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
 .comment-more { min-height: 44px; display: grid; place-items: center; font-size: calc(12px * var(--ui-font-scale, 1)); color: var(--muted); }
-.comment-composer { position: sticky; bottom: 0; background: var(--color-body-bg); padding-top: 10px; border-top: 1px solid var(--line); }
+.comment-composer { background: var(--color-body-bg); padding-top: 10px; border-top: 1px solid var(--line); }
 textarea { box-sizing: border-box; width: 100%; resize: vertical; max-height: 150px; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--surface-card); color: inherit; font: inherit; font-size: calc(14px * var(--ui-font-scale, 1)); user-select: text; transition: border-color var(--motion-feedback, 140ms) ease; }
 textarea:focus { outline: none; border-color: var(--accent); }
 .comment-composer > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; }

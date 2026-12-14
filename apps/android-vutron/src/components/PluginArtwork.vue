@@ -18,6 +18,7 @@ const props = withDefaults(defineProps<{
   eager?: boolean
   size?: 'auto' | 'small' | 'large'
 }>(), { uri: '', sourceContext: () => ({}), size: 'auto' })
+const emit = defineEmits<{ unavailable: [uri: string] }>()
 const preview = inject(navigationPreviewKey, false)
 const root = ref<HTMLElement>(), resolved = ref(''), visible = ref(false)
 const localArtwork = computed(() => /^(file:|content:|data:image\/)/i.test(props.uri))
@@ -55,9 +56,14 @@ async function load(reset = true) {
       sourceContext: props.sourceContext,
       size,
     })
-    if (alive && token === generation) resolved.value = response.uri
+    if (alive && token === generation) {
+      resolved.value = response.uri
+      if (!response.uri) emit('unavailable', props.uri)
+    }
   } catch (cause) {
-    if (alive && token === generation) resolved.value = ''
+    if (!alive || token !== generation) return
+    resolved.value = ''
+    if (!localArtwork.value) emit('unavailable', props.uri)
     const code = extractErrorCode(cause)
     console.warn('Plugin artwork unavailable', code && !/^(data:|file:|content:|https?:)/i.test(code) ? code : 'ARTWORK_UNAVAILABLE')
   }
@@ -73,5 +79,5 @@ if (!preview) {
   onUnmounted(() => { alive = false; ++generation; stopObserving?.(); stopSources?.() })
 }
 </script>
-<template><span ref="root" class="plugin-artwork"><CoverImage :src="preview ? previewSrc : resolved" :size="size" loading="eager" alt="" :prepared="!localArtwork" /></span></template>
+<template><span ref="root" class="plugin-artwork"><CoverImage :src="preview ? previewSrc : resolved" :size="size" loading="eager" alt="" :prepared="!localArtwork" @error="!preview && resolved && !localArtwork && emit('unavailable', uri)" /></span></template>
 <style scoped>.plugin-artwork { display:block; overflow:hidden; border-radius:inherit; aspect-ratio:1; background:var(--surface); }.plugin-artwork :deep(img) { display:block; width:100%; height:100%; object-fit:cover; }</style>
