@@ -4,6 +4,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
 const crypto = require('node:crypto')
+const { validateResult } = require('../src/main/assets/sources-runtime/plugin-contract.cjs')
 const source = fs.readFileSync(path.join(__dirname, '../src/main/assets/sources-runtime/plugins/bilibili.js'), 'utf8')
 const plain = value => JSON.parse(JSON.stringify(value))
 
@@ -134,6 +135,66 @@ function playbackFixture(account) {
   } })
   return f
 }
+
+test('public video search needs neither login nor UID and resolves the chosen part through the playback contract', async () => {
+  const f = fixture(), bvid = 'BV1234567890'
+  f.routes.set('/x/web-interface/nav', () => ({ code: -101, data: { wbi_img: {
+    img_url: 'https://i0.hdslb.com/bfs/wbi/' + 'a'.repeat(32) + '.png',
+    sub_url: 'https://i0.hdslb.com/bfs/wbi/' + 'b'.repeat(32) + '.png'
+  } } }))
+  f.routes.set('/x/web-interface/wbi/search/type', params => {
+    assert.equal(params.search_type, 'video')
+    assert.equal(params.keyword, '钢琴')
+    assert.equal(params.page_size, '20')
+    assert.match(params.w_rid, /^[0-9a-f]{32}$/)
+    const result = params.page === '1' ? [
+      { type: 'video', bvid, title: '<em class="keyword">钢琴</em> &amp; Strings', author: '<em>Player</em>', duration: '1:02:03', pic: '//i0.hdslb.com/cover' },
+      { type: 'video', bvid, title: 'Duplicate' },
+      { type: 'activity', bvid: 'BV1234567891', title: 'Not a video' },
+      { type: 'video', bvid: 'unknown', title: 'Not playable' }
+    ] : [{ type: 'video', bvid: 'BV1234567892', title: 'Solo', author: 'Pianist', duration: '12:34' }]
+    return { code: 0, data: { result, numResults: 21, numPages: 2 } }
+  })
+  const search = async params => validateResult('search', plain(await f.plugin.search({ keywords: ' 钢琴 ', tab: 'tracks', ...params })))
+  const first = await search({ reset: true })
+  assert.equal(first.data.length, 1)
+  const track = first.data[0]
+  assert.equal(track.id, bvid + ':p1')
+  assert.equal(track.name, '钢琴 & Strings')
+  assert.equal(track.artists[0].name, 'Player')
+  assert.equal(track.duration, 3723000)
+  assert.equal(track.sourceContext.bvid, bvid)
+  assert.deepEqual(first.sourceContext, { page: 2, hasMore: true })
+  const second = await search({ sourceContext: first.sourceContext })
+  assert.equal(second.data[0].duration, 754000)
+  assert.equal(second.sourceContext.hasMore, false)
+  const before = f.calls.length
+  assert.equal((await search({ sourceContext: second.sourceContext })).data.length, 0)
+  assert.equal((await search({ keywords: '  ' })).data.length, 0)
+  assert.equal(f.calls.length, before)
+  f.reply('/x/web-interface/view', { bvid, title: '钢琴 & Strings', videos: 2, pages: [
+    { page: 1, cid: 31, part: 'One', duration: 100 }, { page: 2, cid: 32, part: 'Two', duration: 200 }
+  ] })
+  const parts = validateResult('getTrackDetail', plain(await f.plugin.getTrackDetail({ sourceContext: track.sourceContext }))).data
+  assert.equal(parts[1].id, bvid + ':p2')
+  f.reply('/x/player/wbi/playurl', { dash: { audio: [{ codecs: 'mp4a.40.2', baseUrl: 'https://audio.bilivideo.com/part.m4s' }] } })
+  const resolved = validateResult('songUrl', plain(await f.plugin.songUrl({ sourceContext: parts[1].sourceContext })))
+  assert.equal(f.calls.at(-1).params.cid, '32')
+  assert.equal(new URL(resolved.data.url[0]).searchParams.get('bvid'), bvid)
+  assert.ok(f.calls.every(call => !call.headers.Cookie))
+})
+
+test('search leaves saved account credentials off public calls and reports provider errors', async () => {
+  const f = playbackFixture({ userId: '123', cookie: 'SESSDATA=test-session' })
+  const endpoint = '/x/web-interface/wbi/search/type'
+  f.routes.set(endpoint, () => ({ code: -412 }))
+  await assert.rejects(f.plugin.search({ keywords: 'piano' }), { code: 'BILIBILI_RATE_LIMITED' })
+  f.reply(endpoint, { numResults: 1, result: null })
+  await assert.rejects(f.plugin.search({ keywords: 'piano' }), { code: 'BILIBILI_INVALID_RESPONSE' })
+  f.reply(endpoint, { numResults: 0 })
+  assert.equal((await f.plugin.search({ keywords: 'piano' })).data.length, 0)
+  assert.ok(f.calls.every(call => !call.headers.Cookie))
+})
 
 test('audio resolution selects AAC for the requested P and CDN requests never receive account cookies', async () => {
   const f = playbackFixture({ userId: '123', cookie: 'SESSDATA=test-session' })

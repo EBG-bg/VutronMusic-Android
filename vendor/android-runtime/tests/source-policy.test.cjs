@@ -7,6 +7,57 @@ const runtime=path.resolve(__dirname,'../src/main/assets/sources-runtime');
 const policy=require(path.join(runtime,'source-policy.json'));
 const {compareValidatedSources, probedAudioDuration}=require(path.join(runtime,'quality-selection.cjs'));
 
+test('playback settles on a verified match, while manual matching waits for all providers', async () => {
+  const cancelled = [];
+  const options = {
+    sources: ['a', 'b', 'c'], concurrency: 3, sourceTimeoutMs: 500, totalTimeoutMs: 1000,
+    isCancelled: () => false, createScope: source => ({source}), cancelScope: scope => {
+      if (scope.cancel) { cancelled.push(scope.source); scope.cancel(); scope.cancel = null; }
+    }, onSuccess() {}, onFailure() {}, onTimeout() {},
+    find(source, scope) {
+      if (source === 'c') return new Promise((resolve, reject) => { scope.cancel = () => reject(new Error('cancelled')); });
+      return Promise.resolve({ identityRank: 3, br: source === 'a' ? 128000 : 320000, bitrateKind: 'known' });
+    },
+  };
+  const fast = await compareValidatedSources({...options, settleMs: 25});
+  assert.equal(fast.source, 'b');
+  assert.equal(fast.candidateCount, 2);
+  assert.deepEqual(cancelled, ['c']);
+  const full = await compareValidatedSources({...options, find: async source => {
+    if (source === 'c') await new Promise(resolve => setTimeout(resolve, 55));
+    return {identityRank: source === 'c' ? 3 : 2, br: 128000, bitrateKind:'known'};
+  }});
+  assert.equal(full.candidateCount, 3);
+  assert.equal(full.source, 'c');
+});
+
+test('early selection clears every provider timer and cancels once even if a provider ignores cancellation', async () => {
+  const released = [], deadlines = new Set();
+  const set = global.setTimeout, clear = global.clearTimeout;
+  global.setTimeout = (fn, ms, ...args) => {
+    const timer = set(fn, ms, ...args);
+    if (ms > 200) deadlines.add(timer);
+    return timer;
+  };
+  global.clearTimeout = timer => { deadlines.delete(timer); clear(timer); };
+  try {
+    const best = await compareValidatedSources({
+      sources: ['fast', 'slow'], concurrency: 2, sourceTimeoutMs: 4500, totalTimeoutMs: 8000,
+      settleMs: 15, isCancelled: () => false, createScope: source => ({ source }),
+      cancelScope: scope => released.push(scope.source),
+      find: source => source === 'fast' ? Promise.resolve({ identityRank: 3, br: 320000 }) : new Promise(() => {}),
+      onSuccess() {}, onFailure() {}, onTimeout() { assert.fail('full deadline reached'); },
+    });
+    assert.equal(best.source, 'fast');
+    assert.deepEqual(released.sort(), ['fast', 'slow']);
+    assert.equal(deadlines.size, 0);
+  } finally {
+    for (const timer of deadlines) clear(timer);
+    global.setTimeout = set;
+    global.clearTimeout = clear;
+  }
+});
+
 test('a failed matching provider is skipped for this song recovery without weakening the remaining ranking',async()=>{
   const calls=[];
   const options={ sources:policy.fallbackSources, concurrency:2, sourceTimeoutMs:250, totalTimeoutMs:1000,

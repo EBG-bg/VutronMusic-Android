@@ -101,6 +101,15 @@ function targetMetadata(song) {
     keyword: `${song.name} - ${song.artists.map((artist) => artist.name).filter(Boolean).join(' / ')}`,
   };
 }
+function candidateDetails(track) {
+  const nameOf = value => typeof value === 'string' ? value : value?.name;
+  return {
+    name: track.name,
+    album: nameOf(track.album) || '',
+    artists: track.artists.map(nameOf).filter(name => typeof name === 'string' && name.trim()),
+    duration: Number(track.duration) || 0,
+  };
+}
 // Plugin libraries, QR login and media registration do not use the fallback
 // matcher. Initialize its provider graph only on the first actual match.
 // This function is synchronous: concurrent first requests cannot wrap twice.
@@ -154,10 +163,10 @@ function ensureMatcher() {
     if (scope) {
       let sources = validatedTracks.get(info);
       if (!sources) { sources = new Map(); validatedTracks.set(info, sources); }
-      sources.set(scope.source, selection.rank);
-      scope.candidate = targetMetadata(selection.candidate);
+      scope.candidate = candidateDetails(targetMetadata(selection.candidate));
+      scope.identityRank = selection.rank;
+      sources.set(scope.source, { rank: scope.identityRank, candidate: scope.candidate });
     }
-    if (scope) scope.identityRank = selection.rank;
     return selection.candidate;
   };
   require.cache[selectModulePath].exports.ENABLE_FLAC = upstreamSelect.ENABLE_FLAC;
@@ -217,6 +226,7 @@ async function highestQualityMatch(id, operation, excluded = '', options = {}) {
     concurrency: SOURCE_CONCURRENCY,
     sourceTimeoutMs: SOURCE_TIMEOUT_MS,
     totalTimeoutMs: remainingBudget,
+    settleMs: options.collectCandidates || forcedSource ? 0 : 650,
     isCancelled: () => operation.cancelled,
     createScope(source, deadline) {
       const scope = { source, requests: new Set(), cancelled: false, deadline, operation };
@@ -234,14 +244,17 @@ async function highestQualityMatch(id, operation, excluded = '', options = {}) {
       if (!result || typeof result.url !== 'string' || !/^https?:\/\//i.test(result.url)) {
         throw new Error('Invalid validated audio candidate');
       }
-      const cachedIdentities = validatedTracks.get(scope.track);
-      const identityRank = scope.identityRank || (cachedIdentities && cachedIdentities.get(source)) || (source === 'pyncmd' ? 1 : 0);
+      const cached = validatedTracks.get(scope.track)?.get(source);
+      const identityRank = scope.identityRank || cached?.rank || (source === 'pyncmd' ? 1 : 0);
       if (!identityRank) {
         const error = new Error('Source supplied no checked identity evidence');
         error.code = 'IDENTITY_EVIDENCE_MISSING';
         throw error;
       }
-      if (options.collectCandidates && scope.candidate) candidateMetadata.set(source, scope.candidate);
+      if (options.collectCandidates) {
+        const track = scope.candidate || cached?.candidate || (source === 'pyncmd' ? candidateDetails(operation.reference) : null);
+        if (track) candidateMetadata.set(source, track);
+      }
       return {
         ...describeQuality(result),
         probedDurationMs: scope.probe?.url === result.url ? scope.probe.durationMs : 0,
@@ -259,8 +272,7 @@ async function highestQualityMatch(id, operation, excluded = '', options = {}) {
       const track = candidateMetadata.get(source);
       if (!track) return;
       candidates.push({
-        source, name: track.name, album: track.album || '', artists: track.artists || [],
-        duration: Number(track.duration) || 0, identityRank: Number(result.identityRank) || 0,
+        source, ...track, identityRank: Number(result.identityRank) || 0,
         bitrate: Number(result.br) || 0, audioType: result.audioType || 'unknown', lossless: result.lossless === true,
       });
     },
@@ -283,7 +295,6 @@ async function highestQualityMatch(id, operation, excluded = '', options = {}) {
       || Number(right.lossless) - Number(left.lossless)
       || right.bitrate - left.bitrate
       || SOURCES.indexOf(left.source) - SOURCES.indexOf(right.source));
-    selected.matches = candidates;
   }
   diagnostic('quality-selected', {
     source: selected.source,
@@ -293,6 +304,7 @@ async function highestQualityMatch(id, operation, excluded = '', options = {}) {
     candidateCount: selected.candidateCount,
     elapsedMs: selected.elapsedMs,
   });
+  if (options.collectCandidates) return { matches: candidates };
   const { probedDurationMs, ...result } = selected.result;
   return result;
 }

@@ -179,7 +179,7 @@ return original.apply(this,arguments)};`);
   }
 });
 
-test('bilibili CDN hosts keep the required Referer on the matcher route', {timeout:15000}, async()=>{
+test('matcher serves checked candidates and keeps the required Bilibili CDN Referer', {timeout:15000}, async t=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'vutron-bilibili-referer-'));
   const runtime=path.resolve(__dirname,'../src/main/assets/sources-runtime');
   const matcher=require.resolve('@unblockneteasemusic/server',{paths:[runtime]});
@@ -193,8 +193,19 @@ test('bilibili CDN hosts keep the required Referer on the matcher route', {timeo
     'const matcher=' + JSON.stringify(matcher) + ',request=' + JSON.stringify(requestPath) + ',hosts=' + JSON.stringify(hosts) + ';',
     'Module._load=function(name,parent,main){',
     '  const file=Module._resolveFilename(name,parent,main);',
-    "  if(file===matcher&&!Module._cache[file]){original.apply(this,arguments);Module._cache[file].exports=async id=>({url:'https://'+(hosts[String(id)]||'example.com')+'/audio.m4s',br:320000})}",
-    "  if(file===request&&!Module._cache[file]){original.apply(this,arguments);Module._cache[file].exports=async()=>({headers:{},json:async()=>({songs:[{name:'Song',artists:[{name:'Artist'}],album:'Album',duration:200000}]})})}",
+    "  if(file===matcher&&!Module._cache[file]){",
+    "    original.apply(this,arguments);",
+    "    Module._cache[file].exports=async (id,[source])=>{",
+    "      if (String(id)==='8' && ['kuwo','qq'].includes(source)) {",
+    "        const base=require('node:path').dirname(matcher);",
+    "        const target=await require(base+'/find.js')(id);",
+    "        const name=source==='kuwo'?'Song':'Song (Live)';",
+    "        require(base+'/select.js')([{name,artists:['Artist','Guest'],album:'Album',duration:200000}], target);",
+    "      }",
+    "      return {url:'https://'+(hosts[String(id)]||'example.com')+'/audio.m4s',br:320000};",
+    "    };",
+    "  }",
+    "  if(file===request&&!Module._cache[file]){original.apply(this,arguments);Module._cache[file].exports=async()=>({headers:{},json:async()=>({songs:[{name:'Song',artists:[{name:'Artist'},{name:'Guest'}],album:{name:'Album'},duration:200000}]})})}",
     '  return original.apply(this,arguments)',
     '};'
   ].join('\n'));
@@ -210,6 +221,27 @@ test('bilibili CDN hosts keep the required Referer on the matcher route', {timeo
       await new Promise(resolve=>setTimeout(resolve,25));
     }
     assert.equal(ready,true,diagnostic);
+    await t.test('manual matching returns the verified ID candidate without playback locations', async () => {
+      const response = await fetch(origin + '/song/matches?id=1', {headers: {Authorization: 'Bearer ' + token}});
+      const body = await response.json();
+      assert.equal(response.status, 200, JSON.stringify(body));
+      assert.equal(body.data.matches.length, 1);
+      const [recording] = body.data.matches;
+      assert.equal(recording.source, 'pyncmd');
+      assert.equal(recording.name, 'Song');
+      assert.equal(recording.album, 'Album');
+      assert.deepEqual(recording.artists, ['Artist','Guest']);
+      assert.equal(recording.duration, 200000);
+      assert.ok(!JSON.stringify(body).includes('https://'));
+    });
+    await t.test('searched candidate with complete metadata ranks first and a live version stays excluded', async () => {
+      const response = await fetch(origin + '/song/matches?id=8', {headers: {Authorization: 'Bearer ' + token}});
+      const body = await response.json();
+      assert.equal(response.status, 200, JSON.stringify(body));
+      assert.deepEqual(body.data.matches.map(row => row.source), ['kuwo', 'pyncmd']);
+      assert.equal(body.data.matches[0].identityRank, 3);
+      assert.deepEqual(body.data.matches[0].artists, ['Artist', 'Guest']);
+    });
     const song=async id=>(await fetch(origin+'/song?id='+id+'&source=pyncmd',{headers:{Authorization:'Bearer '+token}})).json();
     for(const [id,expected] of [['1',true],['2',true],['3',true],['4',true],['5',true],['6',true],['7',false]]){
       const value=await song(id);

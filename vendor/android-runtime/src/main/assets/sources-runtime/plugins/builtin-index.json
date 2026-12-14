@@ -338,6 +338,7 @@
       "getTrackDetail",
       "loginQrCodeCheck",
       "loginQrKey",
+      "search",
       "songUrl",
       "systemPing",
       "userPlaylist"

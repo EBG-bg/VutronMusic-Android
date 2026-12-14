@@ -1,4 +1,4 @@
-/** Bilibili's web account and favourites, read-only. No alternate providers or video downloads. */
+/** Read-only Bilibili account, public video search and favourites. Playback requests audio only. */
 const API = 'https://api.bilibili.com'
 const PASSPORT = 'https://passport.bilibili.com'
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
@@ -48,7 +48,7 @@ function rememberWbi(data) {
   if (raw.length === 64) wbi = { key: MIXIN.map(index => raw[index]).join('').slice(0, 32), expires: Date.now() + 10 * 60 * 1000 }
 }
 async function signed(params) {
-  if (Date.now() >= wbi.expires) rememberWbi(await request('/x/web-interface/nav'))
+  if (Date.now() >= wbi.expires) rememberWbi(await request('/x/web-interface/nav', {}, ''))
   if (!wbi.key || Date.now() >= wbi.expires) fail('BILIBILI_LOGIN_REQUIRED')
   const values = { ...params, wts: Math.floor(Date.now() / 1000) }
   const sorted = Object.fromEntries(Object.keys(values).sort().map(key => [key, String(values[key]).replace(/[!'()*]/g, '')]))
@@ -157,6 +157,41 @@ function videoTrack(row, part = 1, page) {
     playable: available, reason: available ? '' : 'BILIBILI_UNAVAILABLE', type: 'library',
     sourceContext: { bvid, page: part, ...(page?.cid ? { cid: String(page.cid) } : {}), pageCount: Number(row.page || row.videos || 1),
       durationPending: !page && Number(row.page || row.videos || 1) > 1 } }
+}
+function searchDuration(value) {
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : 0
+  if (typeof value !== 'string' || !/^\d{1,5}(?::[0-5]?\d){1,2}$/.test(value)) return 0
+  return value.split(':').reduce((sum, part) => sum * 60 + Number(part), 0)
+}
+function searchText(value) {
+  // Search hits wrap matching words in <em>. Return plain text only.
+  const entities = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" }
+  return String(value || '').replace(/<\/?em\b[^>]*>/gi, '')
+    .replace(/&(amp|lt|gt|quot|#39);/g, (_, name) => entities[name]).trim()
+}
+exports.search = async (params = {}) => {
+  const input = context(params)
+  if (input.tab && input.tab !== 'tracks') return { code: 404, data: [], count: 0, sourceContext: {} }
+  const keyword = String(input.keywords || '').trim()
+  if (!keyword || input.hasMore === false && !input.reset) return { code: 200, data: [], count: 0, sourceContext: {} }
+  const page = input.reset ? 1 : pageNumber(input.page)
+  const result = await request('/x/web-interface/wbi/search/type',
+    await signed({ search_type: 'video', keyword, page, page_size: 20 }), '')
+  if (!result || !Array.isArray(result.result) && Number(result.numResults) !== 0) fail('BILIBILI_INVALID_RESPONSE')
+  const rows = [], seen = new Set()
+  for (const hit of result.result || []) {
+    if (!hit || hit.type && hit.type !== 'video' || !/^BV[0-9A-Za-z]{10}$/.test(hit.bvid || '') || seen.has(hit.bvid)) continue
+    const title = searchText(hit.title)
+    if (!title) continue
+    seen.add(hit.bvid)
+    rows.push(videoTrack({
+      bvid: hit.bvid, title, duration: searchDuration(hit.duration), pubdate: Number(hit.pubdate) || 0,
+      pic: hit.pic, owner: { mid: hit.mid, name: searchText(hit.author) }, stat: { view: Number(hit.play) || 0 },
+    }))
+  }
+  const count = Math.max(rows.length, Number(result.numResults) || 0)
+  const hasMore = rows.length > 0 && (result.numPages !== undefined ? page < Number(result.numPages) : page * 20 < count)
+  return { code: 200, data: rows, count, sourceContext: { page: page + 1, hasMore } }
 }
 async function favouritePage(params) {
   const data = context(params), mediaId = positive(data.mediaId || data.id), pn = pageNumber(data.pn)

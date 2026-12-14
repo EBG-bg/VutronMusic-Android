@@ -79,15 +79,22 @@ async function compareValidatedSources(options) {
   const {
     sources: configuredSources, excludedSource, referenceDurationMs, concurrency, sourceTimeoutMs, totalTimeoutMs,
     isCancelled, createScope, cancelScope, find,
-    onSuccess, onFailure, onTimeout,
+    onSuccess, onFailure, onTimeout, settleMs = 0,
   } = options;
   const sources = excludedSource ? configuredSources.filter(source => source !== excludedSource) : configuredSources;
   const startedAt = Date.now();
   const deadline = startedAt + totalTimeoutMs;
   const results = [];
-  const activeScopes = new Set();
+  const activeScopes = new Map();
   let next = 0;
   let finished = false;
+  let settleTimer, resolveEarly;
+  const early = new Promise(resolve => { resolveEarly = resolve; });
+  const stopOtherSources = () => {
+    finished = true;
+    for (const release of activeScopes.values()) release();
+    resolveEarly();
+  };
 
   const worker = async () => {
     while (!finished && !isCancelled() && Date.now() < deadline) {
@@ -95,16 +102,21 @@ async function compareValidatedSources(options) {
       if (!source) return;
       const sourceDeadline = Math.min(Date.now() + sourceTimeoutMs, deadline);
       const scope = createScope(source, sourceDeadline);
-      activeScopes.add(scope);
       let timer;
+      const interrupted = new Promise(resolve => {
+        activeScopes.set(scope, () => {
+          clearTimeout(timer);
+          resolve(null);
+        });
+      });
       try {
         const result = await Promise.race([
           find(source, scope),
+          interrupted,
           new Promise((_, reject) => {
             timer = setTimeout(() => {
               const error = new Error('Source deadline');
               error.code = 'SOURCE_TIMEOUT';
-              cancelScope(scope);
               reject(error);
             }, Math.max(1, sourceDeadline - Date.now()));
           }),
@@ -117,30 +129,41 @@ async function compareValidatedSources(options) {
         }
         results.push({ source, result });
         onSuccess(source, result);
+        // Playback may stop waiting only after all identity fields agree or
+        // the exact-ID provider returns a validated, full-length recording.
+        if (settleMs > 0 && !settleTimer && (result.identityRank === 3 ||
+            (source === 'pyncmd' && referenceDurationMs > 0 &&
+             Math.abs(result.probedDurationMs - referenceDurationMs) <= 2000))) {
+          settleTimer = setTimeout(stopOtherSources, settleMs);
+        }
       } catch (error) {
         if (!finished && !isCancelled()) onFailure(source, error);
       } finally {
         clearTimeout(timer);
-        cancelScope(scope);
         activeScopes.delete(scope);
+        cancelScope(scope);
       }
     }
   };
 
   let totalTimer;
-  await Promise.race([
-    Promise.all(Array.from({ length: Math.min(concurrency, sources.length) }, worker)),
-    new Promise((resolve) => {
-      totalTimer = setTimeout(() => {
-        finished = true;
-        onTimeout();
-        for (const scope of activeScopes) cancelScope(scope);
-        resolve();
-      }, Math.max(1, deadline - Date.now()));
-    }),
-  ]);
-  clearTimeout(totalTimer);
-  finished = true;
+  try {
+    await Promise.race([
+      early,
+      Promise.all(Array.from({ length: Math.min(concurrency, sources.length) }, worker)),
+      new Promise((resolve) => {
+        totalTimer = setTimeout(() => {
+          stopOtherSources();
+          onTimeout();
+          resolve();
+        }, Math.max(1, deadline - Date.now()));
+      }),
+    ]);
+  } finally {
+    clearTimeout(totalTimer);
+    clearTimeout(settleTimer);
+    stopOtherSources();
+  }
 
   if (isCancelled()) return null;
   results.sort((a, b) => {
