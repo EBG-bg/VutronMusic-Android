@@ -21,7 +21,7 @@
 
 ## 📌 用前须知
 
-本移植为纯 vibe-coding 项目，移植代码 by 6.1sol，检查与建议、改进 by deepseek v4.1 1017、6 astra、gemini 4 neon/hydrogen 和我自己。
+本移植为纯 vibe-coding 项目，移植代码 by 6.1sol，检查与建议、改进 by deepseek v4.1 1214、6.3 astra和我自己。
 
 移植中塞了比较多私货，主要是添加了我想用的功能和小部分ai觉得可以优化的功能。
 
