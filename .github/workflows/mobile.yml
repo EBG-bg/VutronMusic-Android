@@ -141,6 +141,8 @@ jobs:
           done
           exit "$result"
       - name: Check Vue SFC types and build Mobile
+        env:
+          VUTRON_BUILD_EDITION: mobile
         run: sh scripts/build-mobile.sh Debug
       - name: Mobile behavior checks
         working-directory: apps/android-vutron
@@ -148,9 +150,9 @@ jobs:
       - name: Android unit checks
         working-directory: apps/android-vutron/android
         run: sh ./gradlew :app:testDebugUnitTest --console=plain
-      - name: Upload CI test package
+      - name: Upload temporary CI Mobile Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: Vutron-Music-Mobile-ci
+          name: VutronMusic-Mobile-Debug-CI
           path: apps/android-vutron/android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 7

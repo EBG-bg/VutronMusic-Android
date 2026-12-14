@@ -23,13 +23,14 @@ function bind(element: HTMLElement, value: Binding) {
   if (value) element.dataset.rangeSelect = ''
   let source = value, touch: Contact | undefined, range: Range | undefined
   let timer: ReturnType<typeof setTimeout> | undefined, frame = 0, suppressReleaseClick = false
-  let pointX = 0, pointY = 0, lastFrameAt = 0, loadingMore = false, loadRevision = 0
+  let pointX = 0, pointY = 0, lastFrameAt = 0, lastScrollDirection = 0, loadingMore = false, loadRevision = 0
   let scrollTarget: Element | undefined
   let lastRequestedOrder: readonly string[] | undefined
   let controls: Element[] | undefined
   function stopTimer() { clearTimeout(timer); timer = undefined }
+  function resetEdgeClock() { lastFrameAt = 0; lastScrollDirection = 0 }
   function finish(cancelled: boolean) {
-    stopTimer(); cancelAnimationFrame(frame); frame = 0; lastFrameAt = 0
+    stopTimer(); cancelAnimationFrame(frame); frame = 0; resetEdgeClock()
     loadingMore = false; lastRequestedOrder = undefined; loadRevision++
     if (cancelled && range && source === touch?.source) {
       source?.apply(range.initial); source?.cancel?.()
@@ -82,12 +83,12 @@ function bind(element: HTMLElement, value: Binding) {
   }
   function edge(timestamp: number) {
     frame = 0
-    if (!range || !scrollTarget) return
+    if (!range || !scrollTarget) { resetEdgeClock(); return }
     if (!extendOrder()) { finish(true); return }
-    if (pointY < 0 || pointY >= innerHeight) return
+    if (pointY < 0 || pointY >= innerHeight) { resetEdgeClock(); return }
     controls ??= listControls(element)
     const bounds = listEdge(element, scrollTarget, pointX, pointY, controls)
-    if (!bounds) return
+    if (!bounds) { resetEdgeClock(); return }
     const { depth, hitY } = bounds
     hit(hitY)
     if (!range || !scrollTarget) return
@@ -104,13 +105,21 @@ function bind(element: HTMLElement, value: Binding) {
         if (!frame) frame = requestAnimationFrame(edge)
       }).catch(() => { if (revision === loadRevision) loadingMore = false })
     }
-    if (!depth) { lastFrameAt = 0; return }
-    const elapsed = lastFrameAt ? Math.min(48, timestamp - lastFrameAt) : 16.7
+    if (!depth) { resetEdgeClock(); return }
+    const direction = Math.sign(depth)
+    const progress = Math.min(1, Math.abs(depth))
+    const speed = 1500 * progress * progress
+    // Reset elapsed time on reversal so the first frame in the new direction
+    // cannot inherit a long pause from the previous edge.
+    const elapsed = lastFrameAt && lastScrollDirection === direction
+      ? Math.min(32, Math.max(0, timestamp - lastFrameAt))
+      : 16.7
     lastFrameAt = timestamp
-    const speed = Math.sign(depth) * Math.max(1, Math.round(520 * Math.abs(depth) * elapsed / 1000))
+    lastScrollDirection = direction
     const prev = scrollTarget.scrollTop
-    scrollTarget.scrollTop += speed
+    scrollTarget.scrollTop += direction * speed * elapsed / 1000
     if (prev !== scrollTarget.scrollTop) { hit(hitY); frame = requestAnimationFrame(edge) }
+    else resetEdgeClock()
   }
   function activate() {
     if (!touch || !source || touch.source !== source || !touch.row.isConnected || element.closest('[inert]')) return finish(false)
