@@ -353,7 +353,7 @@ public final class AudioCache {
     static String backupChecksum(Entry entry) { return entry.sha256; }
 
     /** Publish a verified cache batch without replacing existing audio or evicting anything. */
-    static int restoreBackup(Context context, List<BackupCacheArchive.Audio> saved) throws Exception {
+    static int restoreBackup(Context context, List<BackupCacheArchive.Audio> saved) throws IOException {
         if (saved.isEmpty()) return 0;
         synchronized (LOCK) {
             if (!initialize(context)) throw new IOException("无法打开音频缓存");
@@ -372,7 +372,7 @@ public final class AudioCache {
                     entries.put(entry.songId, entry); added.add(entry); remaining -= entry.bytes;
                 }
                 if (!added.isEmpty()) saveIndex();
-            } catch (Exception failure) {
+            } catch (IOException | RuntimeException failure) {
                 for (Entry entry : added) { entries.remove(entry.songId); deleteOwned(entry.file); }
                 throw failure;
             }

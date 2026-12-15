@@ -10,6 +10,7 @@ import android.provider.DocumentsContract;
 import android.util.Log;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -17,6 +18,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -104,11 +106,7 @@ final class LocalFolderStore {
         String value = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getString(KEY_TREE_URI, "");
         if (value == null || value.trim().isEmpty()) return null;
-        try {
-            return Uri.parse(value);
-        } catch (RuntimeException ignored) {
-            return null;
-        }
+        return Uri.parse(value);
     }
 
     static synchronized void clear(Context context) {
@@ -129,7 +127,7 @@ final class LocalFolderStore {
         android.content.SharedPreferences preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         JSONArray saved;
         try { saved = new JSONArray(preferences.getString(KEY_TREE_URIS, "[]")); }
-        catch (Exception invalidRegistry) { saved = new JSONArray(); }
+        catch (JSONException invalidRegistry) { saved = new JSONArray(); }
         // Attribute the old completed index before a second folder can be added.
         String legacy = preferences.getString(KEY_TREE_URI, "");
         if (!preferences.contains(KEY_TREE_URIS) && legacy != null && !legacy.isEmpty()) {
@@ -139,7 +137,7 @@ final class LocalFolderStore {
                 JSONObject row = rows.optJSONObject(index);
                 if (row != null && row.optString("localFolderId").isEmpty()) {
                     try { row.put("localFolderId", folderId(legacy)); changed = true; }
-                    catch (Exception ignored) { }
+                    catch (JSONException invalidRow) { Log.w(TAG, "Could not assign the migrated folder ID", invalidRow); }
                 }
             }
             if (changed) LocalTrackStore.saveFolderIndex(context, rows);
@@ -175,19 +173,19 @@ final class LocalFolderStore {
     }
 
     static String folderId(String uri) {
-        return "folder:" + java.util.UUID.nameUUIDFromBytes(uri.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return "folder:" + java.util.UUID.nameUUIDFromBytes(uri.getBytes(StandardCharsets.UTF_8));
     }
 
     static JSONObject descriptor(Context context, String uri) {
-        String name = Uri.parse(uri).getLastPathSegment();
+        Uri tree = Uri.parse(uri);
+        String name = tree.getLastPathSegment();
         try {
-            Uri tree = Uri.parse(uri);
             Uri document = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
             try (Cursor cursor = context.getContentResolver().query(document,
                     new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
                 if (cursor != null && cursor.moveToFirst()) name = cursor.getString(0);
             }
-        } catch (Exception unavailableProvider) {
+        } catch (RuntimeException unavailableProvider) {
             // A revoked or temporarily unavailable folder remains visible for reauthorization.
         }
         int count = 0;
@@ -203,7 +201,7 @@ final class LocalFolderStore {
         }
         JSONObject result = new JSONObject();
         try { result.put("id", id).put("name", name == null ? "本地文件夹" : name)
-                .put("uri", uri).put("trackCount", count).put("permissionGranted", permissionGranted); } catch (Exception ignored) { }
+                .put("uri", uri).put("trackCount", count).put("permissionGranted", permissionGranted); } catch (JSONException invalidDescriptor) { throw new IllegalStateException(invalidDescriptor); }
         return result;
     }
 
@@ -236,7 +234,8 @@ final class LocalFolderStore {
     private static List<JSONObject> scanRegistered(Context context, String uri) throws IOException {
         List<JSONObject> rows = scanFolder(context, Uri.parse(uri));
         for (JSONObject row : rows) {
-            try { row.put("localFolderId", folderId(uri)); } catch (Exception ignored) { }
+            try { row.put("localFolderId", folderId(uri)); }
+            catch (JSONException invalidRow) { throw new IOException("扫描结果无法关联本地文件夹", invalidRow); }
         }
         return rows;
     }
@@ -290,11 +289,10 @@ final class LocalFolderStore {
                 while (!LibraryTaskRunner.isCancelled() && cursor.moveToNext()
                         && result.size() < MAX_FILES && entriesSeen < MAX_ENTRIES) {
                     entriesSeen++;
-                    if (idColumn < 0) continue;
                     String documentId = cursor.getString(idColumn);
                     if (documentId == null || documentId.isEmpty() || !visited.add(documentId)) continue;
-                    String name = nameColumn >= 0 ? cursor.getString(nameColumn) : "";
-                    String mime = mimeColumn >= 0 ? cursor.getString(mimeColumn) : "";
+                    String name = cursor.getString(nameColumn);
+                    String mime = cursor.getString(mimeColumn);
 
                     if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
                         if (node.depth < MAX_DEPTH) {
@@ -314,7 +312,7 @@ final class LocalFolderStore {
                     long modified = optionalLong(cursor, modifiedColumn);
                     (cue ? cueFiles : audioFiles).add(new Child(fileUri, name, size, modified));
                 }
-            } catch (Exception failure) {
+            } catch (IOException | RuntimeException failure) {
                 LibraryTaskRunner.checkCancelled();
                 throw new IOException("目录或子目录读取失败，旧索引已保留",failure);
             }
@@ -325,7 +323,7 @@ final class LocalFolderStore {
                     if (LibraryTaskRunner.isCancelled()) break;
                     try {
                         cues.add(cue.uri.toString(),cue.name,cueText(context,cue.uri));
-                    } catch (Exception invalid) {
+                    } catch (IOException | RuntimeException invalid) {
                         cues.unreadable(cue.name,"","CUE 未分轨："+invalid.getMessage());
                     }
                 }
@@ -347,7 +345,10 @@ final class LocalFolderStore {
                         }
                         String warning = cues.warning(file.name);
                         if (!warning.isEmpty()) track.put("cueWarning",warning);
-                    } catch (Exception invalid) { try { track.put("cueWarning", "CUE 未分轨：" + invalid.getMessage()); } catch (Exception ignored) { } }
+                    } catch (JSONException | RuntimeException invalid) {
+                        try { track.put("cueWarning", "CUE 未分轨：" + invalid.getMessage()); }
+                        catch (JSONException invalidWarning) { Log.w(TAG, "Could not attach the CUE warning", invalidWarning); }
+                    }
                     result.add(track);
                     if (result.size() % 25 == 0) LibraryTaskRunner.progress(result.size(), 0);
                 }
@@ -410,7 +411,7 @@ final class LocalFolderStore {
 
     private static long cueId(String value) {
         // 52 bits are safe in JavaScript; retain legacy IDs for non-CUE recordings.
-        return (java.util.UUID.nameUUIDFromBytes(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)).getMostSignificantBits() & 0xfffffffffffffL) + 1;
+        return (java.util.UUID.nameUUIDFromBytes(value.getBytes(StandardCharsets.UTF_8)).getMostSignificantBits() & 0xfffffffffffffL) + 1;
     }
 
     private static final class Child {
@@ -420,11 +421,7 @@ final class LocalFolderStore {
 
     private static long optionalLong(Cursor cursor, int column) {
         if (column < 0 || cursor.isNull(column)) return -1;
-        try {
-            return cursor.getLong(column);
-        } catch (RuntimeException unavailable) {
-            return -1;
-        }
+        return cursor.getLong(column);
     }
 
     private static boolean isAudio(String displayName, String mime) {
@@ -450,7 +447,7 @@ final class LocalFolderStore {
                     .put("duration", 0)
                     .put("ar", new JSONArray().put(new JSONObject().put("name", "本地文件")))
                     .put("al", new JSONObject().put("name", ""));
-        } catch (Exception ignored) {
+        } catch (JSONException invalidTrack) {
             return null;
         }
     }
@@ -470,7 +467,7 @@ final class LocalFolderStore {
                         reused.put("name", name);
                     }
                     return reused;
-                } catch (Exception malformedCache) {
+                } catch (JSONException malformedCache) {
                     // Re-read this one file when a cache record is incomplete.
                 }
             }
@@ -500,12 +497,12 @@ final class LocalFolderStore {
                     // A malformed duration does not invalidate title/artist tags.
                 }
             }
-        } catch (Exception unreadableTags) {
+        } catch (JSONException | RuntimeException unreadableTags) {
             // Unsupported or damaged audio remains visible under its filename.
         } finally {
             try {
                 retriever.release();
-            } catch (Exception releaseFailure) {
+            } catch (IOException | RuntimeException releaseFailure) {
                 Log.w(TAG, "Failed to release audio metadata reader", releaseFailure);
             }
         }
@@ -523,7 +520,7 @@ final class LocalFolderStore {
         try {
             cache.put(uri.toString(), new JSONObject().put("size", size)
                     .put("modified", modified).put("track", new JSONObject(track.toString())));
-        } catch (Exception encodingFailure) {
+        } catch (JSONException encodingFailure) {
             Log.w(TAG, "Unable to cache one audio metadata record", encodingFailure);
         }
     }
@@ -547,8 +544,8 @@ final class LocalFolderStore {
                 }
                 output.write(buffer, 0, count);
             }
-            return new JSONObject(output.toString(java.nio.charset.StandardCharsets.UTF_8.name()));
-        } catch (Exception invalidCache) {
+            return new JSONObject(new String(output.toByteArray(), StandardCharsets.UTF_8));
+        } catch (IOException | JSONException invalidCache) {
             Log.w(TAG, "Audio metadata cache is unavailable; tags will be read again");
             return new JSONObject();
         }

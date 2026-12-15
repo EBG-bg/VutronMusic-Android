@@ -24,6 +24,7 @@ import com.google.zxing.common.BitMatrix;
 import com.google.zxing.qrcode.QRCodeWriter;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.concurrent.ExecutorService;
@@ -444,7 +445,7 @@ public final class VutronMusicPlugin extends Plugin {
                 long userId = longArg(call, "userId", 0L);
                 Context context = getContext();
                 List<JSONObject> fetched = api.playlists(userId);
-                try { PlaylistCache.savePlaylists(context, userId, fetched); } catch (Exception ignored) { }
+                try { PlaylistCache.savePlaylists(context, userId, fetched); } catch (java.io.IOException ignored) { }
                 JSONArray values = new JSONArray();
                 for (JSONObject item : fetched) values.put(playlist(item, context));
                 call.resolve(new JSObject().put("playlists", values));
@@ -661,7 +662,7 @@ public final class VutronMusicPlugin extends Plugin {
                             while (recentPlaylistReads.size() > 32) recentPlaylistReads.remove(recentPlaylistReads.keySet().iterator().next());
                         }
                     }
-                } catch (Exception cacheFailure) { NetworkReadScope.check(); android.util.Log.w("VutronPlaylistCache", "Unable to persist the opened playlist", cacheFailure); }
+                } catch (java.io.IOException cacheFailure) { NetworkReadScope.check(); android.util.Log.w("VutronPlaylistCache", "Unable to persist the opened playlist", cacheFailure); }
                 return result;
             } catch (Exception error) {
                 NetworkReadScope.check();
@@ -725,7 +726,7 @@ public final class VutronMusicPlugin extends Plugin {
                     JSONObject item = rows.optJSONObject(i);
                     if (item != null) snapshots.add(item);
                 }
-                if (!snapshots.isEmpty()) try { PlaylistCache.saveRecommendedPlaylists(context, cachedUserId(context), snapshots); } catch (Exception ignored) { }
+                if (!snapshots.isEmpty()) try { PlaylistCache.saveRecommendedPlaylists(context, cachedUserId(context), snapshots); } catch (java.io.IOException ignored) { }
                 JSONArray daily = data.optJSONArray("dailyTracks");
                 if (daily != null) {
                     JSONArray standardized = new JSONArray();
@@ -822,8 +823,7 @@ public final class VutronMusicPlugin extends Plugin {
             long owner = cachedUserId(context);
             JSONArray rows = new JSONArray();
             for (JSONObject item : PlaylistCache.readPlaylists(context, owner)) rows.put(playlist(item, context).put("cacheOwnerId", owner).put("offlineSnapshot", true));
-            try { for (JSONObject item : PluginPlaylistCache.list(context)) rows.put(item); }
-            catch (Exception unavailable) { android.util.Log.w("VutronPlaylistCache", "Plugin playlist index unavailable"); }
+            for (JSONObject item : PluginPlaylistCache.list(context)) rows.put(item);
             call.resolve(new JSObject().put("playlists", rows));
         });
     }
@@ -983,7 +983,7 @@ public final class VutronMusicPlugin extends Plugin {
 
     private JSObject sleepTimerSnapshot() {
         try{return new JSObject(AndroidPlaybackService.sleepTimerSnapshot(getContext()).toString());}
-        catch(Exception invalid){throw new IllegalStateException(invalid);}
+        catch(JSONException invalid){throw new IllegalStateException(invalid);}
     }
 
     @PluginMethod
@@ -2209,7 +2209,7 @@ public final class VutronMusicPlugin extends Plugin {
                 .getString("current_track", "");
         if (value == null || value.isEmpty()) return null;
         try { return new JSONObject(value); }
-        catch (Exception malformed) { return null; }
+        catch (org.json.JSONException malformed) { return null; }
     }
 
     private static long cachedUserId(Context context) {
@@ -2584,7 +2584,7 @@ public final class VutronMusicPlugin extends Plugin {
 
     @Override protected void handleOnDestroy() {
         libraryReads.close();
-        if (connectivity != null) try { connectivity.close(); } catch (RuntimeException ignored) { }
+        if (connectivity != null) connectivity.close();
         synchronized (pendingBackupImports) {
             for (PendingBackupImport item : pendingBackupImports.values()) releasePendingBackupImport(getContext(), item);
             pendingBackupImports.clear();

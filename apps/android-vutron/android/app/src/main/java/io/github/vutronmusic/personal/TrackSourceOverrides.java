@@ -23,14 +23,14 @@ final class TrackSourceOverrides {
         if (trackId <= 0) return "";
         synchronized (LOCK) {
             try { return read(context).getJSONObject("overrides").optString(String.valueOf(trackId), ""); }
-            catch (Exception invalid) {
+            catch (IOException | JSONException invalid) {
                 android.util.Log.w("VutronSourceChoice", "Ignoring invalid per-track source choices");
                 return "";
             }
         }
     }
 
-    static JSONObject set(Context context, long trackId, String source) throws Exception {
+    static JSONObject set(Context context, long trackId, String source) throws IOException, JSONException {
         if (trackId <= 0 || source == null || !source.isEmpty() && !SOURCES.contains(source))
             throw new IOException("歌曲或音源标识无效");
         synchronized (LOCK) {
@@ -47,36 +47,38 @@ final class TrackSourceOverrides {
         }
     }
 
-    static JSONObject snapshot(Context context) throws Exception {
+    static JSONObject snapshot(Context context) throws IOException, JSONException {
         synchronized (LOCK) { return sanitize(read(context)); }
     }
 
-    static JSONObject sanitize(JSONObject input) throws Exception {
+    static JSONObject sanitize(JSONObject input) throws IOException, JSONException {
         if (input == null || input.optInt("format") != 1 || input.optJSONObject("overrides") == null)
             throw new IOException("单曲音源选择备份格式无效");
         JSONObject safe = new JSONObject(), raw = input.getJSONObject("overrides");
         for (Iterator<String> keys = raw.keys(); keys.hasNext() && safe.length() < MAX_ENTRIES;) {
             String id = keys.next(), source = raw.optString(id, "");
             if (!id.matches("[1-9][0-9]{0,18}") || !SOURCES.contains(source)) continue;
-            try { if (Long.parseLong(id) > 0) safe.put(id, source); }
-            catch (NumberFormatException | JSONException ignored) { }
+            long trackId;
+            try { trackId = Long.parseLong(id); }
+            catch (NumberFormatException invalidId) { continue; }
+            if (trackId > 0) safe.put(id, source);
         }
         return new JSONObject().put("format", 1).put("overrides", safe);
     }
 
-    static void restore(Context context, JSONObject input) throws Exception {
+    static void restore(Context context, JSONObject input) throws IOException, JSONException {
         JSONObject safe = sanitize(input);
         synchronized (LOCK) { write(context, safe); }
     }
 
-    private static JSONObject read(Context context) throws Exception {
+    private static JSONObject read(Context context) throws IOException, JSONException {
         File file = file(context);
         if (!file.isFile()) return new JSONObject().put("format", 1).put("overrides", new JSONObject());
         if (file.length() > MAX_BYTES) throw new IOException("单曲音源选择文件超过容量限制");
         return sanitize(new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8)));
     }
 
-    private static void write(Context context, JSONObject document) throws Exception {
+    private static void write(Context context, JSONObject document) throws IOException, JSONException {
         JSONObject safe = sanitize(document);
         if (safe.toString().getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) throw new IOException("单曲音源选择超过容量限制");
         LibraryFiles.writeJson(file(context), safe);

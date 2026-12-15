@@ -273,7 +273,8 @@ final class MusicConnectivity implements AutoCloseable {
         synchronized (LOCK) {
             LISTENERS.remove(listener);
             if (LISTENERS.isEmpty() && registeredManager != null) {
-                registeredManager.unregisterNetworkCallback(callback); registeredManager = null; callback = null;
+                registeredManager.unregisterNetworkCallback(callback);
+                registeredManager = null; callback = null;
             }
         }
     }

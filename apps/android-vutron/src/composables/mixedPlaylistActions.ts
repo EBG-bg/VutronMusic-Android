@@ -61,24 +61,22 @@ function resolveScope(pluginId: string, explicitScope: string | undefined, plugi
 export async function mixedInputFromTrack(track: VutronTrack, plugins?: readonly MusicPlugin[]): Promise<VutronMixedTrackInput | undefined> {
   if (track.missingLocal) return undefined
   if (track.pluginId && track.pluginTrack) {
-    const pluginId = String((track.pluginTrack as { pluginId?: string }).pluginId || track.pluginId)
-    let sourceList = plugins
-    if (!sourceList && !track.pluginAccountScope) {
-      try { sourceList = (await musicPluginBridge.listMusicPlugins()).plugins } catch { sourceList = [] }
+    const pluginId = String(track.pluginTrack.pluginId || track.pluginId)
+    let accountScope = track.pluginAccountScope?.trim()
+    if (!accountScope) {
+      const sourceList = plugins ?? (await musicPluginBridge.listMusicPlugins()).plugins
+      accountScope = resolveScope(pluginId, undefined, sourceList)
     }
-    const accountScope = resolveScope(pluginId, track.pluginAccountScope, sourceList ?? [])
     if (!accountScope) return undefined
-    return { kind: 'plugin', pluginId, accountScope, track: track.pluginTrack as unknown as PluginItem }
+    return { kind: 'plugin', pluginId, accountScope, track: track.pluginTrack }
   }
   if (!track.id && !track.localUri && !track.localPath) return undefined
   return { kind: 'track', track }
 }
 
 export async function mixedInputsFromTracks(tracks: readonly VutronTrack[], plugins?: readonly MusicPlugin[]): Promise<VutronMixedTrackInput[]> {
-  let sourceList = plugins
-  if (!sourceList && tracks.some(track => Boolean(track.pluginId && !track.pluginAccountScope))) {
-    try { sourceList = (await musicPluginBridge.listMusicPlugins()).plugins } catch { sourceList = [] }
-  }
+  const sourceList = plugins ?? (tracks.some(track => Boolean(track.pluginId && !track.pluginAccountScope))
+    ? (await musicPluginBridge.listMusicPlugins()).plugins : [])
   const results = await Promise.all(tracks.map(track => mixedInputFromTrack(track, sourceList)))
   return results.filter((item): item is VutronMixedTrackInput => Boolean(item))
 }

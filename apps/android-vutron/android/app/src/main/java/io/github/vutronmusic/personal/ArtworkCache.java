@@ -586,6 +586,6 @@ final class ArtworkCache {
             StringBuilder result = new StringBuilder(digest.length * 2);
             for (byte item : digest) result.append(String.format(Locale.ROOT, "%02x", item & 0xff));
             return result.toString();
-        } catch (Exception impossible) { throw new IllegalStateException(impossible); }
+        } catch (java.security.NoSuchAlgorithmException unavailable) { throw new IllegalStateException(unavailable); }
     }
 }

@@ -111,7 +111,7 @@ final class PlaylistCache {
                 JSONObject row = rows.optJSONObject(i);
                 if (row != null) result.add(decorate(context, row));
             }
-        } catch (Exception error) { Log.w(TAG, "Home recommendation cache unavailable", error); }
+        } catch (IOException | JSONException error) { Log.w(TAG, "Home recommendation cache unavailable", error); }
         return result;
     }
 
@@ -166,7 +166,7 @@ final class PlaylistCache {
                 JSONObject row = rows.optJSONObject(i);
                 if (row != null) result.add(decorate(context, row));
             }
-        } catch (Exception error) { Log.w(TAG, "Playlist cache unavailable", error); }
+        } catch (IOException | JSONException error) { Log.w(TAG, "Playlist cache unavailable", error); }
         return result;
     }
 
@@ -181,7 +181,7 @@ final class PlaylistCache {
                 JSONObject row = rows.optJSONObject(i);
                 if (row != null) result.add(decorate(context, row));
             }
-        } catch (Exception error) { Log.w(TAG, "Playlist track cache unavailable", error); }
+        } catch (IOException | JSONException error) { Log.w(TAG, "Playlist track cache unavailable", error); }
         return result;
     }
 
@@ -337,7 +337,7 @@ final class PlaylistCache {
                     output.write(buffer, 0, count);
                 }
                 return new JSONObject(output.toString(StandardCharsets.UTF_8.name()));
-            } catch (Exception invalid) {
+            } catch (IOException | JSONException invalid) {
                 Log.w(TAG, "Unreadable playlist cache; replacing snapshot", invalid);
                 return emptyDocument(userId);
             }
@@ -373,7 +373,7 @@ final class PlaylistCache {
                     output.write(buffer, 0, count);
                 }
                 return new JSONObject(output.toString(StandardCharsets.UTF_8.name()));
-            } catch (Exception invalid) {
+            } catch (IOException | JSONException invalid) {
                 Log.w(TAG, "Unreadable playlist track snapshot", invalid);
                 return null;
             }

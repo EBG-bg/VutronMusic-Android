@@ -17,14 +17,14 @@ import SheetDragHandle from './SheetDragHandle.vue'
 import PluginTrackActions from './PluginTrackActions.vue'
 import TrackSourceCorrectionSheet from './TrackSourceCorrectionSheet.vue'
 import { openAddToMixedPlaylist, mixedInputFromTrack } from '../composables/mixedPlaylistActions'
-import type { PluginItem, PluginPlayback } from '../plugins/protocol'
+import type { PluginPlayback } from '../plugins/protocol'
 
 const props = defineProps<{ track: VutronTrack; suspended?: boolean }>()
 const emit = defineEmits<{ close: []; comments: [track: VutronTrack] }>()
 const store = useAndroidShellStore()
 const pluginActions=ref<{handleBack():boolean}>(),pluginModal=ref(false)
 const sourceCorrectionOpen = ref(false)
-const pluginItem=computed(()=>props.track.pluginTrack as PluginItem|undefined)
+const pluginItem=computed(()=>props.track.pluginTrack)
 const pluginScope=computed(()=>props.track.pluginAccountScope)
 const management = useLibraryManagement()
 const cacheTrackId = computed(() => props.track.neteaseId || (!props.track.localUri && !props.track.localPath || props.track.cached ? props.track.id : 0))
@@ -47,6 +47,8 @@ async function addToMixed() {
     if (!input) { notice.value = t('mobile.mixed.noValidItems'); return }
     close()
     await openAddToMixedPlaylist([input], props.track.name)
+  } catch (cause) {
+    notice.value = cause instanceof Error ? cause.message : t('mobile.runtimeText.sourcesReadFailed')
   } finally {
     busy.value = false
   }

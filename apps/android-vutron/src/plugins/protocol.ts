@@ -73,7 +73,14 @@ export function withAutomaticPlaylistCover(item: PluginItem, tracks: PluginItem[
 }
 export function mergePluginItems(previous: PluginItem[], next: PluginItem[]): PluginItem[] {
   const seen = new Set(previous.map(pluginItemKey))
-  return [...previous, ...next.filter(row => !seen.has(pluginItemKey(row)) && Boolean(seen.add(pluginItemKey(row))))]
+  const merged = [...previous]
+  for (const row of next) {
+    const key = pluginItemKey(row)
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(row)
+  }
+  return merged
 }
 export function declaresPluginMethod(plugin: MusicPlugin | undefined, method: string): boolean {
   return Boolean(plugin?.methods.includes(method) && !plugin.unsupportedMethods?.includes(method))

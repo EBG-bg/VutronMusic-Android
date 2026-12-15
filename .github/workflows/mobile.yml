@@ -156,3 +156,16 @@ jobs:
           name: VutronMusic-Mobile-Debug-CI
           path: apps/android-vutron/android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 7
+      - name: Summarize uploaded Mobile Debug artifact
+        if: success() && github.event_name == 'push'
+        shell: bash
+        run: |
+          {
+            echo '## 本次代码更新'
+            echo
+            git show --no-patch --format=%B "$GITHUB_SHA"
+            echo
+            echo '## Action 产物'
+            echo '- 此运行仅上传 Mobile Debug APK，7 天后自动到期。'
+            echo '- 本次没有创建 Release；个人版安装包只保留在本机。'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,5 +1,6 @@
 package io.github.vutronmusic.personal;
 
+import org.json.JSONException;
 import org.json.JSONObject;
 import java.util.BitSet;
 import java.util.Base64;
@@ -167,6 +168,6 @@ final class PlaybackSleepPlan {
                 .put("roundSize",roundSize)
                 .put("shufflePending",shufflePending == null ? null : Base64.getEncoder().encodeToString(shufflePending.toByteArray()))
                 .put("afterDeadline", afterDeadline).put("queueToken",queueToken).put("waiting",waiting());}
-        catch(Exception impossible){throw new IllegalStateException(impossible);}
+        catch(JSONException impossible){throw new IllegalStateException(impossible);}
     }
 }

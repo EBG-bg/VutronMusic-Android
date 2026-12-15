@@ -228,7 +228,7 @@ final class LyricRepository {
                     JSONObject texts = new JSONObject(bytes.toString(StandardCharsets.UTF_8.name()));
                     if (texts.has("_songId") && texts.optLong("_songId") != id) throw new IOException("Lyric cache song ID mismatch");
                     return texts;
-                } catch (Exception invalid) {
+                } catch (IOException | org.json.JSONException invalid) {
                     Log.w(TAG, "Unreadable lyric cache; requesting lyric text again");
                 }
             }

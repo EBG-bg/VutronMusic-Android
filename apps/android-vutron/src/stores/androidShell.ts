@@ -174,7 +174,7 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
   }
 
   async function restoreLocalState() {
-    try { await vutronPlugin.restorePlayback() } catch { /* No saved playback cursor. */ }
+    try { await vutronPlugin.restorePlayback() } catch { /* Playback state below reports restore failures without blocking local data. */ }
     void loadOfflinePlaylists()
     await Promise.all([loadPlaybackQueue(), refreshPlaybackState(), loadCacheStatus(), loadLocalMusic(), loadOverlaySettings(), loadSourceSettings()])
   }

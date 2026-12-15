@@ -1,6 +1,7 @@
 package io.github.vutronmusic.personal;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 import java.io.IOException;
 import java.util.*;
@@ -10,7 +11,7 @@ import java.util.function.Predicate;
 /** Exact inverse entries, including repeated files; later conflicting edits are never overwritten. */
 final class LocalRemovalRows {
     private LocalRemovalRows() { }
-    static JSONArray capture(JSONArray source, Predicate<JSONObject> matches, Function<JSONObject, String> identity) throws Exception {
+    static JSONArray capture(JSONArray source, Predicate<JSONObject> matches, Function<JSONObject, String> identity) throws JSONException {
         JSONArray removed = new JSONArray(); Map<String, JSONArray> remaining = new HashMap<>();
         for (int i = 0; i < source.length(); i++) {
             JSONObject row = source.getJSONObject(i); String key = identity.apply(row);
@@ -25,7 +26,7 @@ final class LocalRemovalRows {
         }
         return removed;
     }
-    static JSONArray restore(JSONArray source, JSONArray removed, Function<JSONObject, String> identity) throws Exception {
+    static JSONArray restore(JSONArray source, JSONArray removed, Function<JSONObject, String> identity) throws IOException, JSONException {
         List<JSONObject> result = new ArrayList<>(); Map<String, List<JSONObject>> current = new HashMap<>(), groups = new LinkedHashMap<>();
         for (int i = 0; i < source.length(); i++) { JSONObject row = source.getJSONObject(i); result.add(row); current.computeIfAbsent(identity.apply(row), ignored -> new ArrayList<>()).add(row); }
         for (int i = 0; i < removed.length(); i++) { JSONObject entry = removed.getJSONObject(i); groups.computeIfAbsent(identity.apply(entry.getJSONObject("row")), ignored -> new ArrayList<>()).add(entry); }
@@ -53,17 +54,17 @@ final class LocalRemovalRows {
         JSONArray rows = new JSONArray(); for (JSONObject row : result) rows.put(row);
         return rows;
     }
-    private static int anchor(List<JSONObject> rows, Map<String, List<JSONObject>> grouped, JSONObject target, String restoringKey, Function<JSONObject, String> identity) throws Exception {
+    private static int anchor(List<JSONObject> rows, Map<String, List<JSONObject>> grouped, JSONObject target, String restoringKey, Function<JSONObject, String> identity) throws JSONException {
         if (target == null) return -1;
         String key = identity.apply(target), value = canonical(target); List<JSONObject> candidates = grouped.getOrDefault(key, Collections.emptyList());
         for (JSONObject row : candidates) if (value.equals(canonical(row))) return rows.indexOf(row);
         if (!key.equals(restoringKey) && !candidates.isEmpty()) return rows.indexOf(candidates.get(0));
         return -1;
     }
-    private static Map<String, Integer> counts(List<JSONObject> rows) throws Exception {
+    private static Map<String, Integer> counts(List<JSONObject> rows) throws JSONException {
         Map<String, Integer> result = new HashMap<>(); for (JSONObject row : rows) result.merge(canonical(row), 1, Integer::sum); return result;
     }
-    private static String canonical(Object value) throws Exception {
+    private static String canonical(Object value) throws JSONException {
         if (value instanceof JSONObject) {
             JSONObject object = (JSONObject) value; List<String> keys = new ArrayList<>(); object.keys().forEachRemaining(keys::add); Collections.sort(keys);
             StringJoiner result = new StringJoiner(",", "{", "}"); for (String key : keys) result.add(JSONObject.quote(key) + ":" + canonical(object.get(key))); return result.toString();

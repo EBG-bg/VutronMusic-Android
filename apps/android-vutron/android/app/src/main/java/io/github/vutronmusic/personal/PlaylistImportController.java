@@ -88,7 +88,7 @@ final class PlaylistImportController {
         String name = "导入音频";
         try (Cursor cursor = context.getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (cursor != null && cursor.moveToFirst()) name = cursor.getString(0);
-        } catch (Exception ignored) { }
+        } catch (RuntimeException unavailableProvider) { /* The display name is optional. */ }
         if (name == null || name.isEmpty()) name = "导入音频";
         name = name.replaceFirst("(?i)[.]zip$", "");
         return name.length() > 200 ? name.substring(0, 200) : name;

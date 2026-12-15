@@ -27,8 +27,9 @@ import android.os.SystemClock;
 import android.util.Log;
 import androidx.core.content.ContextCompat;
 
-import org.json.JSONObject;
 import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -502,7 +503,7 @@ public final class AndroidPlaybackService extends Service {
     private static PlaybackSleepPlan readSleepPlan(Context context) {
         android.content.SharedPreferences prefs=context.getSharedPreferences(PLAYBACK_PREFS,Context.MODE_PRIVATE);
         JSONObject value=null;String raw=prefs.getString(SLEEP_TIMER_PLAN,"");
-        if(!raw.isEmpty())try{value=new JSONObject(raw);}catch(Exception invalid){Log.w("VutronPlayback","Invalid sleep timer state");}
+        if(!raw.isEmpty())try{value=new JSONObject(raw);}catch(JSONException invalid){Log.w("VutronPlayback","Invalid sleep timer state");}
         return PlaybackSleepPlan.read(value,prefs.getLong(SLEEP_TIMER_DEADLINE,0));
     }
 
@@ -532,15 +533,23 @@ public final class AndroidPlaybackService extends Service {
         if (player == null && !urlLookupPending && !sleepPlan.active()) { leavePlaybackForeground(); stopSelf(); }
     }
 
+    private static void wakeSleepTimer(Context context) {
+        try { ContextCompat.startForegroundService(context, new Intent(context, AndroidPlaybackService.class).setAction(ACTION_TIMER_WAKE)); }
+        catch (IllegalStateException startRejected) {
+            // Keep the persisted plan; the next visible settings read can retry after Android permits the service start.
+        } catch (SecurityException permissionDenied) {
+            Log.w("VutronPlayback", "Could not wake the sleep timer service", permissionDenied);
+        }
+    }
+
     static JSONObject sleepTimerSnapshot(Context context) {
         PlaybackSleepPlan plan=readSleepPlan(context);long now=System.currentTimeMillis();
         if(plan.expires(now)) {
             AndroidPlaybackService service=activeInstance;
             if(service!=null&&!service.destroyed)service.progressHandler.post(service::expireSleepTimer);
-            else ContextCompat.startForegroundService(context,new Intent(context,AndroidPlaybackService.class).setAction(ACTION_TIMER_WAKE));
+            else wakeSleepTimer(context);
         } else if(plan.deadline>now&&!isActive()) {
-            try{ContextCompat.startForegroundService(context,new Intent(context,AndroidPlaybackService.class).setAction(ACTION_TIMER_WAKE));}
-            catch(RuntimeException ignored){ }
+            wakeSleepTimer(context);
         }
         return plan.json(now);
     }
@@ -552,7 +561,7 @@ public final class AndroidPlaybackService extends Service {
         AndroidPlaybackService service=activeInstance;
         if(service==null||service.destroyed||!service.playerPrepared)return PlaybackAbLoop.empty().json();
         try{return service.abLoop.json().put("positionMs",service.relativePosition());}
-        catch(Exception invalid){throw new IllegalStateException("读取当前歌曲位置失败",invalid);}
+        catch(IllegalStateException | JSONException invalid){throw new IllegalStateException("读取当前歌曲位置失败",invalid);}
     }
 
     /** The playback sampler can read immutable loop metadata without touching MediaPlayer. */
@@ -974,7 +983,7 @@ public final class AndroidPlaybackService extends Service {
         boolean remote = url != null && (url.startsWith("http://") || url.startsWith("https://"));
         JSONObject requestedMetadata;
         try { requestedMetadata = new JSONObject(intent.getStringExtra("track") == null ? "{}" : intent.getStringExtra("track")); }
-        catch (Exception invalid) { requestedMetadata = new JSONObject(); }
+        catch (JSONException invalid) { requestedMetadata = new JSONObject(); }
         if (remote && !PluginMedia.networkAllowed(this, requestedMetadata)) {
             publishError(PlaybackFailure.of("offline")); return;
         }
@@ -1281,7 +1290,7 @@ public final class AndroidPlaybackService extends Service {
         // Keep the selection, queue and position; recovery never changes account or evicts a user's cache.
         final JSONObject selected;
         try { selected = new JSONObject(trackMetadata.toString()); }
-        catch (Exception invalidTrack) { return false; }
+        catch (JSONException invalidTrack) { return false; }
         android.content.SharedPreferences saved = getSharedPreferences(PLAYBACK_PREFS,MODE_PRIVATE);
         int remembered = saved.getInt(LAST_POSITION,0);
         if (playerPrepared) try { remembered = relativePosition(); } catch (IllegalStateException expiredPlayer) { }
@@ -1704,7 +1713,7 @@ public final class AndroidPlaybackService extends Service {
         if (playerPrepared && pluginStartedGeneration==generation && pluginEndedGeneration!=generation && PluginMedia.isPlugin(trackMetadata)) {
             pluginEndedGeneration=generation;
             int position;
-            try {position=relativePosition();} catch(Exception expired){position=0;}
+            try {position=relativePosition();} catch(IllegalStateException expired){position=0;}
             PluginPlaybackReporter.report(this,trackMetadata,"end",position,duration,false);
         }
         cancelSegmentWatchdog();cancelAbLoopWatchdog();cancelSleepFade();cancelPlayerDeadline(); seeking = false;
@@ -1840,7 +1849,7 @@ public final class AndroidPlaybackService extends Service {
             String local = metadata.optString("picLocalUri", "").trim();
             if (local.isEmpty()) local = metadata.optString("coverLocalUri", "").trim();
             return local.isEmpty() ? ArtworkSource.coverUrl(metadata) : local;
-        } catch (Exception ignored) { return ""; }
+        } catch (JSONException invalid) { return ""; }
     }
 
     private void loadArtwork(String source) {
@@ -1958,7 +1967,7 @@ public final class AndroidPlaybackService extends Service {
         cancelFavoriteRead();
         invalidatePrefetch(); prefetchWorker.shutdownNow();
         destroyed = true;
-        if (connectivity != null) try { connectivity.close(); } catch (RuntimeException ignored) { }
+        if (connectivity != null) connectivity.close();
         connectivity = null;
         if (progressHandler != null) progressHandler.removeCallbacks(progressTicker);
         persistPosition();

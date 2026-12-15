@@ -1,5 +1,6 @@
 package io.github.vutronmusic.personal;
 
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /** A/B points are relative to the selected recording, including a virtual CUE track. */
@@ -33,6 +34,6 @@ final class PlaybackAbLoop {
     JSONObject json() {
         try{return new JSONObject().put("trackKey",trackKey).put("trackId",trackId).put("durationMs",durationMs)
                 .put("startMs",startMs).put("endMs",endMs).put("enabled",enabled).put("minSpanMs",MIN_SPAN_MS);}
-        catch(Exception impossible){throw new IllegalStateException(impossible);}
+        catch(JSONException impossible){throw new IllegalStateException(impossible);}
     }
 }

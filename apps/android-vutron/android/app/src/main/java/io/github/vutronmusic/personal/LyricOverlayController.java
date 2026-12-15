@@ -291,7 +291,7 @@ final class LyricOverlayController extends ContextWrapper {
         if (root == null || windows == null || !root.isAttachedToWindow() && root.getParent() == null) return;
         detaching = true;
         try { windows.removeViewImmediate(root); }
-        catch (RuntimeException alreadyRemoved) { Log.d(TAG, "Lyric window already detached"); }
+        catch (IllegalArgumentException alreadyRemoved) { Log.d(TAG, "Lyric window already detached"); }
         finally { detaching = false; }
     }
 
@@ -299,6 +299,12 @@ final class LyricOverlayController extends ContextWrapper {
         visibility.suspendWindow();
         stopFrames();
         Log.w(TAG, "Lyric window suspended until foreground return or restore: " + unavailable.getClass().getSimpleName());
+    }
+
+    private void updateWindowLayout() {
+        if (root == null || windows == null || !root.isAttachedToWindow()) return;
+        try { windows.updateViewLayout(root, windowParams); }
+        catch (RuntimeException unavailable) { suspendWindow(unavailable); }
     }
 
     private void ensureWindow() {
@@ -373,9 +379,7 @@ final class LyricOverlayController extends ContextWrapper {
                 | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
         if (locked) windowParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         windowParams.alpha = locked && touchPriority ? lockedWindowOpacity() : 1f;
-        if (root.isAttachedToWindow()) {
-            try { windows.updateViewLayout(root, windowParams); } catch (RuntimeException ignored) { }
-        }
+        updateWindowLayout();
     }
 
     private float lockedWindowOpacity() {
@@ -655,7 +659,7 @@ final class LyricOverlayController extends ContextWrapper {
 
     private JSONObject currentSong(android.content.SharedPreferences state) {
         try { return new JSONObject(state.getString("current_track", "{}")); }
-        catch (Exception ignored) { return new JSONObject(); }
+        catch (org.json.JSONException invalid) { return new JSONObject(); }
     }
 
     private void disposeOverlay() {
@@ -693,7 +697,7 @@ final class LyricOverlayController extends ContextWrapper {
                     if (moved) {
                         windowParams.x = startX + Math.round(dx);
                         windowParams.y = Math.max(0, startY + Math.round(dy));
-                        try { windows.updateViewLayout(root, windowParams); } catch (RuntimeException ignored) { }
+                        updateWindowLayout();
                     }
                     return true;
                 case MotionEvent.ACTION_UP:

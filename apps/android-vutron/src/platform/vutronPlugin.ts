@@ -33,7 +33,7 @@ export interface VutronTrack {
   pluginPlaylistContext?: Record<string, unknown>
   pluginPlaylistOwner?: string
   pluginSourceContext?: Record<string, unknown>
-  pluginTrack?: Record<string, unknown>
+  pluginTrack?: PluginItem
   cached?: boolean
   missingLocal?: boolean
   onlineOnly?: boolean

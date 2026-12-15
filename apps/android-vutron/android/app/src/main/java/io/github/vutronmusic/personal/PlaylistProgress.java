@@ -3,6 +3,7 @@ package io.github.vutronmusic.personal;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.util.Log;
+import org.json.JSONException;
 import org.json.JSONObject;
 import java.util.Map;
 
@@ -19,7 +20,7 @@ final class PlaylistProgress {
         return scope + "|" + playlist;
     }
 
-    static JSONObject bookmark(JSONObject track, long position, long duration, long now) throws Exception {
+    static JSONObject bookmark(JSONObject track, long position, long duration, long now) throws JSONException {
         long id = track.optLong("neteaseId");
         if (id <= 0) id = track.optLong("id");
         if (id <= 0 || duration <= 0 || position < 0) return new JSONObject();
@@ -52,16 +53,16 @@ final class PlaylistProgress {
                 for (Map.Entry<String, ?> item : all.entrySet()) {
                     long updated;
                     try { updated = new JSONObject(String.valueOf(item.getValue())).optLong("updatedAt"); }
-                    catch (Exception invalid) { updated = 0; }
+                    catch (JSONException invalid) { updated = 0; }
                     if (updated < time) { oldest = item.getKey(); time = updated; }
                 }
                 if (oldest != null) editor.remove(oldest);
             }
             editor.putString(key, value.toString()).apply();
-        } catch (Exception failure) { Log.w("VutronPlaylistProgress", "Could not save playlist progress", failure); }
+        } catch (JSONException | RuntimeException failure) { Log.w("VutronPlaylistProgress", "Could not save playlist progress", failure); }
     }
 
-    static JSONObject read(Context context, String scope, String playlist) throws Exception {
+    static JSONObject read(Context context, String scope, String playlist) throws JSONException {
         String key = key(scope, playlist);
         if (key.isEmpty()) return new JSONObject();
         return new JSONObject(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(key, "{}"));

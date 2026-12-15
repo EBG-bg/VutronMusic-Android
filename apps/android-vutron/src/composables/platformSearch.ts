@@ -85,14 +85,14 @@ export function usePlatformSearch(store: Shell, plugins: Readonly<Ref<readonly M
     if (field === 'duration') return list.sort((a, b) => (a.duration || Infinity) - (b.duration || Infinity))
     return list.sort((a, b) => collator.compare(a[field], b[field]))
   })
-  function closeParts() {
+  function resetParts() {
     ++partsRevision
-    pluginReads.cancel('parts')
     partsKey.value = ''; partsRows.value = []; partsLoading.value = false; partsError.value = ''
   }
+  function closeParts() { pluginReads.cancel('parts'); resetParts() }
   function cancel(clear = false) {
     ++revision
-    nativeReads.cancel(); pluginReads.cancel(); closeParts()
+    nativeReads.cancel(); pluginReads.cancel(); resetParts()
     if (clear) { pages.clear(); submitted.value = '' }
     else for (const [id, page] of pages) if (page.loading) pages.set(id, { ...page, loading: false })
   }
@@ -203,7 +203,11 @@ export function usePlatformSearch(store: Shell, plugins: Readonly<Ref<readonly M
           const result = await read(source, state, keywords)
           if (epoch !== revision || pages.get(source.id) !== state) return
           const seen = new Set(state.items.map(row => row.key))
-          const added = result.items.filter(row => !seen.has(row.key) && Boolean(seen.add(row.key)))
+          const added = result.items.filter(row => {
+            if (seen.has(row.key)) return false
+            seen.add(row.key)
+            return true
+          })
           pages.set(source.id, { ...result, items: [...state.items, ...added], loading: false, error: '', next: added.length ? result.next : 0 })
         } catch (cause) {
           if (epoch !== revision || pages.get(source.id) !== state) return

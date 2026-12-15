@@ -1,6 +1,7 @@
 package io.github.vutronmusic.personal;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -25,11 +26,11 @@ final class LocalPlaylistStore {
 
     private LocalPlaylistStore() { }
 
-    static JSONObject importArchive(File root, InputStream input) throws Exception {
+    static JSONObject importArchive(File root, InputStream input) throws IOException, JSONException {
         return importArchive(root, input, false, "桌面本地歌单");
     }
 
-    static JSONObject importArchive(File root, InputStream input, boolean audioOnly, String title) throws Exception {
+    static JSONObject importArchive(File root, InputStream input, boolean audioOnly, String title) throws IOException, JSONException {
         if (input == null) throw new IOException("无法打开压缩包");
         if (!root.isDirectory() && !root.mkdirs()) throw new IOException("无法创建本地歌单目录");
         String bundleId = UUID.randomUUID().toString();
@@ -122,7 +123,7 @@ final class LocalPlaylistStore {
         return target;
     }
 
-    static JSONObject load(File directory) throws Exception {
+    static JSONObject load(File directory) throws IOException, JSONException {
         File manifest = new File(directory, "manifest.json");
         if (!manifest.isFile()) throw new IOException("缺少 manifest.json");
         JSONObject data;
@@ -180,7 +181,7 @@ final class LocalPlaylistStore {
         Arrays.sort(directories, Comparator.comparing(File::getName));
         for (File directory : directories) {
             if (directory.getName().startsWith(".")) continue;
-            try { playlists.put(load(directory)); } catch (Exception invalidBundle) {
+            try { playlists.put(load(directory)); } catch (IOException | JSONException invalidBundle) {
                 // Keep unavailable imports on disk; a listing must never remove user data.
             }
         }
@@ -209,13 +210,13 @@ final class LocalPlaylistStore {
         if (row.optBoolean("onlineOnly") && row.optString("fileName", row.optString("file")).isEmpty())
             return row.optString("entryKey", "netease:" + row.optLong("neteaseId")).equals(track.optString("localEntryKey"));
         try { return ("file://" + resolveEntry(directory, row.optString("fileName", row.optString("file"))).toURI().getRawPath()).equals(LocalLibraryIds.uri(track)); }
-        catch (Exception invalid) { return false; }
+        catch (IOException invalid) { return false; }
     }
     static String removalIdentity(JSONObject row) {
         String relative = row.optString("fileName", row.optString("file"));
         return !relative.isEmpty() ? "file:" + relative : "entry:" + row.optString("entryKey", "netease:" + row.optLong("neteaseId"));
     }
-    static void restoreRemoved(File root, String playlistId, JSONArray removed) throws Exception {
+    static void restoreRemoved(File root, String playlistId, JSONArray removed) throws IOException, JSONException {
         File directory = directory(root, playlistId); JSONObject data = load(directory);
         JSONArray current = data.getJSONArray("tracks");
         JSONArray restored = LocalRemovalRows.restore(current, removed, LocalPlaylistStore::removalIdentity);
@@ -223,10 +224,10 @@ final class LocalPlaylistStore {
         data.put("tracks", restored); data.remove("localTracks"); data.remove("bundleDir"); data.remove("id"); data.remove("trackCount");
         LibraryFiles.writeJson(new File(directory, "manifest.json"), data);
     }
-    static void removeTrack(File root, String playlistId, JSONObject track) throws Exception {
+    static void removeTrack(File root, String playlistId, JSONObject track) throws IOException, JSONException {
         removeTracks(root, playlistId, java.util.Collections.singletonList(track));
     }
-    static void removeTracks(File root, String playlistId, java.util.List<JSONObject> tracks) throws Exception {
+    static void removeTracks(File root, String playlistId, java.util.List<JSONObject> tracks) throws IOException, JSONException {
         File directory = directory(root, playlistId);
         JSONObject data = load(directory);
         JSONArray original = data.getJSONArray("tracks"), kept = new JSONArray();
@@ -249,7 +250,7 @@ final class LocalPlaylistStore {
         data.put("tracks", kept); data.remove("localTracks"); data.remove("bundleDir"); data.remove("id"); data.remove("trackCount");
         LibraryFiles.writeJson(new File(directory, "manifest.json"), data);
     }
-    static void delete(File root, String playlistId) throws Exception {
+    static void delete(File root, String playlistId) throws IOException {
         File directory = directory(root, playlistId);
         File retired = new File(root, ".removed-" + directory.getName());
         if (!directory.renameTo(retired)) throw new IOException("歌单副本无法移除，请重试");

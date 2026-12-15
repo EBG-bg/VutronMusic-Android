@@ -40,7 +40,7 @@ final class LocalLyricSource {
             if (result == null) continue;
             for (LyricTimeline.Line line : result.original.lines) if (!line.words.isEmpty()) return result;
             if (plain == null) plain = result;
-        } catch (Exception unavailable) { Log.d("VutronLyrics", "Local sidecar unavailable: " + unavailable.getClass().getSimpleName()); }
+        } catch (IOException | org.json.JSONException | RuntimeException unavailable) { Log.d("VutronLyrics", "Local sidecar unavailable: " + unavailable.getClass().getSimpleName()); }
         return plain;
     }
 
@@ -48,7 +48,7 @@ final class LocalLyricSource {
         String source = readableSource(song);
         if (source.isEmpty()) return null;
         try (InputStream input = open(context, source)) { return fromText(embedded(input)); }
-        catch (Exception unavailable) { Log.d("VutronLyrics", "Embedded lyrics unavailable: " + unavailable.getClass().getSimpleName()); return null; }
+        catch (IOException | org.json.JSONException | RuntimeException unavailable) { Log.d("VutronLyrics", "Embedded lyrics unavailable: " + unavailable.getClass().getSimpleName()); return null; }
     }
 
     private static String readableSource(JSONObject song) {
@@ -71,7 +71,7 @@ final class LocalLyricSource {
         return new FileInputStream(source.startsWith("file://") ? new File(Uri.parse(source).getPath()) : new File(source));
     }
 
-    private static String sidecar(Context context, String source, String filename, String extension) throws Exception {
+    private static String sidecar(Context context, String source, String filename, String extension) throws IOException {
         if (!source.startsWith("content://")) {
             File audio = source.startsWith("file://") ? new File(Uri.parse(source).getPath()) : new File(source);
             String wanted = sidecarName(audio.getName(), extension);
@@ -92,7 +92,7 @@ final class LocalLyricSource {
                 DocumentsContract.Path path = DocumentsContract.findDocumentPath(context.getContentResolver(), audio);
                 List<String> ids = path == null ? null : path.getPath();
                 if (ids != null && ids.size() > 1) parent = ids.get(ids.size() - 2);
-            } catch (Exception unsupported) { /* Some providers expose no parent path. */ }
+            } catch (IOException | RuntimeException unsupported) { /* Some providers expose no parent path. */ }
         }
         if (parent.isEmpty() && "com.android.externalstorage.documents".equals(audio.getAuthority())) {
             int slash = document.lastIndexOf('/');

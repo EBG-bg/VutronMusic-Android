@@ -229,10 +229,16 @@ const cacheBatchActions = computed<TrackBatchAction[]>(() => [...onlineBatchActi
 async function runNativeBatch(action:string, tracks:VutronTrack[]):Promise<boolean> {
   if (action === 'next' || action === 'append') return store.queueTracks(tracks,action)
   if (action === 'mixedAdd') {
-    const inputs = await mixedInputsFromTracks(tracks)
-    if (!inputs.length) { store.queueNotice = t('mobile.mixed.noValidItems'); return false }
-    await openAddToMixedPlaylist(inputs)
-    return true
+    try {
+      const inputs = await mixedInputsFromTracks(tracks)
+      if (!inputs.length) { store.queueNotice = t('mobile.mixed.noValidItems'); return false }
+      await openAddToMixedPlaylist(inputs)
+      return true
+    }
+    catch (cause) {
+      store.queueNotice = cause instanceof Error ? cause.message : t('mobile.runtimeText.sourcesReadFailed')
+      return false
+    }
   }
   if (action === 'add') { if(tracks.every(track=>!track.radioProgramId && onlineTrackId(track)>0))store.openAddToOnlinePlaylist(tracks);else store.queueNotice=t('mobile.batch.onlineOnly');return false }
   if (action === 'removeLocal') return libraryManagement.removeLocalTracks(tracks)

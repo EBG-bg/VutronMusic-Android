@@ -198,7 +198,7 @@ final class LocalPlaybackResolver {
         if (!"content".equalsIgnoreCase(uri.getScheme()) && !"file".equalsIgnoreCase(uri.getScheme())) return false;
         try (AssetFileDescriptor descriptor = context.getContentResolver().openAssetFileDescriptor(uri, "r")) {
             return descriptor != null;
-        } catch (Exception inaccessible) {
+        } catch (java.io.IOException | RuntimeException inaccessible) {
             return false;
         }
     }

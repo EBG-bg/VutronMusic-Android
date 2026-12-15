@@ -374,7 +374,7 @@ final class BackupCacheArchive {
             String result = uri.getScheme() + "://" + host + path;
             String query = uri.getRawQuery();
             return query != null && query.matches("param=(?:96|192|320|512)y(?:96|192|320|512)") ? result + "?" + query : result;
-        } catch (Exception invalid) { return ""; }
+        } catch (java.net.URISyntaxException invalid) { return ""; }
     }
 
     private static JSONObject portableAudio(JSONObject value) throws Exception {

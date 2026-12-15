@@ -43,40 +43,38 @@ final class LocalRemovalStore {
         tasks.cancel();
         String group = UUID.randomUUID().toString(); JSONArray before = load(c), records = new JSONArray(before.toString());
         Rollback rollback = new Rollback(c, root, targets);
-        try {
-            Map<String, JSONArray> rawCollections = new HashMap<>(); Map<String, List<JSONObject>> grouped = new LinkedHashMap<>();
-            JSONArray folderIndex = LocalTrackStore.loadFolderIndex(c), selectedIndex = LocalTrackStore.load(c);
-            for (JSONObject target : targets) {
-                String collection = target.optString("localPlaylistId"); JSONObject record = new JSONObject()
-                        .put("id", UUID.randomUUID().toString()).put("group", group).put("track", target).put("removedAt", System.currentTimeMillis());
-                if (collection.startsWith("restored:") || collection.startsWith("bundle:")) {
-                    JSONArray raw = rawCollections.get(collection);
-                    if (raw == null) { raw = collection.startsWith("restored:") ? LibraryBackup.collection(c, collection).getJSONArray("tracks") : LocalPlaylistStore.load(LocalPlaylistStore.directory(root, collection)).getJSONArray("tracks"); rawCollections.put(collection, raw); }
-                    if (collection.startsWith("restored:")) record.put("kind", "restored").put("rows", LocalRemovalRows.capture(raw, row -> target.optString("localEntryKey").equals(row.optString("key")), row -> row.optString("key")));
-                    else { File directory = LocalPlaylistStore.directory(root, collection); record.put("kind", "bundle").put("rows", LocalRemovalRows.capture(raw, row -> LocalPlaylistStore.matchesRemovedTrack(directory, row, target), LocalPlaylistStore::removalIdentity)); }
-                    grouped.computeIfAbsent(collection, ignored -> new ArrayList<>()).add(target);
-                } else {
-                    String key = LocalTrackStore.exclusionKey(target);
-                    record.put("kind", "index").put("rows", new JSONObject().put("folders", LocalRemovalRows.capture(folderIndex, row -> key.equals(LocalTrackStore.exclusionKey(row)), LocalTrackStore::exclusionKey))
-                            .put("selected", LocalRemovalRows.capture(selectedIndex, row -> key.equals(LocalTrackStore.exclusionKey(row)), LocalTrackStore::exclusionKey)));
-                    grouped.computeIfAbsent("index", ignored -> new ArrayList<>()).add(target);
-                }
-                records.put(record);
+        Map<String, JSONArray> rawCollections = new HashMap<>(); Map<String, List<JSONObject>> grouped = new LinkedHashMap<>();
+        JSONArray folderIndex = LocalTrackStore.loadFolderIndex(c), selectedIndex = LocalTrackStore.load(c);
+        for (JSONObject target : targets) {
+            String collection = target.optString("localPlaylistId"); JSONObject record = new JSONObject()
+                    .put("id", UUID.randomUUID().toString()).put("group", group).put("track", target).put("removedAt", System.currentTimeMillis());
+            if (collection.startsWith("restored:") || collection.startsWith("bundle:")) {
+                JSONArray raw = rawCollections.get(collection);
+                if (raw == null) { raw = collection.startsWith("restored:") ? LibraryBackup.collection(c, collection).getJSONArray("tracks") : LocalPlaylistStore.load(LocalPlaylistStore.directory(root, collection)).getJSONArray("tracks"); rawCollections.put(collection, raw); }
+                if (collection.startsWith("restored:")) record.put("kind", "restored").put("rows", LocalRemovalRows.capture(raw, row -> target.optString("localEntryKey").equals(row.optString("key")), row -> row.optString("key")));
+                else { File directory = LocalPlaylistStore.directory(root, collection); record.put("kind", "bundle").put("rows", LocalRemovalRows.capture(raw, row -> LocalPlaylistStore.matchesRemovedTrack(directory, row, target), LocalPlaylistStore::removalIdentity)); }
+                grouped.computeIfAbsent(collection, ignored -> new ArrayList<>()).add(target);
+            } else {
+                String key = LocalTrackStore.exclusionKey(target);
+                record.put("kind", "index").put("rows", new JSONObject().put("folders", LocalRemovalRows.capture(folderIndex, row -> key.equals(LocalTrackStore.exclusionKey(row)), LocalTrackStore::exclusionKey))
+                        .put("selected", LocalRemovalRows.capture(selectedIndex, row -> key.equals(LocalTrackStore.exclusionKey(row)), LocalTrackStore::exclusionKey)));
+                grouped.computeIfAbsent("index", ignored -> new ArrayList<>()).add(target);
             }
-            // Persist the inverse first; interrupted removals are safe to restore and never remove anything later.
-            boolean accepted = commitThenPrepare(() -> {
-                save(c, records);
-                for (Map.Entry<String, List<JSONObject>> entry : grouped.entrySet()) {
-                    String collection = entry.getKey();
-                    if (collection.startsWith("restored:")) { Set<String> removed = new HashSet<>(); for (JSONObject row : entry.getValue()) removed.add(row.getString("localEntryKey")); LibraryBackup.removeEntries(c, collection, removed); }
-                    else if (collection.startsWith("bundle:")) LocalPlaylistStore.removeTracks(root, collection, entry.getValue());
-                    else LocalTrackStore.excludeMany(c, entry.getValue());
-                }
-            }, () -> AndroidPlaybackService.prepareLibraryRemoval(c, row -> keys.contains(LocalLibraryIds.key(row)), stopConfirmed, false).get(10, TimeUnit.SECONDS),
-                () -> { rollback.restore(); save(c, before); });
-            if (!accepted) return new JSObject().put("changed", false).put("requiresStop", true);
-            return new JSObject().put("changed", true).put("removedCount", targets.size()).put("undoToken", group);
-        } catch (Exception error) { throw error; }
+            records.put(record);
+        }
+        // Persist the inverse first; interrupted removals are safe to restore and never remove anything later.
+        boolean accepted = commitThenPrepare(() -> {
+            save(c, records);
+            for (Map.Entry<String, List<JSONObject>> entry : grouped.entrySet()) {
+                String collection = entry.getKey();
+                if (collection.startsWith("restored:")) { Set<String> removed = new HashSet<>(); for (JSONObject row : entry.getValue()) removed.add(row.getString("localEntryKey")); LibraryBackup.removeEntries(c, collection, removed); }
+                else if (collection.startsWith("bundle:")) LocalPlaylistStore.removeTracks(root, collection, entry.getValue());
+                else LocalTrackStore.excludeMany(c, entry.getValue());
+            }
+        }, () -> AndroidPlaybackService.prepareLibraryRemoval(c, row -> keys.contains(LocalLibraryIds.key(row)), stopConfirmed, false).get(10, TimeUnit.SECONDS),
+            () -> { rollback.restore(); save(c, before); });
+        if (!accepted) return new JSObject().put("changed", false).put("requiresStop", true);
+        return new JSObject().put("changed", true).put("removedCount", targets.size()).put("undoToken", group);
     }
     @FunctionalInterface interface Mutation { void run() throws Exception; }
     @FunctionalInterface interface QueuePreparation { boolean run() throws Exception; }

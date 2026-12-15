@@ -238,7 +238,7 @@ final class PluginMedia {
         File file = new File(new File(context.getFilesDir(), "plugin-lyrics-v1"), song.optLong("id") + ".json");
         JSONArray rows = null;
         if (file.isFile() && file.length() <= 1024 * 1024) try { rows = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8)).optJSONArray("lines"); }
-        catch (Exception invalid) { android.util.Log.w("VutronPluginLyrics", "Ignoring an invalid plugin lyric cache"); }
+        catch (IOException | org.json.JSONException invalid) { android.util.Log.w("VutronPluginLyrics", "Ignoring an invalid plugin lyric cache"); }
         boolean installed=false;
         try { installed=AndroidPluginManager.installed(context,song.optString("pluginId")); }
         catch (Exception unavailable) { android.util.Log.w("VutronPluginLyrics","Cannot inspect the installed plugin registry"); }
@@ -276,7 +276,7 @@ final class PluginMedia {
         if (mayLoad && rows.length()>0) try {
             if (!file.getParentFile().isDirectory()) file.getParentFile().mkdirs();
             if (rows.toString().getBytes(StandardCharsets.UTF_8).length<=1024*1024) LibraryFiles.writeJson(file,new JSONObject().put("lines",rows));
-        } catch (Exception unavailable) { android.util.Log.w("VutronPluginLyrics", "Lyrics usable but could not be cached"); }
+        } catch (IOException | org.json.JSONException unavailable) { android.util.Log.w("VutronPluginLyrics", "Lyrics usable but could not be cached"); }
         return new LyricRepository.Lyrics(LyricTimeline.fromPlugin(rows, "lyric"), LyricTimeline.fromPlugin(rows, "tlyric"), true);
     }
 
