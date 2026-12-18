@@ -41,7 +41,7 @@ final class LyricRepository {
     private static final long VALIDATION_AGE_MS = 24 * 60 * 60 * 1000L;
     private static final Set<Long> VALIDATING = new HashSet<>();
     private static final Map<Long, Long> LAST_ATTEMPT = new HashMap<>();
-    private record Request(long id, String session) { }
+    private record Request(long id, String session, String plugin, String providerTrack) { }
     private record Pending(FutureTask<Lyrics> work, BooleanSupplier allowed, boolean prewarm) { }
     private static final Map<Request, Pending> PENDING = new ConcurrentHashMap<>();
 
@@ -116,7 +116,24 @@ final class LyricRepository {
 
     static Lyrics shareLoad(long id, String session, BooleanSupplier allowed, boolean prewarm,
                             Callable<Lyrics> load) throws IOException {
-        Request key = new Request(id, session);
+        return shareLoad(new Request(id, session, "", ""), allowed, prewarm, load);
+    }
+
+    interface PluginLoad { Lyrics load() throws IOException; }
+
+    static Lyrics sharePluginLoad(JSONObject song, PluginLoad load) throws IOException {
+        long id = song.optLong("id");
+        String plugin = song.optString("pluginId"), scope = song.optString("pluginAccountScope");
+        String track = song.optString("pluginTrackId");
+        // An incomplete offline row must not replace a caller with full provider context.
+        if (id <= 0 || plugin.isEmpty() || track.isEmpty() || !scope.matches("[a-f0-9]{64}")
+                || song.optJSONObject("pluginTrack") == null || song.optJSONObject("pluginSourceContext") == null)
+            return load.load();
+        return shareLoad(new Request(id, scope, plugin, track), () -> true, false, load::load);
+    }
+
+    private static Lyrics shareLoad(Request key, BooleanSupplier allowed, boolean prewarm,
+                                    Callable<Lyrics> load) throws IOException {
         Pending candidate = new Pending(new FutureTask<>(load), allowed, prewarm);
         while (true) {
             Pending active = PENDING.putIfAbsent(key, candidate);
@@ -163,7 +180,7 @@ final class LyricRepository {
     static Lyrics loadForTrack(Context context, JSONObject song) throws IOException {
         Lyrics local = LocalLyricSource.load(context, song);
         if (local != null) return local;
-        if (PluginMedia.isPlugin(song)) return PluginMedia.lyrics(context, song);
+        if (PluginMedia.isPlugin(song)) return sharePluginLoad(song, () -> PluginMedia.lyrics(context, song));
         long id = LyricOverlaySettings.remoteLyricId(song);
         return id > 0 ? load(context, id) : new Lyrics(new JSONObject());
     }

@@ -49,6 +49,9 @@ final class LyricOverlaySettings {
     static void translation(Context context, boolean value) { preferences(context).edit().putBoolean("translation", value).apply(); }
     static boolean nextLine(Context context) { return preferences(context).getBoolean("next_line", true); }
     static void nextLine(Context context, boolean value) { preferences(context).edit().putBoolean("next_line", value).apply(); }
+    /** Status chip lyrics stay off until the user opts in. */
+    static boolean liveLyrics(Context context) { return preferences(context).getBoolean("live_lyrics", false); }
+    static void liveLyrics(Context context, boolean value) { preferences(context).edit().putBoolean("live_lyrics", value).apply(); }
     static boolean estimatedWordTiming(Context context) { return preferences(context).getBoolean("estimated_word_timing", false); }
     static void estimatedWordTiming(Context context, boolean value) { preferences(context).edit().putBoolean("estimated_word_timing", value).apply(); }
     /** Legacy resolved flag, retained for older shells and system accessibility changes. */
