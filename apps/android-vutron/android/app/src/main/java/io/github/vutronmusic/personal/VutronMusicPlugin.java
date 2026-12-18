@@ -2175,6 +2175,7 @@ public final class VutronMusicPlugin extends Plugin {
             JSONObject song = lyricOffsetTrack(trackId, call.getObject("track"), currentTrack(getContext()));
             LyricOverlaySettings.lyricOffsetMs(getContext(), song, offset);
             AndroidLyricOverlayService.refreshSettings();
+            AndroidPlaybackService.refreshLiveLyrics();
             call.resolve();
         }
         catch (Exception error) { call.reject(message(error, "歌词延迟保存失败")); }
@@ -2305,6 +2306,7 @@ public final class VutronMusicPlugin extends Plugin {
                 .put("shadowRadius", LyricOverlaySettings.shadowRadius(context))
                 .put("touchPassthroughPriority", LyricOverlaySettings.touchPassthroughPriority(context))
                 .put("liveLyrics", LyricOverlaySettings.liveLyrics(context))
+                .put("liveLyricsSupported", LiveLyricNotification.supported())
                 .put("temporaryHidden", AndroidLyricOverlayService.temporaryHiddenRemainingMs(context) > 0)
                 .put("temporaryHiddenRemainingMs", AndroidLyricOverlayService.temporaryHiddenRemainingMs(context))
                 .put("currentLyricOffsetMs", LyricOverlaySettings.lyricOffsetMs(context, current))
@@ -2330,9 +2332,11 @@ public final class VutronMusicPlugin extends Plugin {
         if (values.has("shadowEnabled")) LyricOverlaySettings.shadowEnabled(context, values.optBoolean("shadowEnabled"));
         if (values.has("shadowRadius")) LyricOverlaySettings.shadowRadius(context, values.optInt("shadowRadius"));
         if (values.has("touchPassthroughPriority")) LyricOverlaySettings.touchPassthroughPriority(context, values.optBoolean("touchPassthroughPriority"));
-        if (values.has("liveLyrics")) LyricOverlaySettings.liveLyrics(context, values.optBoolean("liveLyrics"));
+        if (values.has("liveLyrics") && values.optBoolean("liveLyrics") != LyricOverlaySettings.liveLyrics(context)) {
+            LyricOverlaySettings.liveLyrics(context, values.optBoolean("liveLyrics"));
+            AndroidPlaybackService.refreshLiveLyrics();
+        }
         AndroidLyricOverlayService.refreshSettings();
-        AndroidPlaybackService.refreshLiveLyrics();
     }
 
     @PluginMethod

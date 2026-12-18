@@ -184,6 +184,47 @@ test('unchanged playback speed, pitch and prefetch preserve zero writes and fail
  fail=true;state.update({pitch:1.3});await state.flush();assert.equal(writes,2);assert.equal(state.pending.value,true)
  state.update({pitch:1.3});await state.flush();assert.equal(writes,3);assert.equal(state.pending.value,false)
 })
+test('live lyrics default off and persist independently of the floating overlay', async () => {
+ const native = { enabled: false, permissionGranted: false, motionPreference: 'full', reducedMotion: false }
+ const patches = []
+ const load = loader({
+  getLyricOverlaySettings: async () => ({ ...native }),
+  updateLyricOverlaySettings: async ({ settings }) => {
+   patches.push({ ...settings })
+   Object.assign(native, settings)
+   return { ...native }
+  },
+ })
+ const scope = vue.effectScope()
+ const open = () => scope.run(() => load('stores/domains/shellOverlay.ts').createShellOverlay({
+  playback: vue.ref({}), error: vue.ref(''), t: key => key, formatError: error => error.message, playbackTrackKey: () => '',
+ }))
+ try {
+  const state = open()
+  await state.loadOverlaySettings()
+  assert.equal(state.overlaySettings.value.liveLyrics, false)
+  assert.equal(state.overlaySettings.value.liveLyricsSupported, undefined)
+  Object.assign(native, { liveLyricsSupported: true, liveLyrics: false })
+  await state.loadOverlaySettings()
+  assert.equal(state.overlaySettings.value.liveLyricsSupported, true)
+  await state.updateOverlayField('liveLyrics', true)
+  await state.updateOverlayField('liveLyrics', true)
+  assert.equal(state.overlayEnabled.value, false)
+  assert.deepEqual(patches, [{ liveLyrics: true }])
+
+  const restored = open()
+  await restored.loadOverlaySettings()
+  assert.equal(restored.overlaySettings.value.liveLyrics, true)
+  assert.equal(restored.overlayEnabled.value, false)
+  Object.assign(native, { enabled: true, permissionGranted: true })
+  await restored.loadOverlaySettings()
+  await restored.updateOverlayField('liveLyrics', false)
+  await restored.loadOverlaySettings()
+  assert.equal(restored.overlayEnabled.value, true)
+  assert.equal(restored.overlaySettings.value.liveLyrics, false)
+  assert.deepEqual(patches, [{ liveLyrics: true }, { liveLyrics: false }])
+ } finally { scope.stop() }
+})
 test('overlay motionPreference pairs atomically with computed reducedMotion and skips duplicate writes',async()=>{
  const patches=[]
  const plugin={

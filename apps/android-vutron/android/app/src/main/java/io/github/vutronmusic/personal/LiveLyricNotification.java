@@ -14,8 +14,8 @@ import android.util.Log;
 
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.lang.reflect.Method;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
@@ -31,174 +31,190 @@ final class LiveLyricNotification {
     private static final String TAG = "VutronLiveLyrics";
     private static final String CHANNEL = "vutron_android_live_lyrics";
     private static final int NOTIFICATION_ID = 1202;
-    /** The chip shows one short line; finer ticks only cost a binder call per change. */
-    private static final long TICK_MS = 200L;
-    private static final long MIN_POST_MS = 450L;
+    private static final long TICK_MS = 500L;
+    // Expire the standalone notification if the process is killed without onDestroy.
+    private static final long TIMEOUT_MS = 30_000L;
+    private static final long RENEW_MS = 20_000L;
     private static final int PROMOTED_SDK = 36;
-    /** Public extra key for promoted ongoing notifications; the setter itself needs API 36. */
+    // Short critical text is available on API 36. The request extra and POST_PROMOTED_NOTIFICATIONS
+    // are public in 36.1. Without promotion this still posts a regular ongoing notification.
     private static final String EXTRA_REQUEST_PROMOTED = "android.requestPromotedOngoing";
     private static final Method SHORT_CRITICAL_TEXT = resolveShortCriticalText();
 
     private final Context context;
     private final Position position;
-    private final NotificationManager notifications;
+    private NotificationManager notifications;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final ExecutorService lyricWorker = Executors.newSingleThreadExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "VutronLiveLyrics"); thread.setPriority(Thread.MIN_PRIORITY); return thread;
-    });
-    private LyricRepository.Lyrics lyrics;
-    private String songIdentity = "";
+    private final LiveLyricLoader loader = new LiveLyricLoader(Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "VutronLiveLyrics");
+        thread.setPriority(Thread.MIN_PRIORITY);
+        return thread;
+    }), handler::post, SystemClock::elapsedRealtime);
     private String artist = "";
-    private long lyricGeneration;
     private long lyricOffset;
-    private String chip = "";
-    private String lineTitle = "";
+    private Cursor cursor;
+    private Frame posted;
     private long postedAt;
-    private boolean attached;
-    private boolean ticking;
-    private boolean posted;
     private boolean released;
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            ticking = false;
-            if (released || !attached) return;
-            render();
-            if (released || !attached) return;
-            ticking = true;
-            handler.postDelayed(this, TICK_MS);
+            if (cursor == null || released) return;
+            try {
+                render();
+            } catch (RuntimeException unavailable) {
+                Log.w(TAG, "Cannot update the lyric notification: " + unavailable.getClass().getSimpleName());
+                stopRendering();
+            }
+            if (cursor != null) handler.postDelayed(this, TICK_MS);
         }
     };
+
+    static boolean supported() { return Build.VERSION.SDK_INT >= PROMOTED_SDK; }
 
     LiveLyricNotification(Context context, Position position) {
         this.context = context.getApplicationContext();
         this.position = position;
-        notifications = this.context.getSystemService(NotificationManager.class);
     }
 
-    /** Called on every playback publication; a no-op while the feature is off. */
-    void onPlaybackChanged(boolean playing, long trackId, JSONObject song, String artist) {
-        if (released || Build.VERSION.SDK_INT < PROMOTED_SDK) return;
-        if (!playing || !LyricOverlaySettings.liveLyrics(context)) { detach(); return; }
+    /** Playback checkpoints also let a restored permission or a failed lookup recover without a timer. */
+    void onPlaybackChanged(boolean playing, JSONObject song, String artist) {
+        if (released) return;
+        if (!LyricOverlaySettings.liveLyrics(context)) song = null;
+        boolean active = playing && song != null && canNotify();
+        boolean changed = loader.select(song, active);
+        if (!active || changed) stopRendering();
+        if (!active) return;
         this.artist = artist == null ? "" : artist;
-        String identity = trackId + "|" + LyricOverlaySettings.trackIdentity(song)
-                + "|" + LyricOverlaySettings.remoteLyricId(song);
-        if (!identity.equals(songIdentity)) {
-            songIdentity = identity;
-            loadLyrics(song);
-        }
-        attached = true;
-        if (!ticking) { ticking = true; handler.post(tick); }
+        long offset = LyricOverlaySettings.lyricOffsetMs(context, song);
+        boolean adjusted = offset != lyricOffset;
+        lyricOffset = offset;
+        loader.loadIfNeeded(this::load, () -> {
+            if (canNotify()) startRendering();
+        });
+        if (loader.timeline() != null && !loader.timeline().lines.isEmpty() && (cursor == null || adjusted))
+            startRendering();
     }
 
-    /** Stops reporting and removes the chip without forgetting the loaded lyrics. */
+    private LyricTimeline load(JSONObject song) {
+        try {
+            return LyricRepository.loadForTrack(context, song).original;
+        } catch (IOException | RuntimeException unavailable) {
+            Log.w(TAG, "Lyrics unavailable for the status chip: " + unavailable.getClass().getSimpleName());
+            return null;
+        }
+    }
+
     void release() {
         released = true;
-        lyricGeneration++;
-        attached = false;
-        ticking = false;
-        handler.removeCallbacks(tick);
-        cancelPosted();
-        lyricWorker.shutdownNow();
+        loader.close();
+        stopRendering();
     }
 
-    private void detach() {
-        attached = false;
-        ticking = false;
-        handler.removeCallbacks(tick);
-        cancelPosted();
+    private void startRendering() {
+        if (cursor == null) cursor = new Cursor(loader.timeline());
+        else handler.removeCallbacks(tick);
+        handler.post(tick);
     }
 
-    private void loadLyrics(JSONObject song) {
-        lyrics = null;
+    private void stopRendering() {
+        if (cursor != null) handler.removeCallbacks(tick);
+        cursor = null;
         cancelPosted();
-        lyricOffset = LyricOverlaySettings.lyricOffsetMs(context, song);
-        long token = ++lyricGeneration;
-        lyricWorker.execute(() -> {
-            try {
-                LyricRepository.Lyrics loaded = LyricRepository.loadForTrack(context, song);
-                handler.post(() -> { if (!released && token == lyricGeneration) lyrics = loaded; });
-            } catch (Exception unavailable) {
-                Log.w(TAG, "Lyrics unavailable for the status chip: " + unavailable.getClass().getSimpleName());
-            }
-        });
     }
 
     private void render() {
-        LyricRepository.Lyrics current = lyrics;
-        if (current == null || current.original.lines.isEmpty()) return;
-        final long elapsed;
-        try { elapsed = position.positionMs(); } catch (RuntimeException expired) { return; }
-        long lyricTime = LyricTimeline.adjustedTime(elapsed, lyricOffset);
-        int index = current.original.indexAt(lyricTime);
-        if (index < 0) { cancelPosted(); return; }
-        LyricTimeline.Line line = current.original.lines.get(index);
-        String text = line.text.trim();
-        if (text.isEmpty()) { cancelPosted(); return; }
-        long lineEnd = line.duration > 0 ? line.time + line.duration
-                : index + 1 < current.original.lines.size() ? current.original.lines.get(index + 1).time
-                : line.time + 3000;
-        if (lineEnd <= line.time) lineEnd = line.time + 3000;
-        String window = LiveLyricChip.window(line.text,
-                (int) Math.floor(line.highlightedCharacters(lyricTime, lineEnd)));
-        if (window.isEmpty()) { cancelPosted(); return; }
-        long now = SystemClock.elapsedRealtime();
-        if (posted && window.equals(chip) && text.equals(lineTitle)) return;
-        if (posted && now - postedAt < MIN_POST_MS) return;
-        post(text, nextLineText(current, index), window);
+        Frame frame = cursor.at(position.positionMs(), lyricOffset, artist);
+        if (frame == null) { cancelPosted(); return; }
+        if (!frame.due(posted, SystemClock.elapsedRealtime() - postedAt)) return;
+        post(frame);
     }
 
-    private static String nextLineText(LyricRepository.Lyrics lyrics, int index) {
-        for (int next = index + 1; next < lyrics.original.lines.size(); next++) {
-            String text = lyrics.original.lines.get(next).text.trim();
-            if (!text.isEmpty()) return text;
+    record Frame(String title, String detail, String window) {
+        boolean due(Frame previous, long age) {
+            return previous == null || age >= (equals(previous) ? RENEW_MS : TICK_MS);
         }
-        return "";
     }
 
-    private void post(String title, String next, String window) {
-        ensureChannel();
+    /** Cache grapheme boundaries and the following lyric only for the line under the playhead. */
+    static final class Cursor {
+        private final LyricTimeline timeline;
+        private int current = -1;
+        private LiveLyricChip chip;
+        private String title, next;
+        private long lineEnd;
+
+        Cursor(LyricTimeline timeline) { this.timeline = timeline; }
+
+        Frame at(long elapsed, long offset, String artist) {
+            long lyricTime = LyricTimeline.adjustedTime(elapsed, offset);
+            int index = timeline.indexAt(lyricTime);
+            if (index < 0) return null;
+            LyricTimeline.Line line = timeline.lines.get(index);
+            if (index != current) {
+                current = index;
+                chip = new LiveLyricChip(line.text);
+                title = line.text.trim();
+                lineEnd = index + 1 < timeline.lines.size() ? timeline.lines.get(index + 1).time : line.time + 3000;
+                next = "";
+                for (int i = index + 1; i < timeline.lines.size(); i++) {
+                    next = timeline.lines.get(i).text.trim();
+                    if (!next.isEmpty()) break;
+                }
+            }
+            if (title.isEmpty()) return null;
+            String window = chip.window((int) line.highlightedCharacters(lyricTime, lineEnd));
+            return window.isEmpty() ? null : new Frame(title, next.isEmpty() ? artist : next, window);
+        }
+    }
+
+    private void post(Frame frame) {
         Notification.Builder builder = new Notification.Builder(context, CHANNEL);
         // Monochrome silhouette derived from the launcher icon; platforms tint the alpha mask.
         builder.setSmallIcon(R.drawable.ic_stat_vutron)
-                .setContentTitle(title)
-                .setContentText(next.isEmpty() ? artist : next)
+                .setContentTitle(frame.title)
+                .setContentText(frame.detail)
                 .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
+                .setTimeoutAfter(TIMEOUT_MS)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setCategory(Notification.CATEGORY_STATUS)
                 .setContentIntent(openApp());
-        setShortCriticalText(builder, window);
+        setShortCriticalText(builder, frame.window);
+        Notification notification = builder.build();
+        // The promoted-ongoing request travels as a plain extra; the platform reads it on enqueue.
+        notification.extras.putBoolean(EXTRA_REQUEST_PROMOTED, true);
+        notifications.notify(NOTIFICATION_ID, notification);
+        posted = frame;
+        postedAt = SystemClock.elapsedRealtime();
+    }
+
+    private boolean canNotify() {
         try {
-            Notification notification = builder.build();
-            // The promoted-ongoing request travels as a plain extra; the platform reads it on enqueue.
-            notification.extras.putBoolean(EXTRA_REQUEST_PROMOTED, true);
-            notifications.notify(NOTIFICATION_ID, notification);
-            posted = true;
-            postedAt = SystemClock.elapsedRealtime();
-            chip = window;
-            lineTitle = title;
+            if (notifications == null) notifications = context.getSystemService(NotificationManager.class);
+            if (notifications == null || !notifications.areNotificationsEnabled()) return false;
+            NotificationChannel channel = notifications.getNotificationChannel(CHANNEL);
+            if (channel == null) {
+                channel = new NotificationChannel(CHANNEL,
+                        BuildConfig.APP_DISPLAY_NAME + " 实况歌词", NotificationManager.IMPORTANCE_LOW);
+                channel.setDescription("播放时在状态栏胶囊显示当前歌词");
+                channel.setShowBadge(false);
+                channel.enableVibration(false);
+                channel.setSound(null, null);
+                notifications.createNotificationChannel(channel);
+                channel = notifications.getNotificationChannel(CHANNEL);
+            }
+            return channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
         } catch (RuntimeException unavailable) {
-            Log.w(TAG, "The status chip notification was rejected");
+            Log.w(TAG, "Cannot check the lyric channel: " + unavailable.getClass().getSimpleName());
+            return false;
         }
     }
 
-    private void ensureChannel() {
-        if (notifications.getNotificationChannel(CHANNEL) != null) return;
-        NotificationChannel channel = new NotificationChannel(CHANNEL,
-                BuildConfig.APP_DISPLAY_NAME + " 实况歌词", NotificationManager.IMPORTANCE_LOW);
-        channel.setDescription("播放时在状态栏胶囊显示当前歌词");
-        channel.setShowBadge(false);
-        channel.enableVibration(false);
-        channel.setSound(null, null);
-        notifications.createNotificationChannel(channel);
-    }
-
     private void cancelPosted() {
-        if (!posted) return;
-        posted = false;
-        chip = "";
-        lineTitle = "";
-        try { notifications.cancel(NOTIFICATION_ID); } catch (RuntimeException ignored) { }
+        if (posted == null) return;
+        posted = null;
+        try { notifications.cancel(NOTIFICATION_ID); }
+        catch (RuntimeException unavailable) { Log.w(TAG, "Cannot cancel the lyric notification"); }
     }
 
     private PendingIntent openApp() {
@@ -211,7 +227,7 @@ final class LiveLyricNotification {
     private static Method resolveShortCriticalText() {
         if (Build.VERSION.SDK_INT < PROMOTED_SDK) return null;
         try { return Notification.Builder.class.getMethod("setShortCriticalText", String.class); }
-        catch (NoSuchMethodException unavailable) {
+        catch (NoSuchMethodException | SecurityException unavailable) {
             Log.w(TAG, "This build has no status chip text API");
             return null;
         }

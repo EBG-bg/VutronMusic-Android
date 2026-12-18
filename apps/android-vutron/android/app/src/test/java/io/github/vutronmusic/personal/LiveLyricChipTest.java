@@ -24,6 +24,15 @@ public class LiveLyricChipTest {
         assertEquals("五六七八九十", LiveLyricChip.window(LONG_LINE, 5));
     }
 
+    @Test public void oneLineCanBeQueriedRepeatedlyAcrossPlaybackAndSeeking() {
+        LiveLyricChip chip = new LiveLyricChip(LONG_LINE);
+        assertEquals("一二三四五六", chip.window(0));
+        assertEquals("四五六七八九", chip.window(3));
+        assertEquals("五六七八九十", chip.window(LONG_LINE.length()));
+        assertEquals("二三四五六七", chip.window(1));
+        assertEquals("一二三四五六", chip.window(0));
+    }
+
     @Test public void theEndOfALineKeepsTheChipFilled() {
         for (int sung = 4; sung < LONG_LINE.length(); sung++) {
             String chip = LiveLyricChip.window(LONG_LINE, sung);
@@ -41,6 +50,41 @@ public class LiveLyricChipTest {
     @Test public void aSingleWideWordIsCutToTheChipBudget() {
         assertEquals("abcdefghijkl", LiveLyricChip.window("abcdefghijklmnop", 0));
         assertEquals(12, LiveLyricChip.width(LiveLyricChip.window("abcdefghijklmnop", 0)));
+    }
+
+    @Test public void longWordsFollowTheSungPositionAndHoldTheirEnding() {
+        String word = "abcdefghijklmnop";
+        assertEquals("cdefghijklmn", LiveLyricChip.window(word, 2));
+        assertEquals("efghijklmnop", LiveLyricChip.window(word, word.length()));
+        assertEquals("ijkl", LiveLyricChip.window("hi " + word + " bye", 11, 4));
+    }
+
+    @Test public void combiningMarksBelongToTheirBaseEvenAtBothWindowEdges() {
+        String word = "a\u0301bc\u0301de";
+        assertEquals(5, LiveLyricChip.width(word));
+        assertEquals("a\u0301b", LiveLyricChip.window(word, 1, 2));
+        assertEquals("bc\u0301", LiveLyricChip.window(word, 2, 2));
+        assertEquals("c\u0301d", LiveLyricChip.window(word, 4, 2));
+    }
+
+    @Test public void joinedEmojiFlagsAndModifiersOccupyOneWideCellEach() {
+        for (String glyph : new String[]{"👩‍👩‍👧‍👦", "👍🏽", "🇨🇳", "❤️", "1️⃣"}) {
+            assertEquals(2, LiveLyricChip.width(glyph));
+            String line = "春" + glyph + "风";
+            for (int sung = 1; sung <= glyph.length(); sung++)
+                assertEquals(glyph, LiveLyricChip.window(line, sung, 2));
+            assertEquals("春" + glyph, LiveLyricChip.window(line, 0, 4));
+            assertEquals(glyph + "风", LiveLyricChip.window(line, line.length(), 4));
+        }
+    }
+
+    @Test public void mixedScriptsKeepWholeShortWordsAndCountOnlyVisibleSpaces() {
+        assertEquals("春", LiveLyricChip.window("春hello风", 0, 5));
+        assertEquals("hello", LiveLyricChip.window("春hello风", 3, 5));
+        assertEquals("hello风", LiveLyricChip.window("春hello风", 7, 7));
+        assertEquals("a bc", LiveLyricChip.window("a bc def", 0, 4));
+        assertEquals("bc def", LiveLyricChip.window("a bc def", 7, 6));
+        assertEquals("二三", LiveLyricChip.window("  一二三四  ", 3, 4));
     }
 
     @Test public void combinedEmojiAreNeverSplit() {

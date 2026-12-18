@@ -140,7 +140,8 @@ export interface VutronLyricOverlaySettings {
   motionPreference?: 'full' | 'system' | 'reduced'
   shadowRadius: number
   touchPassthroughPriority: boolean
-  /** Android 16+ live update chip mirroring the current lyric; off until the user enables it. */
+  /** Android 16+ lyric notifications. Older bridges omit the capability flag. */
+  liveLyricsSupported?: boolean
   liveLyrics?: boolean
   permissionGranted?: boolean
   currentLyricOffsetMs?: number

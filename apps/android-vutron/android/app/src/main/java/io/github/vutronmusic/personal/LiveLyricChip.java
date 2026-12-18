@@ -1,39 +1,95 @@
 package io.github.vutronmusic.personal;
 
+import java.util.Collections;
+import java.util.List;
+
 /** Fits the current lyric line into the narrow Android 16 status chip by advancing a word window. */
 final class LiveLyricChip {
     /** Chip budget in half-width units; a full-width character costs two. */
     static final int WIDTH = 12;
 
-    private LiveLyricChip() { }
+    private final String text;
+    private final List<Integer> ends;
+    private final int[] columns;
+
+    LiveLyricChip(String text) {
+        this.text = text;
+        ends = LyricTimeline.graphemeEnds(text);
+        columns = new int[ends.size() + 1];
+        for (int i = 0; i < ends.size(); i++)
+            columns[i + 1] = columns[i] + graphemeWidth(offset(i), ends.get(i));
+    }
+
+    /** Reuse the same line's grapheme boundaries and widths as the playback position changes. */
+    String window(int sungCharacters) { return slice(sungCharacters, WIDTH); }
 
     static String window(String line, int sungCharacters) { return window(line, sungCharacters, WIDTH); }
 
-    /** Returns the part of the line around the already sung position that fits the chip budget. */
+    /** Keep the original UTF-16 positions from the lyric clock, including any leading spaces. */
     static String window(String line, int sungCharacters, int budget) {
-        String text = line == null ? "" : line.trim();
-        if (text.isEmpty() || budget <= 0) return "";
-        if (width(text, 0, text.length()) <= budget) return text;
-        int sung = Math.max(0, Math.min(sungCharacters, text.length() - 1));
-        int start = tokenStart(text, sung);
-        int end = fillEnd(text, start, budget);
-        // Near the end of a line the forward window would shrink to a character or two;
-        // keep the chip readable by showing the closing phrase instead.
-        if (end >= text.length()) start = backfillStart(text, end, budget);
-        return text.substring(start, end).trim();
+        if (line == null || line.isEmpty() || budget <= 0) return "";
+        return new LiveLyricChip(line).slice(sungCharacters, budget);
     }
 
-    /** Display width in half-width units; only used to decide how much text the chip can hold. */
-    static int width(CharSequence text) { return width(text, 0, text.length()); }
+    private String slice(int sung, int budget) {
+        int first = 0, last = ends.size();
+        while (first < last && space(first)) first++;
+        while (last > first && space(last - 1)) last--;
+        if (columns[last] - columns[first] <= budget) return text.substring(offset(first), offset(last));
 
-    private static int width(CharSequence text, int from, int to) {
-        int total = 0;
-        for (int offset = from; offset < to; ) {
-            int point = Character.codePointAt(text, offset);
-            total += wide(point) ? 2 : 1;
+        int found = Collections.binarySearch(ends, sung);
+        int current = Math.max(first, Math.min(last - 1, found >= 0 ? found + 1 : -found - 1));
+        while (current > first && space(current)) current--;
+
+        int start = current, end = current + 1;
+        while (start > first && insideWord(start)) start--;
+        while (end < last && insideWord(end)) end++;
+        if (columns[end] - columns[start] > budget) {
+            // Only a long narrow word may be split. Even a tiny budget keeps a wide glyph intact.
+            start = Math.min(current, end - budget);
+            return text.substring(offset(start), offset(start + budget));
+        }
+
+        // Fill forward, then discard any partial word. At the end, backfill the closing phrase.
+        while (end < last && columns[end + 1] - columns[start] <= budget) end++;
+        if (end < last) {
+            while (insideWord(end)) end--;
+            while (space(end - 1)) end--;
+        } else {
+            while (start > first && columns[end] - columns[start - 1] <= budget) start--;
+            while (start > first && insideWord(start)) start++;
+            while (space(start)) start++;
+        }
+        return text.substring(offset(start), offset(end));
+    }
+
+    private int offset(int index) { return index == 0 ? 0 : ends.get(index - 1); }
+
+    /** A word continues only between two non-space graphemes that each take one column. */
+    private boolean insideWord(int boundary) {
+        return columns[boundary + 1] - columns[boundary - 1] == 2
+                && !space(boundary - 1) && !space(boundary);
+    }
+
+    private boolean space(int index) {
+        int point = text.codePointAt(offset(index));
+        return Character.isWhitespace(point) || Character.isSpaceChar(point) || point == 0xfeff;
+    }
+
+    /** Display width in half-width units, counted once per visible grapheme. */
+    static int width(CharSequence text) {
+        LiveLyricChip line = new LiveLyricChip(text.toString());
+        return line.columns[line.ends.size()];
+    }
+
+    private int graphemeWidth(int start, int end) {
+        for (int offset = start; offset < end; ) {
+            int point = text.codePointAt(offset);
+            if (wide(point) || point >= 0x1f1e6 && point <= 0x1f1ff || point == 0xfe0f || point == 0x20e3)
+                return 2;
             offset += Character.charCount(point);
         }
-        return total;
+        return 1;
     }
 
     /** East Asian wide and emoji characters take two columns in the status bar. */
@@ -47,85 +103,5 @@ final class LiveLyricChip {
                 || point >= 0xffe0 && point <= 0xffe6
                 || point >= 0x1f300 && point <= 0x1faff
                 || point >= 0x20000 && point <= 0x3fffd);
-    }
-
-    /** Start of the word, character or combined grapheme that contains the sung position. */
-    private static int tokenStart(String text, int position) {
-        for (int start = 0; start < text.length(); ) {
-            int end = tokenEnd(text, start);
-            if (position < end) return start;
-            start = end;
-        }
-        return text.length() - 1;
-    }
-
-    /** Wide characters and combined graphemes stand alone; half-width words stay together. */
-    private static int tokenEnd(String text, int start) {
-        int offset = start + Character.charCount(Character.codePointAt(text, start));
-        while (offset < text.length()) {
-            int point = Character.codePointAt(text, offset);
-            int type = Character.getType(point);
-            boolean combined = type == Character.NON_SPACING_MARK || type == Character.COMBINING_SPACING_MARK
-                    || type == Character.ENCLOSING_MARK || point == 0x200d
-                    || point >= 0xfe00 && point <= 0xfe0f || point >= 0x1f3fb && point <= 0x1f3ff;
-            if (!combined && (wide(point) || space(point))) break;
-            offset += Character.charCount(point);
-        }
-        while (offset < text.length() && space(Character.codePointAt(text, offset)))
-            offset += Character.charCount(Character.codePointAt(text, offset));
-        return offset;
-    }
-
-    private static int fillEnd(String text, int start, int budget) {
-        int end = start, used = 0, offset = start;
-        while (offset < text.length()) {
-            int stop = tokenEnd(text, offset);
-            int tokenWidth = width(text, offset, stop);
-            if (used + tokenWidth > budget) break;
-            used += tokenWidth;
-            offset = stop;
-            end = stop;
-        }
-        return end > start ? end : hardCut(text, start, budget);
-    }
-
-    /** Walks back over whole tokens so the closing phrase fills the chip. */
-    private static int backfillStart(String text, int end, int budget) {
-        int start = end, used = 0;
-        while (start > 0) {
-            int previous = previousTokenStart(text, start);
-            int tokenWidth = width(text, previous, start);
-            if (used + tokenWidth > budget) break;
-            used += tokenWidth;
-            start = previous;
-        }
-        return start;
-    }
-
-    private static int previousTokenStart(String text, int end) {
-        for (int offset = 0; offset < end; ) {
-            int stop = tokenEnd(text, offset);
-            if (stop >= end) return offset;
-            offset = stop;
-        }
-        return 0;
-    }
-
-    /** A single word wider than the whole chip still shows its own characters. */
-    private static int hardCut(String text, int start, int budget) {
-        int end = start, used = 0;
-        while (end < text.length()) {
-            int point = Character.codePointAt(text, end);
-            int step = wide(point) ? 2 : 1;
-            if (used + step > budget) break;
-            used += step;
-            end += Character.charCount(point);
-        }
-        if (end > start) return end;
-        return start + Character.charCount(Character.codePointAt(text, start));
-    }
-
-    private static boolean space(int point) {
-        return Character.isWhitespace(point) || Character.isSpaceChar(point) || point == 0xfeff;
     }
 }
