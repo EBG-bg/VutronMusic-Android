@@ -24,11 +24,12 @@ export function createNavigationGuard(ask: (question: ActionQuestion) => Promise
     for (const draft of drafts) if (draft.cancelInteraction?.()) return true
     return false
   }
+  function dirtyDraft() { return [...drafts].find(item => item.dirty()) }
   function intercept(action: () => unknown): boolean {
     if (continuing) return false
     if (pending.value) return true
     cancelInteraction()
-    const draft = [...drafts].find(item => item.dirty())
+    const draft = dirtyDraft()
     if (!draft) return false
     pending.value = (async () => {
       if (draft.saveOnLeave && await draft.save()) {
@@ -52,7 +53,7 @@ export function createNavigationGuard(ask: (question: ActionQuestion) => Promise
     return true
   }
   function run(action: () => unknown) { if (!intercept(action)) action() }
-  return { register, pending, cancelInteraction, intercept, run }
+  return { register, pending, cancelInteraction, dirtyDraft, intercept, run }
 }
 
 export const appNavigation = createNavigationGuard()

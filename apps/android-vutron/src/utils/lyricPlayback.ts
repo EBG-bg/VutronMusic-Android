@@ -94,11 +94,15 @@ export function lyricDisplayEnd(lines: LyricLine[], index: number, duration = 0)
 
 export function lyricDisplayLines(lines: LyricLine[], estimate: boolean, duration = 0): LyricLine[] {
   if (!estimate) return lines
-  return lines.map((line, index) => {
-    if (line.words.length || !line.text) return line
-    const end = lyricDisplayEnd(lines, index, duration)
-    return { ...line, end, words: estimatedLyricWords(line, end) }
-  })
+  return lines.map((_, index) => lyricDisplayLine(lines, index, estimate, duration)!)
+}
+
+/** Build an estimated word timeline only for a row that is currently displayed with word timing. */
+export function lyricDisplayLine(lines: LyricLine[], index: number, estimate: boolean, duration = 0): LyricLine | undefined {
+  const line = lines[index]
+  if (!line || !estimate || line.words.length || !line.text) return line
+  const end = lyricDisplayEnd(lines, index, duration)
+  return { ...line, end, words: estimatedLyricWords(line, end) }
 }
 
 export function lyricSeekPosition(line: LyricLine, offsetMs: number, duration = 0, loop?: LyricPlaybackAnchor['loop']): number {

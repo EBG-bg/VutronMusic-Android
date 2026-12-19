@@ -133,6 +133,7 @@ except Exception as error:
 for filename, url in {
     'YesPlayMusic-MIT.txt': 'https://raw.githubusercontent.com/qier222/YesPlayMusic/master/LICENSE',
     'Apache-2.0.txt': 'https://www.apache.org/licenses/LICENSE-2.0.txt',
+    'MPL-2.0.txt': 'https://www.mozilla.org/media/MPL/2.0/index.815ca599c9df.txt',
     'Kotlin-APACHE-2.0.txt': 'https://raw.githubusercontent.com/JetBrains/kotlin/v1.9.25/license/LICENSE.txt',
     'Kotlin-NOTICE.txt': 'https://raw.githubusercontent.com/JetBrains/kotlin/v1.9.25/license/NOTICE.txt',
     'Kotlinx-Coroutines-APACHE-2.0.txt': 'https://raw.githubusercontent.com/Kotlin/kotlinx.coroutines/1.6.4/LICENSE.txt',
@@ -144,8 +145,10 @@ for filename, url in {
     destination = LICENSES / filename
     try:
         content = urllib.request.urlopen(url, timeout=25).read()
+        if filename == 'MPL-2.0.txt':
+            content = re.sub(rb'[ \t]+(?=\r?\n)', b'', content)
         destination.write_bytes(content)
-        license_sources.append({'file': relative(destination), 'source': url, 'retrieved': '2026-10-26'})
+        license_sources.append({'file': relative(destination), 'source': url, 'retrieved': '2026-12-19' if filename == 'MPL-2.0.txt' else '2026-10-26'})
     except Exception as error:
         if not destination.is_file():
             missing.append({'name': filename, 'reason': 'Official license fetch failed: ' + type(error).__name__, 'source': url})
@@ -206,6 +209,10 @@ for entry in entries:
     if entry.get('name') == 'com.google.zxing:core':
         entry['licenseFiles'] = ['legal/licenses/ZXing-APACHE-2.0.txt', 'legal/licenses/ZXing-NOTICE.txt']
         entry['licenseMapping'] = 'ZXing core POM source header and canonical tagged repository license/notice.'
+    if entry.get('name') == 'com.squareup.okhttp3:okhttp':
+        entry['licenseFiles'] = ['legal/licenses/Apache-2.0.txt', 'legal/licenses/MPL-2.0.txt',
+                                 'legal/licenses/maven/com.squareup.okhttp3.okhttp-4.12.0/okhttp3__internal__publicsuffix__NOTICE']
+        entry['licenseMapping'] = 'OkHttp is Apache-2.0. Its Public Suffix List data carries a separate MPL-2.0 notice in the runtime JAR.'
     if entry.get('name') == 'org.apache.cordova:framework':
         entry['licenseFiles'] = ['legal/licenses/Cordova-Android-APACHE-2.0.txt', 'legal/licenses/Cordova-Android-NOTICE.txt']
     if entry.get('name', '').startswith('org.jetbrains.kotlin:'):

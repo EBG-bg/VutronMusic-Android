@@ -11,7 +11,7 @@ themeStyle.dataset.vutronOriginalTheme = 'true'
 themeStyle.textContent = originalThemeBlocks.join('\n')
 document.head.append(themeStyle)
 
-// Exact presets from src/renderer/store/settings.ts; cyan matches the user's desktop.
+// Exact presets and first-run default from the upstream settings store.
 export const accentPresets = [
   { name: 'blue', label: '蓝色', color: '#335eea' },
   { name: 'purple', label: '紫色', color: '#8854d0' },
@@ -22,7 +22,7 @@ export type Appearance = 'auto' | 'light' | 'dark'
 const storedAppearance = localStorage.getItem('vutron:appearance')
 const storedAccent = localStorage.getItem('vutron:accent')
 export const appearance = ref<Appearance>(storedAppearance === 'light' || storedAppearance === 'dark' ? storedAppearance : 'auto')
-export const accent = ref(storedAccent && /^#[0-9a-f]{6}$/i.test(storedAccent) ? storedAccent : '#1db9b5')
+export const accent = ref(storedAccent && /^#[0-9a-f]{6}$/i.test(storedAccent) ? storedAccent : '#335eea')
 const media = window.matchMedia('(prefers-color-scheme: dark)')
 const systemDark = ref(media.matches)
 media.addEventListener('change', event => { systemDark.value = event.matches })

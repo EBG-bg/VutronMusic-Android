@@ -294,6 +294,7 @@ final class LibraryBackup {
         allowed.put("vutron:timer-preset", "(?:[1-9][0-9]{0,3}|1[0-7][0-9]{3}|18000)");
         allowed.put("vutron:sleep-ending", "pause|track|playlist");
         allowed.put("vutron:floating-navigation", "true|false");
+        allowed.put("vutron:seamless-navigation-scrub", "true|false");
         allowed.put("vutron:sleep-mode", "duration|track|count");
         allowed.put("vutron:sleep-track-count", "(?:[1-9]|[1-9][0-9]|100)");
         allowed.put("vutron:sleep-fade-seconds", "0|5|15|30");
@@ -462,7 +463,6 @@ final class LibraryBackup {
     }
     static JSONObject restore(Context c, JSONObject input, PortableAccounts.RestorePlan accounts) throws Exception {
         RestorePlan plan = planRestore(load(c), input);
-        long originalArtworkCapacity = ArtworkCache.capacityMiB(c);
         JSONObject receipt = BackupRestoreTransaction.run(transaction -> {
             java.util.concurrent.Callable<JSONObject> publishLibrary = () -> {
                 synchronized (PluginSourceRegistry.LOCK) {
@@ -479,13 +479,7 @@ final class LibraryBackup {
             return accounts == null ? publishLibrary.call() : accounts.apply(transaction, publishLibrary);
         });
         JSONObject audioSettings = plan.safe.getJSONObject("settings").getJSONObject("audio_cache_settings");
-        JSONObject artworkSettings = plan.safe.getJSONObject("settings").getJSONObject("artwork_cache_settings");
         if (audioSettings.has("capacity_mib")) AudioCache.reloadRestoredCapacity(c);
-        if (artworkSettings.has("capacity_mib")) {
-            long restoredArtworkCapacity = artworkSettings.getLong("capacity_mib");
-            if (restoredArtworkCapacity < originalArtworkCapacity)
-                ArtworkCache.trimRestoredCapacity(c, restoredArtworkCapacity);
-        }
         AndroidLyricOverlayService.refreshSettings();
         AndroidPlaybackService.refreshLiveLyrics();
         AndroidPlaybackService.onVolumeSettingsChanged(c);
@@ -505,10 +499,8 @@ final class LibraryBackup {
         }
         JSONObject settings = plan.safe.getJSONObject("settings");
         JSONObject audioSettings = settings.getJSONObject("audio_cache_settings");
-        JSONObject artworkSettings = settings.getJSONObject("artwork_cache_settings");
-        long audioCapacity = audioSettings.optLong("capacity_mib"), artworkCapacity = artworkSettings.optLong("capacity_mib");
+        long audioCapacity = audioSettings.optLong("capacity_mib");
         if (audioCapacity > 0 && audioCapacity * 1024L * 1024L < AudioCache.stats(c).bytes) audioSettings.remove("capacity_mib");
-        if (artworkCapacity > 0 && artworkCapacity * 1024L * 1024L < ArtworkCache.bytes(c)) artworkSettings.remove("capacity_mib");
         for (String pref : PREFS) {
             Map<String,Object> changes = new LinkedHashMap<>();
             if ("playback_volume".equals(pref)) {

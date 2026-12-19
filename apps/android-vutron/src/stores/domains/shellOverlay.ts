@@ -42,6 +42,9 @@ export function createShellOverlay(options: ShellOverlayOptions) {
   })
 
   const overlayEnabled = computed(() => overlaySettings.value.enabled)
+  const canHideLyrics = computed(() => overlayEnabled.value || Boolean(
+    overlaySettings.value.liveLyricsSupported && overlaySettings.value.liveLyrics
+  ))
   const overlayPlayedColor = computed(() => colorInputValue(overlaySettings.value.playedColor))
   const overlayUnplayedColor = computed(() => colorInputValue(overlaySettings.value.unplayedColor))
   const overlayShadowColor = computed(() => colorInputValue(overlaySettings.value.shadowColor))
@@ -176,27 +179,25 @@ export function createShellOverlay(options: ShellOverlayOptions) {
     await overlayWriter.queue(patch)
   }
 
-  async function temporarilyHideOverlay() {
-    if (!vutronPlugin.temporaryHideLyricOverlay) return
-    try {
-      const next = await vutronPlugin.temporaryHideLyricOverlay({ durationMs: 30_000 })
+  // A quick restore must follow the hide, even while the switch write is in flight.
+  let visibilityChange = Promise.resolve()
+  function setLyricsHidden(hidden: boolean) {
+    visibilityChange = visibilityChange.then(async () => {
+      await overlayWriter.flush()
+      if (!canHideLyrics.value || overlayDrafts.has('enabled') || overlayDrafts.has('liveLyrics')) return
+      const next = hidden
+        ? await vutronPlugin.temporaryHideLyricOverlay?.({ durationMs: 30_000 })
+        : await vutronPlugin.restoreLyricOverlay?.()
+      if (!next) return
       overlaySettings.value.temporaryHidden = next.temporaryHidden
       overlaySettings.value.temporaryHiddenRemainingMs = next.temporaryHiddenRemainingMs
-    } catch (cause) {
-      error.value = formatError(cause, t('mobile.runtimeText.overlayHideFailed'))
-    }
+    }).catch(cause => {
+      error.value = formatError(cause, t(hidden ? 'mobile.runtimeText.overlayHideFailed' : 'mobile.runtimeText.overlayRestoreFailed'))
+    })
+    return visibilityChange
   }
-
-  async function restoreOverlay() {
-    if (!vutronPlugin.restoreLyricOverlay) return
-    try {
-      const next = await vutronPlugin.restoreLyricOverlay()
-      overlaySettings.value.temporaryHidden = next.temporaryHidden
-      overlaySettings.value.temporaryHiddenRemainingMs = next.temporaryHiddenRemainingMs
-    } catch (cause) {
-      error.value = formatError(cause, t('mobile.runtimeText.overlayRestoreFailed'))
-    }
-  }
+  const temporarilyHideOverlay = () => setLyricsHidden(true)
+  const restoreOverlay = () => setLyricsHidden(false)
 
   async function updateOverlayColor(key: 'playedColor' | 'unplayedColor' | 'shadowColor', value: string) {
     const parsed = Number.parseInt(value.replace('#', ''), 16)
@@ -347,7 +348,7 @@ export function createShellOverlay(options: ShellOverlayOptions) {
   function invalidateOverlayTrack(): void { overlayTrackKey = '' }
 
   return {
-    overlaySettings, overlayEnabled,
+    overlaySettings, overlayEnabled, canHideLyrics,
     overlayPlayedColor, overlayUnplayedColor, overlayShadowColor, overlayBackgroundOpacity,
     loadOverlaySettings, toggleLyricOverlay, updateOverlayField,
     temporarilyHideOverlay, restoreOverlay,

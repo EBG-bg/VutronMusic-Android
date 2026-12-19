@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, ref, useId } from 'vue'
+import { computed, inject, nextTick, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { PlatformSearch, PlatformSearchSort } from '../composables/platformSearch'
 import { navigationPreviewKey } from '../composables/navigationPreview'
@@ -15,6 +15,7 @@ const expanded = ref(false)
 const panelId = useId()
 const toggleButton = ref<HTMLButtonElement>()
 const names = computed(() => props.search.sources.filter(source => props.search.selected.includes(source.id)).map(source => source.name))
+watch(() => props.search.sources.length, count => { if (!count) expanded.value = false })
 const sortOptions = computed(() => (['platform', 'title', 'artist', 'duration'] as const)
   .map(value => ({ value, label: t('mobile.searchPlatforms.' + value) })))
 const selection: RangeSelection = {
@@ -49,16 +50,17 @@ function collapse() {
 </script>
 
 <template>
-  <section class="search-platforms" data-search-platforms :inert="preview" :aria-label="$t('mobile.searchPlatforms.choose')">
+  <section v-if="!search.offline" class="search-platforms" data-search-platforms :inert="preview" :aria-label="$t('mobile.searchPlatforms.choose')">
     <div class="platform-toolbar">
-      <button ref="toggleButton" type="button" class="platform-toggle" data-platform-toggle :aria-controls="panelId"
+      <button v-if="names.length" ref="toggleButton" type="button" class="platform-toggle" data-platform-toggle :aria-controls="panelId"
         :aria-expanded="expanded" :aria-label="$t('mobile.searchPlatforms.choose') + ' · ' + names.join(' / ')" @click="expanded = !expanded">
         <span class="platform-label">{{ $t('mobile.searchPlatforms.label') }}</span>
         <b>{{ names[0] }}</b>
         <span v-if="names.length > 1" class="platform-count">+{{ names.length - 1 }}</span>
         <OriginalIcon name="down" />
       </button>
-      <AppSelect v-if="search.aggregate" :model-value="search.sort" :options="sortOptions"
+      <span v-else class="platform-empty">{{ $t('mobile.searchPlatforms.noSources') }}</span>
+      <AppSelect v-if="search.aggregate && names.length" :model-value="search.sort" :options="sortOptions"
         :label="$t('mobile.searchPlatforms.sort')" @update:model-value="sort" />
       <button class="icon-button platform-manage" type="button" :aria-label="$t('mobile.plugins.manageSources')" @click="$emit('manage')">
         <OriginalIcon name="settings" />
@@ -93,6 +95,7 @@ function collapse() {
 .search-platforms { min-width: 0; margin-bottom: 8px; container: search-platforms / inline-size; }
 .platform-toolbar, .platform-toggle, .platform-row, .platform-choice { display: flex; align-items: center; min-width: 0; }
 .platform-toolbar { gap: 6px; }
+.platform-empty { flex: 1; font-size: .875rem; line-height: 1.5; color: var(--muted); }
 .platform-toolbar .app-select { flex-shrink: 0; max-width: 43%; }
 .platform-toggle, .platform-toolbar :deep(.app-select-trigger) {
   gap: 6px;

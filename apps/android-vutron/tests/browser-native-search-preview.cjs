@@ -23,9 +23,24 @@ async function main() {
   try {
     const page = await browser.newPage({ viewport: { width: 360, height: 800 } }), errors = [], network = []
     page.on('pageerror', error => errors.push(error.message))
+    await page.route('**/src/platform/vutronPlugin.ts*', route => route.fulfill({ contentType: 'application/javascript',
+      body: "export { vutronPlugin } from '/tests/fixtures/features-native.mock.js'" }))
     await page.route('https://preview-cover.invalid/**', route => { network.push(route.request().url()); return route.abort() })
     await page.goto(new URL('/tests/fixtures/native-search-preview.html', base).href)
     await page.waitForFunction(() => window.nativeSearchPreview)
+    await page.evaluate(async () => {
+      const { vutronPlugin } = await import('/src/platform/vutronPlugin.ts')
+      const { store, events } = window.nativeSearchPreview
+      store.activeTab = 'search'
+      vutronPlugin.searchSuggestions = async () => { events.push('suggest'); return { suggestions: ['Preview'] } }
+      const field = document.querySelector('.swipe-peek .remote-search-box input')
+      field.value = 'preview input'
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      field.form.requestSubmit()
+    })
+    await page.waitForTimeout(300)
+    assert.equal(await page.evaluate(() => window.nativeSearchPreview.store.searchKeywords), 'Preview query')
+    assert.deepEqual(await page.evaluate(() => window.nativeSearchPreview.events), [], 'Preview input never submits or requests hints')
     for (const [width, height, scale, language] of [[360, 800, 1, 'zh'], [320, 720, 1.5, 'en']]) {
       await page.setViewportSize({ width, height })
       await page.evaluate(async ({ scale, language }) => {

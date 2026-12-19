@@ -38,7 +38,7 @@ async function main() {
     await page.locator('[data-platform-id="netease"]').click()
     await expect(page.locator('[data-platform-id="netease"]')).toHaveAttribute('aria-checked', 'false')
     await page.locator('[data-platform-up="bilibili"]').click()
-    assert.deepEqual(await page.locator('.platform-row').evaluateAll(rows => rows.map(row => row.dataset.rangeKey)), ['bilibili', 'netease', 'local', 'fixture'])
+    assert.deepEqual(await page.locator('.platform-row').evaluateAll(rows => rows.map(row => row.dataset.rangeKey)), ['bilibili', 'netease', 'remote', 'fixture'])
     const sort = page.locator('.platform-toolbar .app-select-trigger')
     await sort.click()
     await page.locator('[role="option"][data-value="title"]').click()
@@ -58,10 +58,10 @@ async function main() {
       search.sources = [
         { id: 'netease', name: '网易云音乐' },
         { id: 'bilibili', name: 'Bilibili' },
-        { id: 'local', name: '本地音乐' },
+        { id: 'remote', name: 'Cloud' },
         { id: 'fixture', name: '长名称音源，用于检查横向空间' },
       ]
-      search.selected = ['netease', 'bilibili', 'local']
+      search.selected = ['netease', 'bilibili', 'remote']
       search.sort = 'platform'
     })
     await list.evaluate(el => { el.scrollLeft = 0 })

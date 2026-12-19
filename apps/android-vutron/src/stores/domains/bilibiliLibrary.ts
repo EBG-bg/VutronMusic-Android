@@ -3,14 +3,14 @@ import { createLibraryReadScope, isLibraryReadCancelled } from '../../platform/l
 import { musicPluginBridge as api } from '../../plugins/bridge'
 import { notifyMusicSourcesChanged } from '../../plugins/useMusicSources'
 import { pluginItems, pluginParams, playlistArtwork, onPlaylistCoversChanged, publishPlaylistCover, withPlaylistCover,
-  type MusicPlugin, type PluginContext, type PluginItem, type PluginResult } from '../../plugins/protocol'
+  type MusicPlugin, type PluginContext, type PluginItem, type PluginPlayback, type PluginResult } from '../../plugins/protocol'
 import type { VutronMixedTrackInput } from '../../platform/mixedPlaylistTypes'
 
 export interface BilibiliProfile { userId: string; nickname: string; avatarUrl: string; isVip: boolean; signature: string }
 export type BilibiliVisibility = 'all' | 'public' | 'private'
 
 /** Read-only provider state. Networking depends on manual offline mode, never the NetEase login. */
-export function createBilibiliLibrary(manualOffline: Ref<boolean>, connected: Ref<boolean>, afterPlay: () => Promise<unknown>) {
+export function createBilibiliLibrary(manualOffline: Ref<boolean>, connected: Ref<boolean>, afterPlay: () => Promise<unknown>, queuePlugin: (value: PluginPlayback, action: 'next' | 'append') => Promise<boolean>) {
   const reads = createLibraryReadScope(api, 'bilibili')
   const bilibiliPlugin = shallowRef<MusicPlugin>(), bilibiliProfile = ref<BilibiliProfile | null>(null), bilibiliLoggedIn = ref(false)
   const bilibiliFavorites = ref<PluginItem[]>([]), bilibiliTracks = ref<PluginItem[]>([]), bilibiliVideoParts = ref<PluginItem[]>([])
@@ -340,8 +340,10 @@ export function createBilibiliLibrary(manualOffline: Ref<boolean>, connected: Re
     finally { bilibiliBusy.value = false }
   }
   async function queueBilibiliTrack(track: PluginItem, action: 'next' | 'append') {
-    if (!api.queueMusicPlugin) throw new Error('PLUGIN_UNSUPPORTED')
-    const result = await api.queueMusicPlugin({ ...selection(track), action }); await afterPlay(); return result
+    try {
+      const selected = selection(track)
+      return await queuePlugin({ ...selected, queue: [track] }, action)
+    } catch (error) { fail(error); throw error }
   }
   function bilibiliMixedInput(track: PluginItem): VutronMixedTrackInput { return { kind: 'plugin', ...selection(track) } }
   return { bilibiliPlugin, bilibiliProfile, bilibiliLoggedIn, bilibiliFavorites, bilibiliTracks, bilibiliVideoParts,

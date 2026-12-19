@@ -32,7 +32,7 @@ type Shell = ReturnType<typeof useAndroidShellStore>
 const localPageSize = 60
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
 
-/** The query is never sent to a newly checked provider until the user submits it. */
+/** Changing the selection alone never sends a query to a new provider. */
 export function usePlatformSearch(store: Shell, plugins: Readonly<Ref<readonly MusicPlugin[]>>) {
   const draft = ref(''), submitted = ref(''), sort = ref<PlatformSearchSort>('platform')
   const initialPluginDraft = ref<string>()
@@ -42,14 +42,14 @@ export function usePlatformSearch(store: Shell, plugins: Readonly<Ref<readonly M
   const pages = shallowReactive(new Map<string, Page>())
   const partsKey = ref(''), partsRows = shallowRef<Hit[]>([]), partsLoading = ref(false), partsError = ref('')
   let revision = 0, partsRevision = 0
+  const offline = computed(() => !store.networkConnected || store.manualLocalOnly)
   const available = computed(() => {
     const result: PlatformSearchSource[] = []
-    const online = store.networkConnected && !store.manualLocalOnly
-    if (online && store.catalogAvailable) result.push({ id: 'netease', name: t('mobile.shellUi.neteaseMusic') })
-    result.push({ id: 'local', name: t('mobile.runtimeText.localMusic') })
+    if (offline.value) return result
+    if (store.catalogAvailable) result.push({ id: 'netease', name: t('mobile.shellUi.neteaseMusic') })
     for (const plugin of plugins.value) {
-      if (!hasPluginMethod(plugin, 'search') || plugin.installed === false || (!online && plugin.type !== 'local')) continue
       const baseId = plugin.baseId || plugin.id
+      if (plugin.type === 'local' || plugin.id === 'local' || baseId === 'local' || !hasPluginMethod(plugin, 'search') || plugin.installed === false) continue
       if (plugin.status === 'logout' && ['emby', 'jellyfin', 'navidrome'].includes(baseId)) continue
       result.push({ id: 'plugin:' + plugin.id, name: plugin.name, pluginId: plugin.id, baseId, accountScope: plugin.accountScope })
     }
@@ -59,18 +59,26 @@ export function usePlatformSearch(store: Shell, plugins: Readonly<Ref<readonly M
     const byId = new Map(available.value.map(item => [item.id, item]))
     return [...new Set([...order.value, ...byId.keys()])].flatMap(id => byId.get(id) || [])
   })
-  const selected = computed(() => {
-    const current = sources.value.filter(source => choices.value.includes(source.id)).map(item => item.id)
+  function selection(list: PlatformSearchSource[]) {
+    const current = list.filter(source => choices.value.includes(source.id)).map(item => item.id)
     if (current.length) return current
     const preferred = store.activeMusicSourceId ? 'plugin:' + store.activeMusicSourceId : 'netease'
-    return [available.value.find(source => source.id === preferred)?.id ?? available.value[0]!.id]
-  })
-  const chosen = computed(() => sources.value.filter(source => selected.value.includes(source.id)))
-  const single = computed(() => chosen.value.length === 1 ? chosen.value[0] : undefined)
-  const aggregate = computed(() => !single.value || single.value.id === 'local' || single.value.pluginId === 'bilibili')
-  const loadingIds = computed(() => selected.value.filter(id => pages.get(id)?.loading))
+    const fallback = list.find(source => source.id === preferred) ?? list[0]
+    return fallback ? [fallback.id] : []
+  }
+  const selected = computed(() => selection(sources.value))
+  // A search page already on screen when connectivity drops can still filter
+  // the device library. This target never participates in source selection.
+  const chosen = computed<PlatformSearchSource[]>(() => offline.value
+    ? [{ id: 'local', name: t('mobile.runtimeText.localMusic') }]
+    : sources.value.filter(source => selected.value.includes(source.id)))
+  const scopeKey = computed(() => JSON.stringify(chosen.value.map(source => [source.id, source.accountScope])))
+  const single = computed(() => !offline.value && chosen.value.length === 1 ? chosen.value[0] : undefined)
+  const aggregate = computed(() => !single.value || single.value.pluginId === 'bilibili'
+    || Boolean(single.value.pluginId && single.value.pluginId !== store.activeMusicSourceId))
+  const loadingIds = computed(() => chosen.value.filter(source => pages.get(source.id)?.loading).map(source => source.id))
   const loading = computed(() => loadingIds.value.length > 0)
-  const more = computed(() => selected.value.some(id => {
+  const more = computed(() => chosen.value.some(({ id }) => {
     const page = pages.get(id)
     return page && page.next > 0 && !page.error
   }))
@@ -100,11 +108,12 @@ export function usePlatformSearch(store: Shell, plugins: Readonly<Ref<readonly M
     cancel(true); draft.value = ''; choices.value = []; initialPluginDraft.value = undefined
   }
   watch(() => store.activeMusicSourceId, resetSelection, { flush: 'sync' })
+  watch(offline, resetSelection, { flush: 'sync' })
   watch(() => store.profile?.userId, () => {
     resetSelection(); order.value = []; sort.value = 'platform'
   }, { flush: 'sync' })
   watch(available, (current, previous) => {
-    const selectedIds = choices.value.length ? choices.value : [store.activeMusicSourceId ? 'plugin:' + store.activeMusicSourceId : 'netease']
+    const selectedIds = selection(previous)
     if (previous.some(item => selectedIds.includes(item.id) && !current.some(s => s.id === item.id && s.accountScope === item.accountScope))) {
       resetSelection()
     }
@@ -121,7 +130,7 @@ export function usePlatformSearch(store: Shell, plugins: Readonly<Ref<readonly M
     const text = single.value?.id === 'netease' ? store.searchKeywords : draft.value
     cancel(true)
     const only = next.length === 1 ? available.value.find(s => s.id === next[0]) : undefined
-    if (only && only.id !== 'local' && (only.pluginId || '') !== store.activeMusicSourceId)
+    if (only && (only.pluginId || '') !== store.activeMusicSourceId)
       store.selectMusicSource(only.pluginId || '', 'search')
     choices.value = next
     draft.value = text
@@ -218,7 +227,7 @@ export function usePlatformSearch(store: Shell, plugins: Readonly<Ref<readonly M
     await Promise.all(Array.from({ length: Math.min(3, pending.length) }, worker))
   }
   async function submit() {
-    if (!draft.value.trim() || !aggregate.value || store.activeTab !== 'search') return
+    if (!draft.value.trim() || !aggregate.value || !chosen.value.length || store.activeTab !== 'search') return
     if (loading.value && submitted.value === draft.value.trim()) return
     cancel(true)
     submitted.value = draft.value.trim()
@@ -262,7 +271,7 @@ export function usePlatformSearch(store: Shell, plugins: Readonly<Ref<readonly M
     }
   }
   return reactive({
-    sources, selected, single, aggregate, toggle, move, sort, setSort, draft, initialPluginDraft, updateDraft, submitted,
+    sources, selected, single, aggregate, offline, scopeKey, toggle, move, sort, setSort, draft, initialPluginDraft, updateDraft, submitted,
     rows, errors, loadingIds, loading, more, submit, retry, loadMore, parts, partsKey, partsRows, partsLoading, partsError,
     closeParts, play: (row: PlatformSearchRow) => activate(row), queue: (row: PlatformSearchRow, action: 'next' | 'append') => activate(row, action),
   })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAndroidShellStore } from '../stores/androidShell'
 import type { VutronRadio, VutronRadioListKind, VutronRadioProgram } from '../platform/radioTypes'
@@ -62,7 +62,16 @@ async function submitSearch() {
   try { await store.loadNeteaseRadios('search', q) } catch { /* radioError exposed */ }
 }
 
+const directoryScroll = defineModel<number>('directoryScroll', { default: 0 })
+let enteringDetail = false
+watch(isDetail, detail => {
+  if (!detail || !enteringDetail) return
+  enteringDetail = false
+  window.scrollTo({ top: 0, behavior: 'instant' })
+}, { flush: 'post' })
 async function openRadio(radio: VutronRadio) {
+  directoryScroll.value = window.scrollY
+  enteringDetail = true
   descExpanded.value = false
   try { await store.openNeteaseRadio(radio.id, store.radioAscending) } catch { /* radioError exposed */ }
 }
@@ -101,10 +110,12 @@ function addProgramToMixed(program: VutronRadioProgram) {
 
 function handleBack(): boolean {
   if (menuProgram.value) { closeMenu(); return true }
-  if (store.selectedRadio) {
+  if (store.selectedRadio || store.radioProgramsLoading) {
+    enteringDetail = false
     store.closeNeteaseRadio()
     store.radioError = ''
     descExpanded.value = false
+    void nextTick(() => window.scrollTo({ top: directoryScroll.value, behavior: 'instant' }))
     return true
   }
   if (searchPanelOpen.value && store.radioListKind !== 'search') {

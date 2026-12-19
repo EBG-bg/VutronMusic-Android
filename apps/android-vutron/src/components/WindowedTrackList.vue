@@ -219,6 +219,10 @@ watch(() => props.scrollTarget, () => { if (target) bindTarget() }, { flush: 'po
 watch(() => props.restoreReady, ready => { if (ready) void restoreCachedPosition(); else restoreRevision++ })
 onMounted(async () => {
   if (preview) {
+    // A footer drag can replace the active page in this same patch. Wait for
+    // its enter hook to restore document scroll before choosing adjacent rows.
+    await nextTick()
+    if (disposed) return
     const top = Math.max(0, -(root.value?.getBoundingClientRect().top ?? 0))
     if (top > props.estimatedHeight * 4 && props.items.length > 24) {
       const saved = props.stateKey ? peekWindowedPreview(props.stateKey) : undefined
@@ -268,7 +272,9 @@ defineExpose({ scrollToIndex, refresh, indexAtClientY, captureScrollPosition, re
 </script>
 <template>
   <div ref="root" class="windowed-track-list" role="list" :style="{ '--windowed-gap': `${gap}px`, minHeight: windowed ? `${totalHeight}px` : undefined }" @focusin="focusIn" @focusout="focusOut" @keydown="keydown">
-    <TransitionGroup tag="div" name="windowed-row" :css="animateRows && !reducedMotion">
+    <!-- Vue checks the move class independently of :css. Scrolling a window
+         into place must not animate like a user reordering tracks. -->
+    <TransitionGroup tag="div" :name="animateRows ? 'windowed-row' : undefined" :css="animateRows && !reducedMotion">
     <template v-for="row in rendered" :key="row.key">
       <div v-if="row.before > 0" :key="`spacer:${row.key}`" class="windowed-spacer" aria-hidden="true" :style="{ height: `${row.before}px` }" />
       <div :ref="element => setRow(element, row.index)" class="windowed-track-item" role="listitem" :aria-posinset="row.index + 1" :aria-setsize="items.length" :data-windowed-index="row.index" :data-selection-revision="row.selectionRevision"><slot :item="row.item" :index="row.index" /></div>

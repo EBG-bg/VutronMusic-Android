@@ -224,12 +224,16 @@ final class AndroidPluginManager {
         JSONObject request = new JSONObject().put("action", "call").put("id", id).put("method", method)
                 .put("params", params == null ? new JSONObject() : params).put("allowNetwork", networkAllowed(context)).put("allowMatchSources", SourceSettings.autoMatch(context));
         if (expectedScope != null && !expectedScope.isEmpty()) request.put("expectedAccountScope", expectedScope);
-        MusicConnectivity.Request network = MusicConnectivity.capture(context);
+        // Only foreground catalog reads are evidence here. The player reports
+        // its final failure itself, and images, lyrics and polling are auxiliary.
+        boolean observe = NetworkReadScope.active() && !"local".equals(installed.optString("type"))
+                && !"systemPing".equals(method) && !"getAccount".equals(method);
+        MusicConnectivity.Request network = observe ? MusicConnectivity.capture(context) : null;
         JSONObject response;
         try { response = checked(EmbeddedSources.pluginRequest(context, request)); }
         catch (IOException failure) {
             NetworkReadScope.check();
-            if (!"local".equals(installed.optString("type"))) MusicConnectivity.reportUnreachable(context, failure, network);
+            if (observe) MusicConnectivity.reportUnreachable(context, failure, network);
             throw failure;
         }
         Object result = response.opt("result");
@@ -243,13 +247,8 @@ final class AndroidPluginManager {
     }
 
     static JSONObject resolveMedia(Context context, String id, String url, JSONObject headers) throws Exception {
-        JSONObject installed = requireEnabled(registry(context), id);
-        MusicConnectivity.Request network = MusicConnectivity.capture(context);
-        try { return checkedMedia(EmbeddedSources.pluginMedia(context, identity(id), url, headers, networkAllowed(context))); }
-        catch (IOException failure) {
-            MusicConnectivity.reportUnreachable(context, failure, network);
-            throw failure;
-        }
+        requireEnabled(registry(context), id);
+        return checkedMedia(EmbeddedSources.pluginMedia(context, identity(id), url, headers, networkAllowed(context)));
     }
 
     static void onNetworkPolicyChanged(Context context) {

@@ -5,7 +5,7 @@ import { lyricDisplayStyle, type LyricDisplaySettings } from '../platform/lyricD
 import { isMotionReduced } from '../platform/motion'
 import { navigationPreviewKey } from '../composables/navigationPreview'
 import {
-  boundaryScrollRemainder, estimatedLyricWords, interpolatedPosition, lyricClock, lyricDisplayEnd, lyricDisplayLines, lyricIndexAt, lyricLineProgress,
+  boundaryScrollRemainder, estimatedLyricWords, interpolatedPosition, lyricClock, lyricDisplayEnd, lyricDisplayLine, lyricIndexAt, lyricLineProgress,
   lyricCenteredScrollTop, lyricSeekPosition, lyricWordProgress, type LyricPlaybackAnchor
 } from '../utils/lyricPlayback'
 
@@ -32,7 +32,8 @@ const rows: HTMLElement[] = []
 const hasWords = computed(() => props.family.original.some(line => line.words.length > 0))
 const estimated = computed(() => props.displaySettings?.estimatedWordTiming === true)
 const hasEstimates = computed(() => estimated.value && props.family.original.some(line => !line.words.length && line.text))
-const displayLines = computed(() => lyricDisplayLines(props.family.original, estimated.value, props.duration))
+const activeDisplayLine = computed(() => activeIndex.value < 0 ? undefined
+  : lyricDisplayLine(props.family.original, activeIndex.value, estimated.value, props.duration))
 const displayStyle = computed(() => lyricDisplayStyle(props.displaySettings, 'theme'))
 
 // A peek needs only the lines around the same center as followActive. Avoid
@@ -60,12 +61,13 @@ const previewGroups = computed(() => {
 function previewProgress(progress: number) { return { '--lyric-progress': progress * 100 + '%' } }
 let anchor: LyricPlaybackAnchor = { position: props.position, monotonicTime: performance.now(), playing: props.playing, rate: props.rate, loop: props.loop }
 let frame = 0
+let boundaryTimer: ReturnType<typeof setTimeout> | undefined
 let mounted = false
 let highlightedRow = -1
 let highlightedElement: HTMLElement | undefined
 let activeWords: HTMLElement[] = []
 let activeTranslation: HTMLElement | null = null
-const renderedProgress = new WeakMap<HTMLElement, string>()
+const renderedProgress = new WeakMap<HTMLElement, number>()
 let followGeneration = 0
 let lastFingerY: number | undefined
 let fingerStartX = 0, fingerStartY = 0
@@ -115,9 +117,8 @@ function lineEnd(index: number): number { return props.family.original[index + 1
 
 function selectHighlightedRow(index: number) {
   if (highlightedRow === index && highlightedElement === rows[index]) return
-  if (highlightedElement) {
-    highlightedElement.querySelectorAll<HTMLElement>('.original-lyric-word, .original-lyric-translation').forEach(word => { word.style.removeProperty('--lyric-progress'); renderedProgress.delete(word) })
-  }
+  for (const word of activeWords) setProgress(word, 0)
+  setProgress(activeTranslation, 0)
   highlightedRow = index
   const row = rows[index]
   highlightedElement = row
@@ -131,24 +132,41 @@ function selectHighlightedRow(index: number) {
 }
 
 function setProgress(element: HTMLElement | null | undefined, progress: number) {
-  if (!element) return
-  const value = progress * 100 + '%'
-  if (renderedProgress.get(element) === value) return
-  renderedProgress.set(element, value)
-  element.style.setProperty('--lyric-progress', value)
+  // Both words and translations default to 0% in CSS. Leave future words untouched.
+  if (!element || (renderedProgress.get(element) ?? 0) === progress) return
+  if (progress === 0) {
+    renderedProgress.delete(element)
+    element.style.removeProperty('--lyric-progress')
+    return
+  }
+  renderedProgress.set(element, progress)
+  element.style.setProperty('--lyric-progress', progress * 100 + '%')
 }
 
 function renderClock(now = performance.now()) {
   const position = interpolatedPosition(anchor, now, props.duration)
   const clock = lyricClock(position, props.offsetMs)
   const index = lyricIndexAt(props.family.original, clock)
+  let changedRow = false
   if (activeIndex.value !== index) {
     activeIndex.value = index
+    changedRow = true
     if (!manualScroll.value) void followActive()
   }
-  selectHighlightedRow(index)
-  const line = displayLines.value[index]
+  const line = activeDisplayLine.value
   if (!line) return
+  // Estimated spans are created only for the active row. Wait for Vue to patch
+  // those spans before caching their elements for frame-by-frame progress.
+  if (changedRow && index >= 0 && estimated.value && !props.family.original[index]?.words.length && props.family.original[index]?.text) {
+    selectHighlightedRow(-1)
+    void nextTick(() => {
+      if (!mounted || activeIndex.value !== index) return
+      selectHighlightedRow(index)
+      renderClock()
+    })
+    return
+  }
+  selectHighlightedRow(index)
   const progress = lyricLineProgress(line, clock, lineEnd(index))
   if (line.words.length) {
     // Vue does not render the whole lyric family on every animation frame.
@@ -161,26 +179,65 @@ function renderClock(now = performance.now()) {
   setProgress(activeTranslation, line.words.length ? progress : 1)
 }
 
+function cancelPlaybackClock() {
+  cancelAnimationFrame(frame)
+  frame = 0
+  if (boundaryTimer !== undefined) clearTimeout(boundaryTimer)
+  boundaryTimer = undefined
+}
+
+function schedulePlaybackClock(now = performance.now()) {
+  cancelAnimationFrame(frame)
+  frame = 0
+  if (boundaryTimer !== undefined) clearTimeout(boundaryTimer)
+  boundaryTimer = undefined
+  if (!mounted || !props.playing || document.visibilityState === 'hidden') return
+  const line = activeDisplayLine.value
+  if (line?.words.length || props.family.pairedTranslations[activeIndex.value]) {
+    frame = requestAnimationFrame(animationFrame)
+    return
+  }
+  const position = interpolatedPosition(anchor, now, props.duration)
+  const clock = lyricClock(position, props.offsetMs)
+  const next = props.family.original[activeIndex.value + 1]
+  let remaining = next ? next.start - clock : Number.POSITIVE_INFINITY
+  const loop = anchor.loop
+  if (anchor.playing && loop?.enabled && loop.startMs >= 0 && loop.endMs - loop.startMs >= 500
+    && anchor.position >= loop.startMs && (!props.duration || loop.endMs <= props.duration)) {
+    remaining = Math.min(remaining, loop.endMs - position)
+  }
+  if (!Number.isFinite(remaining)) return
+  if (remaining <= 0) {
+    frame = requestAnimationFrame(animationFrame)
+    return
+  }
+  const rate = anchor.rate && anchor.rate > 0 ? anchor.rate : 1
+  boundaryTimer = setTimeout(() => {
+    boundaryTimer = undefined
+    const sampledAt = performance.now()
+    renderClock(sampledAt)
+    schedulePlaybackClock(sampledAt)
+  }, Math.min(2147483647, remaining / rate))
+}
+
 function animationFrame(now: number) {
   frame = 0
   renderClock(now)
-  if (props.playing && document.visibilityState !== 'hidden') frame = requestAnimationFrame(animationFrame)
+  schedulePlaybackClock(now)
 }
 
 function reanchor() {
+  cancelPlaybackClock()
   anchor = { position: props.position, monotonicTime: performance.now(), playing: props.playing, rate: props.rate, loop: props.loop }
   if (!mounted) return
-  cancelAnimationFrame(frame)
-  frame = 0
   renderClock()
-  if (props.playing && document.visibilityState !== 'hidden') frame = requestAnimationFrame(animationFrame)
+  schedulePlaybackClock()
 }
 
-function unobscuredViewport(list: HTMLElement) {
+function unobscuredViewport(listRect: DOMRect) {
   const visual = window.visualViewport
   const top = visual?.offsetTop ?? 0
   let bottom = top + (visual?.height ?? window.innerHeight)
-  const listRect = list.getBoundingClientRect()
   for (const element of document.querySelectorAll<HTMLElement>('.bottom-nav, .mini-player')) {
     const style = getComputedStyle(element)
     if (style.display === 'none' || style.visibility === 'hidden' || style.position !== 'fixed') continue
@@ -200,21 +257,22 @@ async function followActive(instant = false, reveal = false) {
   if (!list || !row?.isConnected) return
   // Like the original LyricPage's block:center, align the whole row. Use one
   // coordinate space rather than subtracting unrelated offsetParent positions.
-  list.style.setProperty('--lyric-edge-space', Math.ceil(list.clientHeight / 2) + 'px')
+  const edgeSpace = Math.ceil(list.clientHeight / 2) + 'px'
+  if (list.style.getPropertyValue('--lyric-edge-space') !== edgeSpace) list.style.setProperty('--lyric-edge-space', edgeSpace)
   let listRect = list.getBoundingClientRect()
   let rowRect = row.getBoundingClientRect()
-  let viewport = unobscuredViewport(list)
   // Follow the lyric pane's own center, not the portion currently visible on
   // screen. Scrolling the outer page must not pull the words toward its edge.
-  let band = { top: listRect.top, bottom: listRect.bottom }
-  if (reveal && Math.min(listRect.bottom, viewport.bottom) - Math.max(listRect.top, viewport.top)
-    < Math.min(list.clientHeight, rowRect.height + 24)) {
-    window.scrollBy({ top: (listRect.top + listRect.bottom - viewport.top - viewport.bottom) / 2, behavior: 'instant' as ScrollBehavior })
-    listRect = list.getBoundingClientRect()
-    rowRect = row.getBoundingClientRect()
-    viewport = unobscuredViewport(list)
-    band = { top: listRect.top, bottom: listRect.bottom }
+  if (reveal) {
+    const viewport = unobscuredViewport(listRect)
+    if (Math.min(listRect.bottom, viewport.bottom) - Math.max(listRect.top, viewport.top)
+      < Math.min(list.clientHeight, rowRect.height + 24)) {
+      window.scrollBy({ top: (listRect.top + listRect.bottom - viewport.top - viewport.bottom) / 2, behavior: 'instant' as ScrollBehavior })
+      listRect = list.getBoundingClientRect()
+      rowRect = row.getBoundingClientRect()
+    }
   }
+  const band = { top: listRect.top, bottom: listRect.bottom }
   // Account for ancestor CSS transform scaling (such as .page-stage entry transitions)
   // because getBoundingClientRect() returns scaled viewport pixels while scrollTop uses layout pixels.
   const scale = list.clientHeight > 0 && listRect.height > 0 && Math.abs(listRect.height - list.clientHeight) > 0.5 ? listRect.height / list.clientHeight : 1
@@ -318,11 +376,10 @@ function scrollKey(event: KeyboardEvent) {
 }
 
 function onVisibility() {
-  cancelAnimationFrame(frame)
-  frame = 0
+  cancelPlaybackClock()
   if (document.visibilityState !== 'hidden') {
     renderClock()
-    if (props.playing) frame = requestAnimationFrame(animationFrame)
+    schedulePlaybackClock()
   }
 }
 
@@ -347,19 +404,16 @@ function onObservedResize(entries: ResizeObserverEntry[]) {
 
 if (!preview) {
   watch(() => [props.position, props.playing, props.rate, props.offsetMs, props.duration, props.loop], reanchor)
-  watch(displayLines, () => {
+  watch([estimated, () => props.duration], () => {
     highlightedRow = -1
     reanchor()
     if (!manualScroll.value) void followActive(true)
-  }, { deep: true, flush: 'post' })
+  }, { flush: 'post' })
   watch(() => props.family, async () => {
     clearConfirmation()
     cancelScrollAnimation()
     ++followGeneration
-    highlightedRow = -1
-    activeWords = []
-    activeTranslation = null
-    highlightedElement = undefined
+    selectHighlightedRow(-1)
     rows.length = 0
     activeIndex.value = -1
     manualScroll.value = false
@@ -380,7 +434,7 @@ if (!preview) {
   onUnmounted(() => {
     clearConfirmation()
     mounted = false
-    cancelAnimationFrame(frame)
+    cancelPlaybackClock()
     cancelAnimationFrame(handoffFrame)
     cancelAnimationFrame(layoutFrame)
     cancelScrollAnimation()
@@ -396,7 +450,7 @@ if (!preview) {
 <template>
   <section class="original-lyrics-view" :class="{ 'word-timed': hasWords || hasEstimates }" :style="displayStyle" :aria-label="$t('mobile.lyricUi.title')">
     <header class="original-lyrics-heading"><b>{{ $t('mobile.lyricUi.title') }}</b><span v-if="hasWords" class="original-lyrics-source">{{ $t('mobile.lyricUi.originalWords') }}</span><span v-if="hasEstimates" class="original-lyrics-source estimated-lyrics-note">{{ $t('mobile.lyricUi.estimatedWords') }}</span><button v-if="manualScroll" type="button" class="return-current-lyric" @click="returnToCurrent">{{ $t('mobile.lyricUi.returnCurrent') }}</button></header>
-    <div class="lyric-seek-confirmation" aria-live="polite"><template v-if="pendingLine !== undefined"><span>{{ $t('mobile.playbackReview.seekAgain') }}</span><button type="button" class="text-button" @click="confirmLine(displayLines[pendingLine])">{{ $t('mobile.playbackReview.confirmSeek') }}</button></template></div>
+    <div class="lyric-seek-confirmation" aria-live="polite"><template v-if="pendingLine !== undefined"><span>{{ $t('mobile.playbackReview.seekAgain') }}</span><button type="button" class="text-button" @click="confirmLine(family.original[pendingLine])">{{ $t('mobile.playbackReview.confirmSeek') }}</button></template></div>
     <div v-if="!family.original.length" class="original-lyrics-empty">{{ $t('mobile.refinements.noLyrics') }}</div>
     <div v-else-if="preview" class="original-lyrics-scroll original-lyrics-preview">
       <div class="original-lyrics-preview-center">
@@ -412,8 +466,11 @@ if (!preview) {
       </div>
     </div>
     <div v-else ref="container" class="original-lyrics-scroll" tabindex="0" :aria-label="$t('mobile.lyricUi.scrollArea')" @wheel.passive="markManualScroll" @keydown="scrollKey" @touchstart.passive="touchStart" @touchmove.passive="touchMove">
-      <button v-for="(line, index) in displayLines" :key="line.start + '-' + index" :ref="element => setRow(element, index)" type="button" class="original-lyric-row" :class="{ active: activeIndex === index, 'seek-pending': pendingLine === index }" :aria-current="activeIndex === index ? 'true' : undefined" :aria-label="$t('mobile.playbackReview.seekLabel', { text: line.text })" @click="seekLine(line, $event, index)">
-        <span class="original-lyric-text"><span v-if="!line.words.length" class="original-lyric-word">{{ line.text || '♪' }}</span><template v-else><span v-for="(word, wordIndex) in line.words" :key="wordIndex" class="original-lyric-word">{{ word.text }}</span></template></span>
+      <!-- Lyrics arrive as a new family. A clock sample should only patch rows whose state changed. -->
+      <button v-for="(line, index) in family.original" :key="line.start + '-' + index"
+        v-memo="[family, line, family.pairedTranslations[index], $i18n.locale, activeIndex === index, pendingLine === index, activeIndex === index ? activeDisplayLine : undefined]"
+        :ref="element => setRow(element, index)" type="button" class="original-lyric-row" :class="{ active: activeIndex === index, 'seek-pending': pendingLine === index }" :aria-current="activeIndex === index ? 'true' : undefined" :aria-label="$t('mobile.playbackReview.seekLabel', { text: line.text })" @click="seekLine(line, $event, index)">
+        <span class="original-lyric-text"><template v-if="line.words.length"><span v-for="(word, wordIndex) in line.words" :key="wordIndex" class="original-lyric-word">{{ word.text }}</span></template><template v-else-if="activeIndex === index && activeDisplayLine?.words.length"><span v-for="(word, wordIndex) in activeDisplayLine.words" :key="wordIndex" class="original-lyric-word">{{ word.text }}</span></template><span v-else class="original-lyric-word">{{ line.text || '♪' }}</span></span>
         <span v-if="family.pairedTranslations[index]" class="original-lyric-translation">{{ family.pairedTranslations[index] }}</span>
       </button>
     </div>

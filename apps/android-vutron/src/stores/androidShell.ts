@@ -2,7 +2,7 @@ import { translate as t } from '../platform/i18n'
 import { createMixedLibrary } from './domains/mixedLibrary'
 import { createNeteaseRadio } from './domains/neteaseRadio'
 import { createBilibiliLibrary } from './domains/bilibiliLibrary'
-import { computed, onScopeDispose, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { createLibraryReadScope, isLibraryReadCancelled } from '../platform/libraryReadRequests'
 import { recordPlaylistPlayback } from '../composables/playlistOrdering'
 import { appNavigation } from '../composables/navigationGuard'
@@ -20,10 +20,12 @@ import { playlistLoadingText } from '../platform/playlistLoadingMessages'
 import { createShellNavigation } from './domains/shellNavigation'
 import { createShellSearch } from './domains/shellSearch'
 import { createShellCache } from './domains/shellCache'
+import { createShellSleepTimer } from './domains/shellSleepTimer'
 import { createShellOverlay } from './domains/shellOverlay'
 import { sharePlaybackSnapshot } from './domains/playbackSnapshot'
-import type { ShellEntity } from './domains/shellTypes'
+import type { ShellEntity, TrackListLoadState } from './domains/shellTypes'
 import { libraryMutationBusy } from '../platform/libraryActivity'
+import { describeAppFailure } from '../platform/appFailure'
 import { createPlaybackLyrics } from './domains/playbackLyrics'
 import {
   vutronPlugin,
@@ -48,15 +50,19 @@ function errorMessage(error: unknown, fallback: string): string {
 export const useAndroidShellStore = defineStore('androidShell', () => {
   const loading = ref(false)
   const error = ref('')
-  const playlists = ref<VutronPlaylist[]>([])
+  // These collections are replaced as a whole. Keep their track objects out of
+  // Vue's deep proxy conversion because large libraries are rendered through
+  // dedicated list views and never mutate item fields in place.
+  const playlists = shallowRef<VutronPlaylist[]>([])
   const playlistsLoading = ref(false)
   let playlistReadVersion = 0
-  const tracks = ref<VutronTrack[]>([])
+  const tracks = shallowRef<VutronTrack[]>([])
   const selectedPlaylist = ref<VutronPlaylist>()
   const playlistLoadIncomplete = computed(() => Boolean(selectedPlaylist.value?.tracksIncomplete && !selectedPlaylist.value.offlineSnapshot))
   const playlistLoadError = computed(() => playlistLoadIncomplete.value ? selectedPlaylist.value?.tracksLoadError || '' : '')
   const selectedLocalCollection = ref<VutronLocalCollection>()
   const selectedEntity = ref<ShellEntity>()
+  const trackListLoadState = ref<TrackListLoadState>('idle')
   const playback = ref<VutronPlaybackState>({ ...emptyPlaybackState })
   const abLoopEnabled = ref(false)
   let abLoopRevision = 0
@@ -72,9 +78,11 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
   const playbackQueue = ref<VutronQueue>({ tracks: [], index: -1, upNext: [], mode: 0 })
   const queueOpen = ref(false)
   const queueNotice = ref('')
-  const cachedPlaylists = ref<VutronPlaylist[]>([])
+  const cachedPlaylists = shallowRef<VutronPlaylist[]>([])
   const cachedPlaylistsLoading = ref(false)
-  const homeData = ref(emptyHomeData())
+  // Keep a stable, shallow object so existing callers may continue assigning
+  // `store.homeData.playlists` while the large child arrays avoid deep proxies.
+  const homeData = shallowReactive(emptyHomeData())
   let homeReadVersion = 0
   const homeLoading = ref(false)
   const cacheAllPlaylistsLoading = ref(false)
@@ -87,16 +95,18 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
   let playbackRequestPending = false
   let confirmedPlaybackKey: string | undefined
   let queueReadKey = ''
+  let queueReadVersion = 0
   let trackListRequestId = 0
   const playlistReads = createLibraryReadScope(vutronPlugin, 'netease-playlist')
-  function invalidateTrackList() { playlistReads.cancel(); return ++trackListRequestId }
+  const entityReads = createLibraryReadScope(vutronPlugin, 'netease-entity')
+  function invalidateTrackList() { playlistReads.cancel(); entityReads.cancel(); return ++trackListRequestId }
   onScopeDispose(() => { invalidateTrackList() })
   const playbackPlaylistCache = new Map<string, symbol | true>()
 
   const authSession = createAuthSession({
     loading, error, formatError: errorMessage, restoreLocalState, resetToLocalLibrary: () => navigation.resetToLocalLibrary(), startPlaybackPolling,
     loadOnlineState: async () => { if (!activeMusicSourceId.value) await Promise.all([loadPlaylists(), loadHomeData(), onlineLibrary.loadLikedTracks()]) },
-    resetToOnlineHome: () => { navigationHistory.value = []; activeMusicSourceId.value = ''; activeTab.value = 'home' },
+    resetToOnlineHome: () => { navigationHistory.value = []; activeMusicSourceId.value = ''; activeTab.value = 'home'; trackListLoadState.value = 'idle' },
     beforeLogout: async () => {
       await flushLiveSettings()
       invalidateTrackList(); search.incrementSearchRequest(); clearLyrics()
@@ -105,6 +115,14 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     clearOnlineState: () => { playlistReadVersion++; playlistsLoading.value = false; playlists.value = [] },
     onAutomaticOffline: () => {
       playlistReadVersion++; playlistsLoading.value = false
+      homeReadVersion++; homeLoading.value = false
+      if (!manualLocalOnly.value) {
+        // The offline notice and retry action replace the failed network read.
+        // Keep unrelated errors, the current player, queue and account intact.
+        if (['network', 'timeout'].includes(describeAppFailure(error.value).kind)) error.value = ''
+        void loadOfflinePlaylists()
+        void loadCacheStatus(false)
+      }
       if (activeMusicSourceId.value) return
       if (['home', 'search', 'entity'].includes(activeTab.value) || activeTab.value === 'library' && selectedPlaylist.value && !selectedPlaylist.value.offlineSnapshot) resetToLocalLibrary()
     }
@@ -126,6 +144,11 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
   const { searchCategory, searchKeywords, submittedSearch, searchResults, searchCount,
     searchNextPage, searchLoading, runSearch, loadMoreSearch } = search
   watch([catalogAvailable, () => profile.value?.userId], ([available, user], [, previous]) => {
+    if (user !== previous) {
+      ++homeReadVersion
+      homeLoading.value = false
+      Object.assign(homeData, emptyHomeData())
+    }
     if (!available || user !== previous) {
       search.resetSearch()
       searchCategory.value = 'tracks'
@@ -134,35 +157,53 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
   }, { flush: 'sync' })
   const navigation = createShellNavigation({
     loading, searchLoading, localOnly, loginRequested, onlineAvailable, catalogAvailable,
-    selectedPlaylist, selectedEntity, selectedLocalCollection, tracks,
+    selectedPlaylist, selectedEntity, selectedLocalCollection, tracks, trackListLoadState,
     incrementTrackListRequest: () => { invalidateTrackList() },
     incrementSearchRequest: search.incrementSearchRequest,
   })
   const { activeTab, activePluginId, activeMusicSourceId, playlistOrigin, navigationHistory,
     navigationDirection, navigationScrollY, tabScrollFor, canNavigateBack,
-    rememberPage, navigateTo, navigateBack, openPlugins, selectMusicSource,
+    rememberPage, navigateTo, openPlugins, selectMusicSource,
     discardMusicSource, retainMusicSources, resetToLocalLibrary } = navigation
+  function navigateBack(): boolean {
+    if (!navigation.navigateBack()) return false
+    if (trackListLoadState.value !== 'loading') return true
+    if (activeTab.value === 'entity' && selectedEntity.value) {
+      const entity = selectedEntity.value
+      void openEntityTracks(entity.category, entity.id, entity.name, entity.picUrl, { remember: false })
+    } else if (activeTab.value === 'playlist' && selectedPlaylist.value) {
+      const playlist = selectedPlaylist.value
+      if (playlist.offlineSnapshot) void openCachedPlaylist(playlist)
+      else void openPlaylist(playlist, { forceRefresh: true, remember: false })
+    } else if (activeTab.value === 'localCollection' && selectedLocalCollection.value) {
+      void openLocalCollection(selectedLocalCollection.value, { remember: false })
+    }
+    return true
+  }
   const { localLibrary, libraryLoading, localScanLoading, localTracks, folderName,
     pickMusicFolder, loadLocalMusic, loadLocalLibrary, importLocalPlaylist
   } = createLocalLibrary({ error, onlineAvailable, formatError: errorMessage,
     openCollection: openLocalCollection, notice: message => { queueNotice.value = message } })
   const overlay = createShellOverlay({ playback, error, t, formatError: errorMessage, playbackTrackKey })
-  const { overlaySettings, overlayEnabled, overlayPlayedColor, overlayUnplayedColor,
+  const { overlaySettings, overlayEnabled, canHideLyrics, overlayPlayedColor, overlayUnplayedColor,
     overlayShadowColor, overlayBackgroundOpacity, loadOverlaySettings, toggleLyricOverlay,
     updateOverlayField, temporarilyHideOverlay, restoreOverlay, updateOverlayColor,
     updateOverlayBackgroundOpacity, updateCurrentLyricOffset,
     setCurrentTrackVolume, setCurrentPlaylistVolume, flushLiveSettings } = overlay
+  const cachedTracksVisible = ref(false)
   const cache = createShellCache({
-    playback, activeTab, onlineAvailable, error, t, formatError: errorMessage,
+    playback, activeTab, cachedTracksVisible, onlineAvailable, error, t, formatError: errorMessage,
     resolveCacheTrack: () => playback.value.track ?? [...tracks.value, ...localTracks.value]
       .find(item => item.id === playback.value.trackId),
     loadOfflinePlaylists,
   })
   const { cacheStatus, cacheCapacityMb, artworkCacheCapacityMb, cachedTracks,
     loadCacheStatus, refreshCacheAfterMutation, setAutomaticCache, setLibraryAutomaticCache, setCacheCapacity, setArtworkCacheCapacity,
-    cacheCurrent, clearCache, sleepTimerBusy, sleepTimerMinutes, sleepTimerActive, sleepWaiting, sleepTimerMode, sleepTimerRemainingTracks, sleepTimerFadeSeconds,
+    cacheCurrent, clearCache } = cache
+  const sleepTimer = createShellSleepTimer({ activeTab, error, t, formatError: errorMessage })
+  const { sleepTimerBusy, sleepTimerMinutes, sleepTimerActive, sleepWaiting, sleepTimerMode, sleepTimerRemainingTracks, sleepTimerFadeSeconds,
     sleepTimerRemainingMs, sleepTimerLabel, stopSleepClock, startSleepClock,
-    setSleepTimer, setSleepTimerSeconds, setSleepTimerSettings, clearSleepTimer } = cache
+    setSleepTimer, setSleepTimerSeconds, setSleepTimerSettings, clearSleepTimer } = sleepTimer
 
   function playbackTrackKey(state = playback.value): string {
     const track = state.track
@@ -259,7 +300,7 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
 
   async function refreshRestoredAccount() {
     // The backup can switch accounts while this WebView and its pending requests stay alive.
-    ++homeReadVersion; homeLoading.value = false; homeData.value = emptyHomeData()
+    ++homeReadVersion; homeLoading.value = false; Object.assign(homeData, emptyHomeData())
     ++playlistReadVersion; playlistsLoading.value = false; playlists.value = []
     ++offlineReadVersion; cachedPlaylistsLoading.value = false; cachedPlaylists.value = []
     invalidateTrackList(); tracks.value = []; selectedPlaylist.value = undefined; selectedEntity.value = undefined
@@ -276,31 +317,32 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     try {
       const result = await vutronPlugin.getHomeData()
       if (current()) {
-        const hasContent = Object.values(homeData.value).some(value => Array.isArray(value) && value.length > 0)
-        if (!result.cached || !hasContent) homeData.value = result
+        const hasContent = Object.values(homeData).some(value => Array.isArray(value) && value.length > 0)
+        if (!result.cached || !hasContent) Object.assign(homeData, result)
         return result.cached ? 'cached' : 'updated'
       }
     }
     catch (cause) {
-      if (!current()) return
+      if (!current() || isLibraryReadCancelled(cause)) return
       error.value = errorMessage(cause, t('mobile.runtimeText.homeLoadFailed'))
-      if (!homeData.value.playlists.length) homeData.value.playlists = cachedPlaylists.value.filter(item => !item.pluginCacheKey).slice(0, 10)
+      if (owner && !homeData.playlists.length)
+        homeData.playlists = cachedPlaylists.value.filter(item => !item.pluginCacheKey && item.cacheOwnerId === owner).slice(0, 10)
     }
     finally { if (version === homeReadVersion) homeLoading.value = false }
   }
 
-  async function openPlaylist(playlist: VutronPlaylist, options: { forceRefresh?: boolean } = {}) {
+  async function openPlaylist(playlist: VutronPlaylist, options: { forceRefresh?: boolean; remember?: boolean } = {}) {
     if (playlist.pluginCacheKey || !onlineAvailable.value) { await openCachedPlaylist(playlist); return }
     const currentDetail = activeTab.value === 'playlist' && selectedPlaylist.value?.id === playlist.id
     if (currentDetail && loading.value && options.forceRefresh !== true) return
     // Retry refreshes the current detail without pushing an identical back entry.
-    if (!currentDetail) rememberPage()
+    if (!currentDetail && options.remember !== false) rememberPage()
     const requestId = invalidateTrackList()
     const accountId = profile.value?.userId
     // Automatic offline fallback keeps the request; an explicit mode change cancels it.
     const isCurrent = () => requestId === trackListRequestId && activeTab.value === 'playlist' && !manualLocalOnly.value && profile.value?.userId === accountId
     selectedPlaylist.value = { ...playlist, offlineSnapshot: false, offlineReason: undefined, tracksIncomplete: true, tracksLoadError: '' }; selectedEntity.value = undefined; tracks.value = []
-    activeTab.value = 'playlist'; loading.value = true; error.value = ''
+    activeTab.value = 'playlist'; loading.value = true; trackListLoadState.value = 'loading'; error.value = ''
     try {
       const result = await playlistReads.run('tracks', requestToken => loadPlaylistTrackBatches({ playlist, userId: accountId || 0, requestToken, isCurrent,
         forceRefresh: options.forceRefresh ?? currentDetail,
@@ -309,15 +351,16 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
       if (result.incomplete) {
         const message = playlistLoadingText('incomplete', { count: result.tracks.length })
         selectedPlaylist.value = { ...selectedPlaylist.value!, tracksIncomplete: true, tracksLoadError: message }
-        error.value = result.message || message
+        error.value = result.message || message; trackListLoadState.value = 'error'
       } else {
         selectedPlaylist.value = { ...(result.playlist || selectedPlaylist.value!), trackCount: result.tracks.length,
           offlineSnapshot: Boolean(result.cached), offlineReason: result.cached ? result.playlist?.offlineReason ?? networkReason.value ?? 'request' : undefined,
           tracksIncomplete: false, tracksLoadError: '' }
         if (result.cacheSaved) playbackPlaylistCache.set(`${accountId}:${playlist.id}`, true)
         void loadOfflinePlaylists()
+        trackListLoadState.value = 'complete'
       }
-    } catch (cause) { if (isCurrent() && !isLibraryReadCancelled(cause)) { const message = errorMessage(cause, t('mobile.runtimeText.tracksReadFailed')); selectedPlaylist.value = { ...selectedPlaylist.value!, tracksIncomplete: true, tracksLoadError: message }; error.value = message } }
+    } catch (cause) { if (isCurrent() && !isLibraryReadCancelled(cause)) { const message = errorMessage(cause, t('mobile.runtimeText.tracksReadFailed')); selectedPlaylist.value = { ...selectedPlaylist.value!, tracksIncomplete: true, tracksLoadError: message }; error.value = message; trackListLoadState.value = 'error' } }
     finally { if (requestId === trackListRequestId) loading.value = false }
   }
 
@@ -417,27 +460,32 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     selectedEntity.value = undefined
     tracks.value = []
     activeTab.value = 'playlist'
-    loading.value = true
+    loading.value = true; trackListLoadState.value = 'loading'
     try {
       const result = await vutronPlugin.getCachedPlaylistTracks?.({ playlistId: playlist.id, pluginCacheKey: playlist.pluginCacheKey })
-      if (requestId === trackListRequestId && visiblePlaylistSnapshot(playlist)) tracks.value = result?.tracks ?? []
-    } catch (cause) { if (requestId === trackListRequestId) error.value = errorMessage(cause, t('mobile.runtimeText.offlinePlaylistReadFailed')) }
+      if (requestId === trackListRequestId && visiblePlaylistSnapshot(playlist)) { tracks.value = result?.tracks ?? []; trackListLoadState.value = 'complete' }
+    } catch (cause) { if (requestId === trackListRequestId) { error.value = errorMessage(cause, t('mobile.runtimeText.offlinePlaylistReadFailed')); trackListLoadState.value = 'error' } }
     finally { if (requestId === trackListRequestId) loading.value = false }
   }
 
-  async function openEntityTracks(category: 'albums' | 'artists', id: number, name: string, picUrl?: string) {
+  async function openEntityTracks(category: 'albums' | 'artists', id: number, name: string, picUrl?: string, options: { remember?: boolean } = {}) {
     if (!catalogAvailable.value || !vutronPlugin.getEntityTracks) return
-    rememberPage()
+    if (options.remember !== false) rememberPage()
     const requestId = invalidateTrackList()
-    loading.value = true
+    loading.value = true; trackListLoadState.value = 'loading'
     tracks.value = []
     activeTab.value = 'entity'
     selectedEntity.value = { category, id, name, picUrl }
     selectedPlaylist.value = undefined
     try {
-      const result = await vutronPlugin.getEntityTracks({ category, id })
-      if (requestId === trackListRequestId) tracks.value = result.tracks
-    } catch (cause) { if (requestId === trackListRequestId) error.value = errorMessage(cause, t('mobile.runtimeText.searchTracksReadFailed')) }
+      const result = await entityReads.run('tracks', requestToken => vutronPlugin.getEntityTracks!({ category, id, requestToken }))
+      if (requestId !== trackListRequestId) return
+      tracks.value = result.tracks
+      trackListLoadState.value = 'complete'
+      if (category === 'artists' && !picUrl && result.picUrl && selectedEntity.value?.id === id) {
+        selectedEntity.value.picUrl = result.picUrl
+      }
+    } catch (cause) { if (requestId === trackListRequestId) { error.value = errorMessage(cause, t('mobile.runtimeText.searchTracksReadFailed')); trackListLoadState.value = 'error' } }
     finally { if (requestId === trackListRequestId) loading.value = false }
   }
 
@@ -479,7 +527,7 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     const sourceQueue = suppliedQueue ?? (fromPlaylist || activeTab.value === 'entity' || fromLocalCollection ? tracks.value
       : playlistKey === 'local:folder' ? localTracks.value : playlistKey === 'cache:all' ? cachedTracks.value
       : activeTab.value === 'search' && searchCategory.value === 'tracks' ? searchResults.value as VutronTrack[]
-      : homeData.value.dailyTracks.some(item => item.id === track.id) ? homeData.value.dailyTracks : [track])
+      : homeData.dailyTracks.some(item => item.id === track.id) ? homeData.dailyTracks : [track])
     const queue = sourceQueue.map(item => ({ ...item, ...context }))
     const selectedIndex = queue.findIndex(item => track.source === 'plugin-snapshot' && track.localEntryKey
       ? item.localEntryKey === track.localEntryKey : item.id === track.id && item.localUri === track.localUri)
@@ -528,9 +576,9 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     if (!value.tracks.length || queueMutationBusy.value) return false
     queueMutationBusy.value = true
     try {
-      playbackQueue.value = await vutronPlugin.queueMusicPlugin({ pluginId: value.pluginId, accountScope: value.accountScope, tracks: value.tracks, action })
+      await applyQueueEdit(vutronPlugin.queueMusicPlugin({ pluginId: value.pluginId, accountScope: value.accountScope, tracks: value.tracks, action }))
       queueNotice.value = value.tracks.length > 1 ? t(action === 'next' ? 'mobile.batch.queuedNext' : 'mobile.batch.queuedAppend', { count:value.tracks.length }) : action === 'next' ? t('mobile.runtimeText.queuedNext', { name: value.tracks[0]!.name }) : t('mobile.runtimeText.queuedAppend', { name: value.tracks[0]!.name })
-      await refreshPlaybackState(); return true
+      return true
     } catch (cause) { error.value = errorMessage(cause, t('mobile.runtimeText.pluginQueueFailed')); return false }
     finally { queueMutationBusy.value = false }
   }
@@ -589,7 +637,8 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     }).catch(() => { if (playbackPlaylistCache.get(key) === request) playbackPlaylistCache.delete(key) })
   }
 
-  async function refreshPlaybackState() {
+  function refreshPlaybackState() { return readPlaybackState() }
+  async function readPlaybackState(edited?: VutronQueue, reloadQueue = false) {
     if (playbackRequestPending) return
     playbackRequestPending = true
     const volumeRead = overlay.captureVolumeRead()
@@ -626,7 +675,11 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
       const nextTrackKey = playbackTrackKey()
       if (nextTrackKey !== previousTrackKey) overlay.setOffsetForTrack(nextTrackKey)
       if (next.trackId && overlay.needsOverlayReload(nextTrackKey)) await loadOverlaySettings()
-      if (queueOpen.value && queueStateKey(next) !== queueReadKey) await loadPlaybackQueue()
+      if (reloadQueue || queueOpen.value && queueStateKey(next) !== queueReadKey) {
+        if (edited === playbackQueue.value && !modeWritePending && !playbackModeBusy.value && modeRead === playbackModeRevision
+          && matchesQueueEdit(edited, next)) queueReadKey = queueStateKey(next)
+        else await loadPlaybackQueue()
+      }
       await refreshVisibleSleepTimer()
     } catch (cause) { error.value = errorMessage(cause, t('mobile.runtimeText.playbackReadFailed')) }
     finally { playbackRequestPending = false }
@@ -636,8 +689,8 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
   async function refreshVisibleSleepTimer() {
     if (activeTab.value !== 'settings' || document.visibilityState === 'hidden' || timerReadPending || !vutronPlugin.getSleepTimer) return
     timerReadPending = true
-    const revision = cache.captureTimerRevision()
-    try { const sample = await vutronPlugin.getSleepTimer(); cache.trySyncTimer(sample, revision) }
+    const revision = sleepTimer.captureTimerRevision()
+    try { const sample = await vutronPlugin.getSleepTimer(); sleepTimer.trySyncTimer(sample, revision) }
     catch { /* Timer support was added after the earliest WebShell build. */ }
     finally { timerReadPending = false }
   }
@@ -648,10 +701,36 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     catch (cause) { error.value = errorMessage(cause, t('mobile.runtimeText.sourcesReadFailed')) }
   }
 
+  // Edits retain the queue token. Only the response from this edit may satisfy its next state read.
+  function matchesQueueEdit(queue: VutronQueue, state: VutronPlaybackState) {
+    const row = queue.tracks[queue.index], track = state.track
+    return !!queue.queueToken && queue.queueToken === state.queueToken && queue.index === state.queueIndex
+      && queue.tracks.length === state.queueCount && queue.upNext.length === state.upNextCount && queue.mode === state.mode
+      && !!row && !!track && row.id === state.trackId && track.id === row.id
+      && (['localUri', 'localPath', 'localKey', 'localEntryKey', 'neteaseId', 'mixedEntryId', 'radioProgramId',
+        'pluginId', 'pluginAccountScope', 'pluginTrackId', 'cueTrackNo'] as const).every(key => row[key] === track[key])
+  }
+  async function applyQueueEdit(change: Promise<VutronQueue>) {
+    const prior = playbackQueue.value
+    const result = await change
+    const overlap = prior !== playbackQueue.value
+    queueReadKey = ''
+    // Another reply won the race. Reconcile from native even if the sheet just closed.
+    if (!overlap) playbackQueue.value = result
+    if (playbackRequestPending && (overlap || queueOpen.value)) await loadPlaybackQueue()
+    else await readPlaybackState(overlap ? undefined : playbackQueue.value, overlap)
+    return result
+  }
   async function loadPlaybackQueue() {
     if (!vutronPlugin.getPlaybackQueue) return
-    try { playbackQueue.value = await vutronPlugin.getPlaybackQueue(); queueReadKey = queueStateKey() }
-    catch (cause) { error.value = errorMessage(cause, t('mobile.runtimeText.queueReadFailed')) }
+    const request = ++queueReadVersion, prior = playbackQueue.value, key = queueStateKey()
+    try {
+      const result = await vutronPlugin.getPlaybackQueue()
+      if (request !== queueReadVersion || prior !== playbackQueue.value) return
+      playbackQueue.value = result; queueReadKey = key
+    } catch (cause) {
+      if (request === queueReadVersion && prior === playbackQueue.value) error.value = errorMessage(cause, t('mobile.runtimeText.queueReadFailed'))
+    }
   }
   async function showPlaybackQueue() { queueOpen.value = true; await loadPlaybackQueue() }
   function trackWithContext(track: VutronTrack, playlistKey?: string): VutronTrack {
@@ -680,21 +759,21 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     queueMutationBusy.value = true
     try {
       const contextual = tracks.map(track => trackWithContext(track))
-      playbackQueue.value = await operation.call(vutronPlugin, contextual.length === 1 ? { track: contextual[0]! } : { tracks: contextual })
+      await applyQueueEdit(operation.call(vutronPlugin, contextual.length === 1 ? { track: contextual[0]! } : { tracks: contextual }))
       queueNotice.value = contextual.length > 1 ? t(action === 'next' ? 'mobile.batch.queuedNext' : 'mobile.batch.queuedAppend', { count:contextual.length }) : t(action === 'next' ? 'mobile.runtimeText.queuedNext' : 'mobile.runtimeText.queuedEnd', { name: tracks[0]!.name })
-      await refreshPlaybackState(); return true
+      return true
     } catch (cause) { error.value = errorMessage(cause, t(action === 'next' ? 'mobile.runtimeText.playNextFailed' : 'mobile.runtimeText.appendFailed')); return false }
     finally { queueMutationBusy.value = false }
   }
   async function playQueueIndex(index: number, upNext = false) {
     if (!vutronPlugin.playQueueIndex) return
-    try { playbackQueue.value = await vutronPlugin.playQueueIndex({ index, upNext }); await refreshPlaybackState() }
+    try { await applyQueueEdit(vutronPlugin.playQueueIndex({ index, upNext })) }
     catch (cause) { error.value = errorMessage(cause, t('mobile.runtimeText.queuePlayFailed')) }
   }
   async function removeQueueTrack(index: number, upNext = false) {
     if (!vutronPlugin.removeQueueTrack || queueMutationBusy.value) return
     queueMutationBusy.value = true
-    try { const result = await vutronPlugin.removeQueueTrack({ index, upNext }); playbackQueue.value = result; await refreshPlaybackState(); offerQueueUndo(result.undoToken, 'removedQueue') }
+    try { const result = await applyQueueEdit(vutronPlugin.removeQueueTrack({ index, upNext })); offerQueueUndo(result.undoToken, 'removedQueue') }
     catch (cause) { error.value = errorMessage(cause, t('mobile.runtimeText.queueRemoveFailed')) }
     finally { queueMutationBusy.value = false }
   }
@@ -710,7 +789,7 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     offerUndo({ message: undoText(message), undo: async () => {
       if (queueMutationBusy.value) throw new Error(undoText('busy'))
       queueMutationBusy.value = true
-      try { playbackQueue.value = await vutronPlugin.undoPlaybackQueue!({ undoToken }); await refreshPlaybackState() }
+      try { await applyQueueEdit(vutronPlugin.undoPlaybackQueue!({ undoToken })) }
       catch (cause) {
         const message = errorMessage(cause, undoText('restoreFailed'))
         error.value = /队列已改变|queue.*chang/i.test(message) ? undoText('queueChanged') : message
@@ -725,17 +804,17 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     catch (cause) { error.value = errorMessage(cause, t('mobile.runtimeText.sourcesSaveFailed')) }
   }
 
-  async function openLocalCollection(collection: VutronLocalCollection) {
-    if (appNavigation.intercept(() => openLocalCollection(collection))) return
-    rememberPage()
+  async function openLocalCollection(collection: VutronLocalCollection, options: { remember?: boolean } = {}) {
+    if (appNavigation.intercept(() => openLocalCollection(collection, options))) return
+    if (options.remember !== false) rememberPage()
     const requestId = invalidateTrackList()
     selectedPlaylist.value = undefined; selectedEntity.value = undefined; selectedLocalCollection.value = collection
-    tracks.value = []; activeTab.value = 'localCollection'; loading.value = true
+    tracks.value = []; activeTab.value = 'localCollection'; loading.value = true; trackListLoadState.value = 'loading'
     try {
       const result = collection.isLocalBundle ? await vutronPlugin.getLocalPlaylistTracks?.({ playlistId: collection.id })
         : await vutronPlugin.getLocalFolderTracks?.({ folderId: collection.id })
-      if (requestId === trackListRequestId) tracks.value = result?.tracks ?? []
-    } catch (cause) { if (requestId === trackListRequestId) error.value = errorMessage(cause, t('mobile.runtimeText.localPlaylistReadFailed')) }
+      if (requestId === trackListRequestId) { tracks.value = result?.tracks ?? []; trackListLoadState.value = 'complete' }
+    } catch (cause) { if (requestId === trackListRequestId) { error.value = errorMessage(cause, t('mobile.runtimeText.localPlaylistReadFailed')); trackListLoadState.value = 'error' } }
     finally { if (requestId === trackListRequestId) loading.value = false }
   }
 
@@ -751,10 +830,14 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
   function stopPlaybackPolling() { if (playbackTimer !== undefined) clearInterval(playbackTimer); playbackTimer = undefined; stopSleepClock() }
   const mixedLibrary = createMixedLibrary(async () => { await Promise.all([refreshPlaybackState(), loadPlaybackQueue()]) })
   const neteaseRadio = createNeteaseRadio(profile, onlineAvailable, async () => { await Promise.all([refreshPlaybackState(), loadPlaybackQueue()]) })
-  const bilibiliLibrary = createBilibiliLibrary(manualLocalOnly, networkConnected, async () => { await Promise.all([refreshPlaybackState(), loadPlaybackQueue()]) })
+  const bilibiliLibrary = createBilibiliLibrary(manualLocalOnly, networkConnected,
+    async () => { await Promise.all([refreshPlaybackState(), loadPlaybackQueue()]) }, queuePlugin)
   watch([activeTab, activeMusicSourceId], ([tab, source], [previousTab, previousSource]) => {
     if (previousTab === 'search' && tab !== 'search' || source !== previousSource) search.incrementSearchRequest()
-    if (playlistReads.pending && (previousTab === 'playlist' && tab !== 'playlist' || source !== previousSource)) { invalidateTrackList(); loading.value = false }
+    if (playlistReads.pending && (previousTab === 'playlist' && tab !== 'playlist' || source !== previousSource)
+      || entityReads.pending && (previousTab === 'entity' && tab !== 'entity' || source !== previousSource)) {
+      invalidateTrackList(); loading.value = false
+    }
     bilibiliLibrary.suspendBilibiliRequests()
     // Public UID results belong to the library. Home always opens the active account's root.
     if (tab === 'home' && source === 'bilibili' && bilibiliLibrary.bilibiliOwnerId.value) bilibiliLibrary.leaveBilibiliOwner()
@@ -768,15 +851,15 @@ export const useAndroidShellStore = defineStore('androidShell', () => {
     sleepTimerRemainingMs, sleepTimerMinutes, sleepTimerLabel, sleepTimerActive, sleepWaiting, sleepTimerMode, sleepTimerRemainingTracks, sleepTimerFadeSeconds, cacheAllPlaylistsLoading, cacheAllPlaylistsResult,
     lyrics, lyricsLoading, activeTab, loading, error, playback, abLoopEnabled, applyAbLoopState, loggedIn, localOnly, manualLocalOnly, networkConnected, networkReason, connectivityRetrying, connectivityError, hasAccess, onlineAvailable, catalogAvailable, loginVisible, localModeLoading, enterLocalOnly, useAutomaticMode, refreshConnectivity, retryConnectivity, disposeNetworkMonitoring, requestLogin,
     playbackQueue, queueOpen, queueNotice, queueMutationBusy, showPlaybackQueue, loadPlaybackQueue, trackWithContext, queueTrackNext, appendTrackToQueue, queueTracks, playQueueIndex, removeQueueTrack, clearPlayNext,
-    canNavigateBack, playlistOrigin, navigationDirection, navigationScrollY, tabScrollFor, navigateTo, navigateBack, activePluginId, openPlugins, activeMusicSourceId, selectMusicSource, discardMusicSource, retainMusicSources,
+    canNavigateBack, playlistOrigin, navigationDirection, navigationScrollY, tabScrollFor, navigateTo, navigateBack, beginTabScrub: navigation.beginTabScrub, activePluginId, openPlugins, activeMusicSourceId, selectMusicSource, discardMusicSource, retainMusicSources,
     qrLoginKey, qrLoginImage, qrLoginStatus, qrLoginLoading,
     restore, refreshRestoredAccount, login, createQrLogin, checkQrLogin, cancelQrLogin, loadPlaylists, loadOfflinePlaylists, loadHomeData, openPlaylist, cachePlaylist, cachingPlaylistId, cachePluginPlaylist, cachingPluginPlaylist, cacheAllPlaylists, syncOfflinePlaylistSources, openCachedPlaylist, openEntityTracks,
     recentSearches: search.recentSearches, rememberSearch: search.rememberSearch, updateSearchDraft: search.updateSearchDraft,
     runSearch, loadMoreSearch, cancelSearchReads: search.incrementSearchRequest, warmSearchCategory: search.warmSearchCategory, adjacentSearch: search.adjacentSearch, openMv, play, playPlugin, queuePlugin, queuePluginBatch, pluginRadioTrash, reorderLocalPlayback, playAdjacent, pause, resume, stop, seek, cyclePlaybackMode, setPlaybackMode, playbackModeBusy, refreshPlaybackState,
-    pickMusicFolder, loadLocalMusic, loadCacheStatus, refreshCacheAfterMutation, setCacheCapacity, setArtworkCacheCapacity, artworkCacheCapacityMb, cacheCurrent, clearCache,
+    pickMusicFolder, loadLocalMusic, cachedTracksVisible, loadCacheStatus, refreshCacheAfterMutation, setCacheCapacity, setArtworkCacheCapacity, artworkCacheCapacityMb, cacheCurrent, clearCache,
     setSleepTimer, setSleepTimerSeconds, setSleepTimerSettings, sleepTimerBusy, clearSleepTimer, setAutomaticCache, setLibraryAutomaticCache, temporarilyHideOverlay, restoreOverlay,
     autoMatchSources, loadSourceSettings, setAutoMatchSources, setCurrentTrackVolume, setCurrentPlaylistVolume,
-    overlaySettings, overlayEnabled, overlayPlayedColor, overlayUnplayedColor, overlayShadowColor, overlayBackgroundOpacity,
+    overlaySettings, overlayEnabled, canHideLyrics, overlayPlayedColor, overlayUnplayedColor, overlayShadowColor, overlayBackgroundOpacity,
     loadOverlaySettings, toggleLyricOverlay, updateOverlayField, updateOverlayColor,
     updateOverlayBackgroundOpacity, updateCurrentLyricOffset, flushLiveSettings,
     startPlaybackPolling, stopPlaybackPolling, logout

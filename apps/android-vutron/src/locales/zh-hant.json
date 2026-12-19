@@ -9,6 +9,9 @@
     "duration": "依時長",
     "placeholder": "歌曲、歌手或影片",
     "videoPlaceholder": "影片標題或 UP 主",
+    "offlinePlaceholder": "搜尋本機歌曲、歌手或專輯",
+    "noSources": "暫無可用的搜尋平台",
+    "suggestions": "搜尋建議",
     "parts": "分 P",
     "partsFor": "查看「{name}」的分 P",
     "unavailable": "暫時無法播放"
@@ -179,7 +182,9 @@
     "blue": "藍色",
     "purple": "紫色",
     "orange": "橙色",
-    "cyan": "青色"
+    "cyan": "青色",
+    "seamlessScrub": "無縫滑動",
+    "seamlessScrubHint": "按住底部導覽左右滑動，頁面會跟著手指移動。"
   },
   "colorUi": {
     "title": "歌詞顏色與背景",
@@ -263,7 +268,7 @@
     "saveError": "播放設定未儲存成功，請重試；目前修改仍保留。"
   },
   "playlistCache": {
-    "removeHint": "從離線庫移除「{name}」？線上歌單和已快取的音訊會保留。",
+    "removeHint": "從離線庫移除「{name}」並清理不再使用的封面快取？共用封面、音訊、歌詞和原歌單會保留。",
     "pluginSave": "儲存歌單",
     "pluginHint": "把歌單清單和封面存到本機；注意只有標著已快取的歌才能斷網聽。",
     "audioMissing": "未快取音訊",
@@ -308,7 +313,7 @@
     "startTimer": "開始定時",
     "cancelTimer": "取消定時",
     "overlaySubtitle": "懸浮歌詞支援逐字捲動和翻譯同步",
-    "overlayAndLiveSubtitle": "懸浮與實況歌詞可分別開啟",
+    "overlayAndLiveSubtitle": "懸浮與實況歌詞可分別開啟，共用一則通知",
     "showOverlay": "顯示懸浮歌詞",
     "overlayPermission": "第一次開啟需要在系統設定裡允許「顯示在其他應用程式上層」。",
     "hideOverlay": "暫時隱藏 30 秒",
@@ -317,7 +322,8 @@
     "estimateLyrics": "沒有原始逐字資料時估算逐字歌詞",
     "estimateHint": "普通 LRC 歌詞沒有逐字時間，開啟後會按整句時長大致估算進度（遇到停頓或拖長音可能有偏差；有真實逐字歌詞時不受影響）。同時對應用程式內和桌面歌詞生效。",
     "liveLyricsChip": "實況歌詞膠囊",
-    "liveLyricsChipHint": "請在系統設定中允許通知。若系統未顯示狀態列膠囊，歌詞只會以一般通知顯示。",
+    "liveLyricsChipHint": "請在系統設定中允許通知。沒有狀態列膠囊時，歌詞以一般通知顯示。",
+    "hideLyricsHint": "隱藏與恢復只影響已開啟的懸浮歌詞和實況歌詞，開關狀態不變。",
     "lyricColors": "歌詞調色與背景",
     "lyricColorsHint": "展開後調整顏色與透明度",
     "fontSize": "歌詞大小",
@@ -339,6 +345,7 @@
   },
   "comments": {
     "title": "歌曲評論",
+    "jumpTo": "跳轉至 {time}",
     "recommended": "推薦",
     "hot": "熱門",
     "latest": "最新",
@@ -408,7 +415,7 @@
     "cacheHint": "這裡放著儲存過的歌單和音訊；歌單裡只有完整快取過的歌才能斷網聽。",
     "playlistSummary": "{count} 首資料 · 快取歌單",
     "deletePlaylist": "刪除離線歌單",
-    "deleteHint": "要把「{name}」從離線清單裡移走嗎？已快取的音訊、封面、歌詞和雲端歌單都在，也不會打斷目前播放。",
+    "deleteHint": "從離線庫移除「{name}」並清理不再使用的封面快取？共用封面、音訊、歌詞和雲端歌單會保留，目前播放不會中斷。",
     "deleted": "離線歌單已移除，快取音訊和線上歌單保留",
     "onlinePlaylists": "線上歌單",
     "snapshotSystem": "目前無可用網路，正在顯示離線快照",
@@ -652,7 +659,8 @@
   },
   "library": {
     "sidebar": "音樂側欄",
-    "openSidebar": "展開本地音樂側欄",
+    "openSidebar": "展開音樂側欄",
+    "sidebarManage": "音樂管理",
     "closeSidebar": "收起側欄",
     "netease": "網易雲歌單",
     "chooseFolder": "選擇資料夾",

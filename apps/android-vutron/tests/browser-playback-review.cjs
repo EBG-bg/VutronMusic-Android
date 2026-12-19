@@ -53,6 +53,7 @@ module.exports = async ({page, evaluate, wait, delay, root}) => {
   assert.equal(await evaluate('window.reviewSeeks.length'),1,'Expired preview needs confirmation again');
   await evaluate("document.querySelector('.lyric-seek-confirmation button').click()");
   assert.deepEqual(await evaluate('window.reviewSeeks'),[30000,60000]);
+  await checkLyricUpdates(page, evaluate, delay, root);
   // Keep the lyric pane itself unchanged while moving the outer page around it.
   // Extra fixture space makes both partially exposed positions reachable without
   // overriding production pane sizing or scroll/follow code.
@@ -155,3 +156,170 @@ module.exports = async ({page, evaluate, wait, delay, root}) => {
   assert.deepEqual(await evaluate('window.reviewErrors'),[],'No uncaught errors in the changed interactions');
   console.log('PASS: playlist resume position/order; collapse returns without stopping; two-step lyric seeking; stable pane-centered lyrics under outer scrolling, explicit reveal and touch scroll chaining; phone/tablet layouts; floor collapse/reopen without refetch');
 };
+
+async function checkLyricUpdates(page, evaluate, delay, root) {
+  const result = await evaluate(`(async () => {
+    const { store } = window.featureHarness
+    store.stopPlaybackPolling()
+    const { setAppLocale } = await import('/src/platform/i18n.ts')
+    const frame = () => new Promise(requestAnimationFrame)
+    const active = () => document.querySelector('.original-lyric-row[aria-current=true]')
+    const progress = () => [...active().querySelectorAll('.original-lyric-word, .original-lyric-translation')]
+      .map(node => parseFloat(getComputedStyle(node).getPropertyValue('--lyric-progress')))
+    let unrelatedReads = 0
+    const first = { start: 1000, end: 3000, text: 'AB', words: [
+      { start: 1000, end: 2000, text: 'A' }, { start: 2000, end: 3000, text: 'B' }
+    ] }
+    const second = { start: 3000, end: 5000, text: 'CD', words: [] }
+    const third = { start: 5000, end: 7000, get text() { unrelatedReads++; return 'EF' }, words: [] }
+    store.playback = { ...store.playback, position: 1500, playing: false, buffering: false }
+    store.overlaySettings = { ...store.overlaySettings, currentLyricOffsetMs: 0, estimatedWordTiming: false }
+    store.lyrics = { original: [first, second, third], translation: [], pairedTranslations: ['One', 'Two'], source: 'word-timed' }
+    await frame()
+    unrelatedReads = 0
+    const result = { initial: progress() }
+    store.playback.position = 2500
+    await frame()
+    result.forward = progress()
+    store.playback.position = 1250
+    await frame()
+    result.backward = progress()
+    store.playback.position = 3500
+    await frame()
+    result.plain = progress()
+    active().click()
+    await frame()
+    result.unrelatedReads = unrelatedReads
+    result.pending = active().classList.contains('seek-pending')
+    setAppLocale('en')
+    await frame()
+    result.label = document.querySelector('.original-lyric-row:last-child').getAttribute('aria-label')
+    store.overlaySettings = { ...store.overlaySettings, estimatedWordTiming: true }
+    await frame()
+    result.estimated = progress()
+    store.lyrics = { original: [first, { ...second, text: 'XY' }, third], translation: [], pairedTranslations: ['', 'New translation'], source: 'word-timed' }
+    await frame()
+    result.replaced = [active().textContent, active().getAttribute('aria-label'), progress(), !!document.querySelector('.original-lyric-row.seek-pending')]
+    setAppLocale('zh')
+    store.overlaySettings = { ...store.overlaySettings, estimatedWordTiming: false }
+    await frame()
+    const longText = '在拥挤的夜色里继续向前，找到属于自己的节奏。'.repeat(2)
+    const longLyrics = Array.from({ length: 300 }, (_, index) => ({
+      start: 1000 + index * 4000, end: 5000 + index * 4000, text: longText, words: []
+    }))
+    window.lyricReviewLongLyrics = longLyrics
+    store.overlaySettings = { ...store.overlaySettings, estimatedWordTiming: true }
+    store.lyrics = { original: longLyrics, translation: [], pairedTranslations: [], source: 'lrc' }
+    store.playback = { ...store.playback, position: 1000 + 15 * 4000 + 1000, duration: 1300000, playing: false }
+    await frame(); await frame()
+    const activeLarge = document.querySelector('.original-lyric-row[aria-current=true]')
+    result.largeEstimated = {
+      rows: document.querySelectorAll('.original-lyric-row').length,
+      wordNodes: document.querySelectorAll('.original-lyric-word').length,
+      activeWordNodes: activeLarge.querySelectorAll('.original-lyric-word').length,
+      firstInactiveWordNodes: document.querySelector('.original-lyric-row:not([aria-current=true]) .original-lyric-word')?.parentElement?.querySelectorAll('.original-lyric-word').length
+    }
+    store.playback.position = 1000 + 16 * 4000 + 1000
+    await frame(); await frame()
+    const rowsAfterAdvance = [...document.querySelectorAll('.original-lyric-row')]
+    result.estimateAdvance = {
+      activeIndex: rowsAfterAdvance.findIndex(row => row.getAttribute('aria-current') === 'true'),
+      previousWordNodes: rowsAfterAdvance[15].querySelectorAll('.original-lyric-word').length,
+      activeWordNodes: rowsAfterAdvance[16].querySelectorAll('.original-lyric-word').length,
+      totalWordNodes: document.querySelectorAll('.original-lyric-word').length
+    }
+    const nativeRequestAnimationFrame = window.requestAnimationFrame
+    let lyricFrameRequests = 0
+    window.requestAnimationFrame = function (callback) {
+      if (callback.toString().includes('renderClock(now)')) lyricFrameRequests++
+      return nativeRequestAnimationFrame.call(window, callback)
+    }
+    store.overlaySettings = { ...store.overlaySettings, estimatedWordTiming: false }
+    store.lyrics = { original: longLyrics, translation: [], pairedTranslations: [], source: 'lrc' }
+    store.playback = { ...store.playback, position: 1500, duration: 1300000, playing: true, buffering: false }
+    await new Promise(resolve => setTimeout(resolve, 180))
+    result.plainLyricFrameRequests = lyricFrameRequests
+    store.playback.playing = false
+    await frame()
+    lyricFrameRequests = 0
+    store.lyrics = { original: [{ start: 1000, end: 3000, text: 'AB', words: [
+      { start: 1000, end: 2000, text: 'A' }, { start: 2000, end: 3000, text: 'B' }
+    ] }], translation: [], pairedTranslations: [], source: 'word-timed' }
+    store.playback = { ...store.playback, position: 1500, duration: 180000, playing: true, buffering: false }
+    await new Promise(resolve => setTimeout(resolve, 180))
+    result.wordTimedLyricFrameRequests = lyricFrameRequests
+    store.playback.playing = false
+    await frame()
+    lyricFrameRequests = 0
+    store.lyrics = { original: [{ start: 1000, end: 3000, text: 'Translated line', words: [] }],
+      translation: [], pairedTranslations: ['Translated lyric'], source: 'lrc' }
+    store.playback = { ...store.playback, position: 1500, duration: 180000, playing: true, buffering: false }
+    await new Promise(resolve => setTimeout(resolve, 180))
+    result.translatedLyricFrameRequests = lyricFrameRequests
+    store.playback.playing = false
+    await frame()
+    window.requestAnimationFrame = nativeRequestAnimationFrame
+    store.overlaySettings = { ...store.overlaySettings, estimatedWordTiming: false }
+    store.lyrics = { original: [
+      { start: 1000, end: 1700, text: 'Before boundary', words: [] },
+      { start: 1700, end: 2300, text: 'At boundary', words: [] },
+      { start: 2300, end: 5000, text: 'After boundary', words: [] }
+    ], translation: [], pairedTranslations: [], source: 'lrc' }
+    store.playback = { ...store.playback, position: 1500, duration: 5000, playing: true, buffering: false }
+    await new Promise(resolve => setTimeout(resolve, 350))
+    result.plainBoundaryActiveIndex = [...document.querySelectorAll('.original-lyric-row')].findIndex(row => row.getAttribute('aria-current') === 'true')
+    store.playback.playing = false
+    await frame()
+    store.lyrics = { original: [
+      { start: 1000, end: 5000, text: 'Loop start', words: [] },
+      { start: 5000, end: 9000, text: 'Loop end', words: [] },
+      { start: 9000, end: 13000, text: 'After loop', words: [] }
+    ], translation: [], pairedTranslations: [], source: 'lrc' }
+    store.playback = { ...store.playback, position: 5500, duration: 20000, playing: true, buffering: false,
+      abLoop: { enabled: true, startMs: 1000, endMs: 6000, trackId: store.playback.trackId } }
+    await frame()
+    result.loopIndexBeforeEnd = [...document.querySelectorAll('.original-lyric-row')].findIndex(row => row.getAttribute('aria-current') === 'true')
+    await new Promise(resolve => setTimeout(resolve, 650))
+    result.loopIndexAfterEnd = [...document.querySelectorAll('.original-lyric-row')].findIndex(row => row.getAttribute('aria-current') === 'true')
+    store.playback.playing = false
+    store.playback.abLoop = undefined
+    return result
+  })()`)
+  await evaluate(`(()=>{const {store}=window.featureHarness;store.overlaySettings={...store.overlaySettings,estimatedWordTiming:true};store.lyrics={original:window.lyricReviewLongLyrics,translation:[],pairedTranslations:[],source:'lrc'};store.playback={...store.playback,position:1000+15*4000+1000,duration:1300000,playing:false,buffering:false}})()`)
+  await delay(100)
+  const reviewDir = path.join(root, 'personal-0.5.13', 'review')
+  fs.mkdirSync(reviewDir, { recursive: true })
+  const optimized = await page.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+  fs.writeFileSync(path.join(reviewDir, 'lyric-estimate-long-song-after.png'), Buffer.from(optimized.data, 'base64'))
+  await evaluate(`(()=>{for(const row of document.querySelectorAll('.original-lyric-row:not([aria-current=true])')){const text=row.querySelector('.original-lyric-text'),value=text.textContent,words=Array.from(value,character=>{const span=document.createElement('span');span.className='original-lyric-word';span.textContent=character;return span});text.replaceChildren(...words)}})()`)
+  const baseline = await page.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+  fs.writeFileSync(path.join(reviewDir, 'lyric-estimate-long-song-before.png'), Buffer.from(baseline.data, 'base64'))
+  assert.deepEqual(result.initial, [50, 0, 25])
+  assert.deepEqual(result.forward, [100, 50, 75])
+  assert.deepEqual(result.backward, [25, 0, 12.5], 'Rewinding restores future words to their unplayed color')
+  assert.deepEqual(result.plain, [100, 100])
+  assert.equal(result.pending, true)
+  assert.equal(result.unrelatedReads, 0, 'Clock samples, line changes and seek previews leave unrelated lyric text alone')
+  assert.match(result.label, /Double-tap.*EF/, 'Language changes update inactive rows as well')
+  assert.deepEqual(result.estimated, [50, 0, 25])
+  assert.deepEqual(result.replaced, ['XYNew translation', 'Double-tap to seek to: XY', [50, 0, 25], false],
+    'A new family with the same timestamps replaces words, translation, label and seek state')
+  assert.deepEqual(result.largeEstimated, { rows: 300, wordNodes: 343, activeWordNodes: 44, firstInactiveWordNodes: 1 },
+    'Only the active estimated lyric line expands into word spans, even in a long song')
+  assert.deepEqual(result.estimateAdvance, { activeIndex: 16, previousWordNodes: 1, activeWordNodes: 44, totalWordNodes: 343 },
+    'Advancing playback moves word timing to the newly active row and releases the previous row spans')
+  assert.equal(result.plainLyricFrameRequests, 0,
+    'Plain lyrics without translation progress sleep until the next timestamp instead of running a display-frame loop')
+  assert.ok(result.wordTimedLyricFrameRequests >= 5,
+    'Timed lyrics retain smooth per-frame highlighting while words are progressing')
+  assert.ok(result.translatedLyricFrameRequests >= 5,
+    'Translation progress retains smooth per-frame updates')
+  assert.equal(result.plainBoundaryActiveIndex, 1,
+    'Sleeping plain-lyric playback wakes at the next line timestamp')
+  assert.equal(result.loopIndexBeforeEnd, 1)
+  assert.equal(result.loopIndexAfterEnd, 0,
+    'Sleeping plain-lyric playback wakes at an A/B loop boundary and restores the current row')
+  console.log('Lyric performance fixture:', JSON.stringify({ ...result.largeEstimated, plainLyricFrameRequests: result.plainLyricFrameRequests,
+    wordTimedLyricFrameRequests: result.wordTimedLyricFrameRequests, translatedLyricFrameRequests: result.translatedLyricFrameRequests,
+    plainBoundaryActiveIndex: result.plainBoundaryActiveIndex, loopIndexBeforeEnd: result.loopIndexBeforeEnd, loopIndexAfterEnd: result.loopIndexAfterEnd }))
+}

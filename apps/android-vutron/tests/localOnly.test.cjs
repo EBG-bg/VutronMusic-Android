@@ -75,8 +75,9 @@ function fixture({ nativeMode = false, preference = false, sessionProfile, conne
     cancelLibraryRead: method('cancelLibraryRead', () => ({ cancelled: true })),
     getEntityTracks: method('getEntityTracks', () => { throw new Error('Unexpected online entity') })
   }
-  for (const name of ['getSleepTimer', 'setSleepTimer', 'clearSleepTimer',
-    'setTrackVolume', 'setPlaylistVolume', 'setLyricOffset', 'setCacheCapacity']) {
+  for (const name of ['getSleepTimer', 'setSleepTimer', 'clearSleepTimer', 'retryConnectivity',
+    'setTrackVolume', 'setPlaylistVolume', 'setLyricOffset', 'setCacheCapacity',
+    'appendToPlaybackQueue', 'addToPlayNext', 'removeQueueTrack', 'undoPlaybackQueue', 'playQueueIndex', 'queueMusicPlugin']) {
     if (handlers[name]) native[name] = method(name, handlers[name])
   }
   const modules = new Map()
@@ -125,6 +126,7 @@ function fixture({ nativeMode = false, preference = false, sessionProfile, conne
   const store = load(path.join(appRoot, 'src/stores/androidShell.ts')).useAndroidShellStore(instance)
   return {
     store, count, argsFor, nativeState, timers, localStorageValues, listeners,
+    undo: () => load(path.join(appRoot, 'src/platform/undo.ts')).performUndo(),
     publishCover: change => load(path.join(appRoot, 'src/plugins/protocol.ts')).publishPlaylistCover(change),
     publishCovers: changes => load(path.join(appRoot, 'src/plugins/protocol.ts')).publishPlaylistCovers(changes),
     async emitNetwork() { await listeners.get('musicNetworkChanged')?.({}) },
@@ -142,6 +144,170 @@ function assertLocalData(store) {
   assert.equal(store.overlaySettings.fontSize, 26)
   assert.equal(store.autoMatchSources, false)
 }
+
+test('an open queue reuses only the matching response of the current edit', async () => {
+  let token = 'queue-1', tracks = [cachedTrack, localTrack], upNext = [], removed
+  const snapshot = () => ({ queueToken: token, tracks: tracks.slice(), upNext: upNext.slice(), index: 0, mode: 0 })
+  const f = fixture({ sessionProfile: account, handlers: {
+    getPlaybackState: () => ({ trackId: tracks[0].id, track: tracks[0], queueToken: token,
+      queueIndex: 0, queueCount: tracks.length, upNextCount: upNext.length, mode: 0 }),
+    getPlaybackQueue: snapshot,
+    appendToPlaybackQueue: ({ track }) => { tracks.push(track); return snapshot() },
+    addToPlayNext: ({ track }) => { upNext.push(track); return snapshot() },
+    removeQueueTrack: ({ index }) => { removed = tracks.splice(index, 1)[0]; return { ...snapshot(), undoToken: 'undo' } },
+    undoPlaybackQueue: ({ undoToken }) => { assert.equal(undoToken, 'undo'); tracks.splice(1, 0, removed); return snapshot() }
+  } })
+  try {
+    await f.store.restore()
+    await f.store.showPlaybackQueue()
+    const initial = f.count('getPlaybackQueue')
+    await f.store.appendTrackToQueue({ ...cachedTrack, id: 62 })
+    await f.store.queueTrackNext({ ...cachedTrack, id: 63 })
+    await f.store.removeQueueTrack(1)
+    assert.equal(f.store.playbackQueue.tracks.length, 2)
+    assert.equal(await f.undo(), true)
+    assert.equal(f.store.playbackQueue.tracks[1].id, 51)
+    assert.equal(f.store.playbackQueue.upNext[0].id, 63)
+    await f.store.refreshPlaybackState()
+    assert.equal(f.count('getPlaybackQueue'), initial)
+    token = 'queue-2'
+    tracks[1] = { ...localTrack, id: 52 }
+    await f.store.refreshPlaybackState()
+    assert.equal(f.count('getPlaybackQueue'), initial + 1)
+    assert.equal(f.store.playbackQueue.tracks[1].id, 52)
+    assert.equal(f.store.error, '')
+  } finally { f.dispose() }
+})
+
+test('missing or inconsistent queue identity always reloads even for a same-length replacement', async () => {
+  let tracks = [cachedTrack], change
+  const snapshot = () => ({ queueToken: 'now', tracks: tracks.slice(), upNext: [], index: 0, mode: 0 })
+  const f = fixture({ sessionProfile: account, handlers: {
+    getPlaybackState: () => ({ trackId: cachedTrack.id, track: cachedTrack, queueToken: 'now',
+      queueIndex: 0, queueCount: tracks.length, upNextCount: 0, mode: 0 }),
+    getPlaybackQueue: snapshot,
+    appendToPlaybackQueue: ({ track }) => { tracks.push(track); return change(snapshot()) }
+  } })
+  try {
+    await f.store.restore()
+    await f.store.showPlaybackQueue()
+    for (change of [q => ({ ...q, queueToken: undefined }), q => ({ ...q, queueToken: '' }),
+      q => ({ ...q, queueToken: 'old', tracks: q.tracks.map((t, i) => i ? localTrack : t) }),
+      q => ({ ...q, index: 1 }), q => ({ ...q, mode: 1 }), q => ({ ...q, tracks: q.tracks.slice(1) }),
+      q => ({ ...q, upNext: [localTrack] }), q => ({ ...q, tracks: q.tracks.map(t => ({ ...t, localUri: 'file:///other' })) })]) {
+      const initial = f.count('getPlaybackQueue')
+      await f.store.appendTrackToQueue({ ...cachedTrack, id: 62 })
+      assert.equal(f.count('getPlaybackQueue'), initial + 1)
+      assert.equal(f.store.playbackQueue.tracks.at(-1).id, 62)
+      await f.store.refreshPlaybackState()
+      assert.equal(f.count('getPlaybackQueue'), initial + 1)
+    }
+  } finally { f.dispose() }
+})
+
+test('overlapping queue reads cannot overwrite a newer edit or a concurrent skip', async () => {
+  let tracks = [cachedTrack, localTrack], index = 0, delayRead, delayEdit
+  const snapshot = () => ({ queueToken: 'queue', tracks: tracks.slice(), upNext: [], index, mode: 0 })
+  const f = fixture({ sessionProfile: account, handlers: {
+    getPlaybackState: () => ({ trackId: tracks[index].id, track: tracks[index], queueToken: 'queue',
+      queueIndex: index, queueCount: tracks.length, upNextCount: 0, mode: 0 }),
+    getPlaybackQueue: () => delayRead ? delayRead.promise : snapshot(),
+    appendToPlaybackQueue: ({ track }) => { tracks.push(track); return delayEdit ? delayEdit.promise : snapshot() }
+  } })
+  try {
+    await f.store.restore()
+    await f.store.showPlaybackQueue()
+    const old = snapshot()
+    delayRead = deferred()
+    const first = f.store.loadPlaybackQueue()
+    await f.store.appendTrackToQueue({ ...cachedTrack, id: 63 })
+    delayRead.resolve(old)
+    await first
+    delayRead = undefined
+    assert.equal(f.store.playbackQueue.tracks.length, 3)
+    delayEdit = deferred()
+    const second = f.store.appendTrackToQueue({ ...cachedTrack, id: 64 })
+    const late = snapshot()
+    index = 1
+    await f.store.refreshPlaybackState()
+    assert.equal(f.store.playbackQueue.index, 1)
+    delayEdit.resolve(late)
+    await second
+    assert.equal(f.store.playbackQueue.index, 1)
+    assert.equal(f.store.playbackQueue.tracks.at(-1).id, 64)
+    assert.equal(f.store.error, '')
+  } finally { f.dispose() }
+})
+
+test('a closed queue still reconciles out-of-order full reads and late selection replies', async () => {
+  let tracks = [cachedTrack, localTrack], index = 0, pendingRead, pendingEdit
+  const pendingSelection = deferred()
+  const snapshot = () => ({ queueToken: 'queue', tracks: tracks.slice(), upNext: [], index, mode: 0 })
+  const f = fixture({ sessionProfile: account, handlers: {
+    getPlaybackState: () => ({ trackId: tracks[index].id, track: tracks[index], queueToken: 'queue',
+      queueIndex: index, queueCount: tracks.length, upNextCount: 0, mode: 0 }),
+    getPlaybackQueue: () => pendingRead ? pendingRead.promise : snapshot(),
+    playQueueIndex: ({ index: next }) => { index = next; return pendingSelection.promise },
+    appendToPlaybackQueue: ({ track }) => { tracks.push(track); return pendingEdit ? pendingEdit.promise : snapshot() }
+  } })
+  try {
+    await f.store.restore()
+    pendingRead = deferred()
+    const old = snapshot()
+    const showing = f.store.showPlaybackQueue()
+    f.store.queueOpen = false
+    pendingEdit = deferred()
+    const editing = f.store.appendTrackToQueue({ ...cachedTrack, id: 64 })
+    pendingRead.resolve(old)
+    await showing
+    pendingRead = undefined
+    pendingEdit.resolve(snapshot())
+    await editing
+    pendingEdit = undefined
+    assert.equal(f.store.playbackQueue.tracks.at(-1).id, 64)
+    const selection = f.store.playQueueIndex(1)
+    const delayed = snapshot()
+    await f.store.appendTrackToQueue({ ...cachedTrack, id: 65 })
+    pendingSelection.resolve(delayed)
+    await selection
+    assert.equal(f.store.playbackQueue.index, 1)
+    assert.equal(f.store.playbackQueue.tracks.at(-1).id, 65)
+    assert.equal(f.store.queueOpen, false)
+    assert.equal(f.store.error, '')
+  } finally { f.dispose() }
+})
+
+test('a cancelled home refresh stays silent and a late reply cannot replace data after recovery', async () => {
+  const pending = deferred()
+  let reads = 0
+  const fresh = { banners: [], playlists: [{ id: 83, name: 'New' }], artists: [], albums: [], charts: [], dailyTracks: [] }
+  const f = fixture({ sessionProfile: account, handlers: { getHomeData: () => {
+    if (++reads === 1) throw Object.assign(new Error('cancelled during network change'), { code: 'REQUEST_CANCELLED' })
+    if (reads === 2) return pending.promise
+    if (reads === 3) return fresh
+    throw new Error('Home service unavailable')
+  } } })
+  try {
+    await f.store.restore()
+    assert.equal(f.store.error, '')
+    assert.equal(f.store.homeLoading, false)
+    const old = f.store.loadHomeData()
+    assert.equal(f.store.homeLoading, true)
+    f.nativeState.connected = false
+    await f.emitNetwork()
+    f.nativeState.connected = true
+    await f.emitNetwork()
+    await new Promise(setImmediate)
+    assert.equal(reads, 3)
+    assert.equal(f.store.homeData.playlists[0].id, 83)
+    pending.resolve({ ...fresh, playlists: [{ id: 84, name: 'Old' }] })
+    await old
+    assert.equal(f.store.homeData.playlists[0].id, 83)
+    await f.store.loadHomeData()
+    assert.match(f.store.error, /Home service unavailable/)
+    assert.equal(f.store.homeData.playlists[0].id, 83)
+  } finally { f.dispose() }
+})
 
 test('local cover notifications refresh offline directory, current detail and back navigation without networking or stale results', async () => {
   const pending = deferred()
@@ -575,6 +741,92 @@ test('offline cold start retains the account and reconnects without a new login 
   assert.equal(f.listeners.size, 0)
 })
 
+test('an unreachable music API switches to fresh snapshots and rejects late online results even after recovery', async () => {
+  const stale = deferred()
+  let slow = false, version = 1
+  const f = fixture({ sessionProfile: account, handlers: {
+    getLocalOnly: (_, state) => ({ enabled: !state.connected, manual: false, connected: state.connected, reason: state.connected ? null : 'unreachable' }),
+    getCachedPlaylists: () => ({ playlists: [{ ...cachedPlaylist, name: 'snapshot-' + version }] }),
+    getHomeData: () => slow ? stale.promise : { playlists: [{ id: version, name: 'home-' + version }] }
+  } })
+  await f.store.restore()
+  f.store.activeTab = 'library'
+  f.store.error = 'connection closed'
+  slow = true
+  const reading = f.store.loadHomeData()
+  version = 2
+  f.nativeState.connected = false
+  await f.emitNetwork()
+  assert.equal(f.store.localOnly, true)
+  assert.equal(f.store.manualLocalOnly, false)
+  assert.equal(f.store.networkReason, 'unreachable')
+  assert.equal(f.store.error, '')
+  assert.equal(f.store.homeLoading, false)
+  assert.equal(f.store.cachedPlaylists[0].name, 'snapshot-2')
+  assert.equal(f.store.profile.userId, account.userId)
+  assert.equal(f.count('restorePlayback'), 1)
+  assert.equal(f.count('getPlaybackQueue'), 1)
+  const cachedReads = f.count('getCachedPlaylists')
+  await f.emitNetwork()
+  assert.equal(f.count('getCachedPlaylists'), cachedReads)
+  slow = false
+  f.nativeState.connected = true
+  await f.emitNetwork()
+  stale.resolve({ playlists: [{ id: 9, name: 'stale' }] })
+  await reading
+  assert.equal(f.store.homeData.playlists[0].name, 'home-2')
+  assert.equal(f.store.networkReason, null)
+  assert.equal(f.store.onlineAvailable, true)
+  assert.equal(f.count('getPlaylists'), 2)
+  f.dispose()
+})
+
+test('disconnect while restoring local state is applied before the first online request', async () => {
+  const waiting = deferred(), loading = deferred()
+  const f = fixture({ sessionProfile: account, handlers: {
+    restorePlayback: () => { loading.resolve(); return waiting.promise }
+  } })
+  const restoring = f.store.restore()
+  await loading.promise
+  f.nativeState.connected = false
+  await f.emitNetwork()
+  waiting.resolve()
+  await restoring
+  assert.equal(f.store.localOnly, true)
+  assert.equal(f.store.networkReason, 'system')
+  assert.equal(f.count('getPlaylists'), 0)
+  assert.equal(f.count('getHomeData'), 0)
+  assertLocalData(f.store)
+  f.dispose()
+})
+
+test('a late or repeated connectivity check cannot override an explicit local mode choice', async () => {
+  const waiting = deferred()
+  const f = fixture({ sessionProfile: account, connected: false, handlers: { retryConnectivity: () => waiting.promise } })
+  await f.store.restore()
+  const checking = f.store.retryConnectivity()
+  await f.store.retryConnectivity()
+  await f.store.enterLocalOnly()
+  waiting.resolve({ enabled: false, manual: false, connected: true })
+  await checking
+  await f.store.retryConnectivity()
+  assert.equal(f.count('retryConnectivity'), 1)
+  assert.equal(f.store.manualLocalOnly, true)
+  assert.equal(f.store.localOnly, true)
+  assert.equal(f.count('getPlaylists'), 0)
+  f.dispose()
+})
+
+test('a real disconnect does not dismiss a concurrent account or storage error', async () => {
+  const f = fixture({ sessionProfile: account })
+  await f.store.restore()
+  f.store.error = 'HTTP 401 unauthorized'
+  f.nativeState.connected = false
+  await f.emitNetwork()
+  assert.equal(f.store.error, 'HTTP 401 unauthorized')
+  f.dispose()
+})
+
 test('manual offline survives disconnect/reconnect until the user enables automatic mode', async () => {
   const f = fixture({ sessionProfile: account }); await f.store.restore()
   f.store.activeTab = 'settings'
@@ -736,6 +988,99 @@ test('sleep timer ignores a stale poll, saves exact seconds and stops its foregr
   await f.store.clearSleepTimer();assert.equal(f.store.sleepTimerRemainingMs,0)
   assert.equal([...f.timers.values()].filter(t=>t.interval===250).length,0)
   f.dispose()
+})
+
+test('player artist reads a portrait with the songs and ignores stale entity replies', async () => {
+  const pending = deferred()
+  const f = fixture({ sessionProfile: account, handlers: {
+    getEntityTracks: ({ id }) => id === 1 ? pending.promise
+      : { tracks: [{ id }], ...(id === 4 ? {} : { picUrl: 'https://example.test/' + id }) },
+  } })
+  await f.store.restore()
+  const first = f.store.openEntityTracks('artists', 1, 'First artist')
+  await f.store.openEntityTracks('artists', 2, 'Second artist')
+  pending.resolve({ tracks: [{ id: 1 }], picUrl: 'https://example.test/1' })
+  await first
+  assert.equal(f.store.selectedEntity.picUrl, 'https://example.test/2')
+  assert.equal(f.store.tracks[0].id, 2)
+  assert.equal(f.count('getEntityTracks'), 2)
+  await f.store.openEntityTracks('artists', 3, 'From search', 'https://example.test/search')
+  assert.equal(f.store.selectedEntity.picUrl, 'https://example.test/search')
+  await f.store.openEntityTracks('artists', 4, 'Older bridge')
+  assert.equal(f.store.selectedEntity.picUrl, undefined)
+  assert.equal(f.store.tracks[0].id, 4)
+  await f.store.openEntityTracks('albums', 5, 'Album')
+  assert.equal(f.store.selectedEntity.picUrl, undefined)
+})
+
+test('back navigation retries an interrupted detail read once and keeps a completed empty result', async () => {
+  const pending = []
+  const f = fixture({ sessionProfile: account, handlers: {
+    getEntityTracks: () => { const request = deferred(); pending.push(request); return request.promise },
+  } })
+  try {
+    await f.store.restore()
+    const firstRead = f.store.openEntityTracks('artists', 101, 'Delayed artist')
+    assert.ok(f.argsFor('getEntityTracks')[0].requestToken)
+    f.store.navigateTo('settings')
+    assert.equal(f.count('cancelLibraryRead'), 1, 'leaving cancels the native detail request')
+    assert.equal(f.store.navigateBack(), true)
+    assert.equal(pending.length, 2, 'returning to an unfinished page starts one replacement read')
+    pending[1].resolve({ tracks: [{ id: 2, name: 'Current result' }] })
+    await new Promise(resolve => setImmediate(resolve))
+    pending[0].resolve({ tracks: [{ id: 1, name: 'Stale result' }] })
+    await firstRead
+    assert.equal(f.store.activeTab, 'entity')
+    assert.equal(f.store.tracks[0].id, 2, 'the abandoned request cannot overwrite the restored page')
+    assert.equal(f.count('getEntityTracks'), 2)
+  } finally { f.dispose() }
+
+  const empty = fixture({ sessionProfile: account, handlers: { getEntityTracks: () => ({ tracks: [] }) } })
+  try {
+    await empty.store.restore()
+    await empty.store.openEntityTracks('artists', 102, 'Empty artist')
+    empty.store.navigateTo('settings')
+    assert.equal(empty.store.navigateBack(), true)
+    assert.deepEqual(empty.store.tracks, [])
+    assert.equal(empty.count('getEntityTracks'), 1, 'a successful empty result is restored without rereading')
+  } finally { empty.dispose() }
+})
+
+test('Bilibili queue actions use the shared queue result and report failures', async () => {
+  const current = { id: 'current', name: 'Current', pluginId: 'bilibili', pluginAccountScope: 'bili-a', pluginTrackId: 'current' }
+  let tracks = [current], rejectNext = false
+  const snapshot = () => ({ tracks: tracks.map(row => ({ ...row })), index: 0, upNext: [], mode: 0, queueToken: 'bili-queue' })
+  const f = fixture({ sessionProfile: account, handlers: {
+    getPlaybackState: () => ({ trackId: current.id, track: { ...current }, playing: false, queueToken: 'bili-queue', queueIndex: 0, queueCount: tracks.length, upNextCount: 0, mode: 0, error: '' }),
+    getPlaybackQueue: () => snapshot(),
+    queueMusicPlugin: ({ track, tracks: batch, accountScope }) => {
+      assert.equal(accountScope, 'bili-a')
+      if (rejectNext) throw new Error('插件账号已变化，请重新打开音乐库')
+      for (const row of batch || [track]) tracks.push({ ...row, pluginAccountScope: accountScope, pluginTrackId: row.id })
+      return snapshot()
+    },
+  } })
+  try {
+    await f.store.restore()
+    f.store.stopPlaybackPolling()
+    const queueReadsBefore = f.count('getPlaybackQueue')
+    f.store.bilibiliPlugin = { id: 'bilibili', accountScope: 'bili-a', enabled: true }
+    const track = { id: 'track-2', name: 'Queued song', pluginId: 'bilibili', playable: true, sourceContext: {} }
+    assert.equal(await f.store.queueBilibiliTrack(track, 'append'), true)
+    assert.equal(f.store.playbackQueue.tracks.length, 2)
+    assert.equal(f.store.playbackQueue.tracks[1].id, 'track-2')
+    assert.match(f.store.queueNotice, /Queued song/)
+    assert.equal(f.count('getPlaybackQueue'), queueReadsBefore, 'the mutation response is reused instead of fetching the queue again')
+
+    rejectNext = true
+    f.store.error = ''
+    f.store.queueNotice = ''
+    assert.equal(await f.store.queueBilibiliTrack(track, 'next'), false)
+    assert.match(f.store.error, /账号已变化/)
+    assert.equal(f.store.queueNotice, '')
+    assert.equal(f.count('queueMusicPlugin'), 2)
+    assert.equal(f.count('getPlaybackQueue'), queueReadsBefore)
+  } finally { f.dispose() }
 })
 
 test('guest search starts on demand and does not enable account actions', async () => {

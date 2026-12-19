@@ -2,6 +2,7 @@ import { isMotionReduced } from '../platform/motion'
 import { prepareNavigationSwipeEnter, prepareNavigationSwipeLeave } from './mainNavigationSwipe'
 
 interface SwipeHooks {
+  scrubbing: { readonly value: boolean }
   prepareEnter(element: Element): void
   prepareLeave(element: Element): void
 }
@@ -11,6 +12,7 @@ export function createPageTransition(swipe: SwipeHooks, reverse: () => boolean) 
   let pending: { distance: number; width: number; direction: number } | undefined
   function leave(element: Element) {
     pending = undefined
+    if (swipe.scrubbing.value) return
     const deck = element.parentElement
     const interrupted = element.hasAttribute('data-swipe-commit')
     const distance = interrupted ? parseFloat(getComputedStyle(element).translate) || 0 : 0
@@ -33,6 +35,7 @@ export function createPageTransition(swipe: SwipeHooks, reverse: () => boolean) 
     pending = { distance, width, direction }
   }
   function enter(element: Element) {
+    if (swipe.scrubbing.value) return
     swipe.prepareEnter(element)
     const handoff = pending
     pending = undefined

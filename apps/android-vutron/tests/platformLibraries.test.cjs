@@ -54,6 +54,28 @@ function deferred() { let resolve; const promise = new Promise(done => { resolve
 const header = (id, revision = 1) => ({ id, revision, name: id, trackCount: 1 })
 const page = id => ({ playlist: header(id), tracks: [{ id: 1, mixedEntryId: id + ':1' }], hasMore: true, nextOffset: 1 })
 
+test('plugin bridge aliases the single Capacitor proxy and does not register it again', () => {
+  const registrations = []
+  const evaluate = (relative, requireDependency) => {
+    const filename = path.join(root, relative), module = { exports: {} }
+    const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+    }).outputText
+    new Function('exports', 'require', output)(module.exports, requireDependency)
+    return module.exports
+  }
+  const native = evaluate('platform/vutronPlugin.ts', name => {
+    assert.equal(name, '@capacitor/core')
+    return { registerPlugin: name => { registrations.push(name); return { registeredAs: name } } }
+  })
+  const bridge = evaluate('plugins/bridge.ts', name => {
+    assert.equal(name, '../platform/vutronPlugin')
+    return { vutronPlugin: native.vutronPlugin }
+  })
+  assert.deepEqual(registrations, ['VutronMusic'])
+  assert.equal(bridge.musicPluginBridge, native.vutronPlugin)
+})
+
 test('mixed pages ignore late responses, send the current revision and retain loaded tracks on conflicts', async () => {
   const old = deferred(), requests = []
   const api = { getMixedPlaylistTracks: async request => {
@@ -134,7 +156,7 @@ test('Bilibili depends on its own source/account, drops old-account favourites a
       return pending.promise
     }
   }
-  const store = load('stores/domains/bilibiliLibrary.ts', {}, api).createBilibiliLibrary(manual, connected, async () => {})
+  const store = load('stores/domains/bilibiliLibrary.ts', {}, api).createBilibiliLibrary(manual, connected, async () => {}, async () => true)
   assert.equal(calls, 0)
   await store.refreshBilibiliSession()
   assert.equal(store.bilibiliLoggedIn.value, true)
@@ -177,7 +199,7 @@ test('Bilibili covers recover once, custom art survives and playback gets only i
     },
   }
   const scope = vue.effectScope()
-  const store = scope.run(() => load('stores/domains/bilibiliLibrary.ts', {}, bridge).createBilibiliLibrary(vue.ref(false), vue.ref(true), async () => {}))
+  const store = scope.run(() => load('stores/domains/bilibiliLibrary.ts', {}, bridge).createBilibiliLibrary(vue.ref(false), vue.ref(true), async () => {}, async () => true))
   try {
     await store.refreshBilibiliSession()
     await store.loadBilibiliFavorites()
@@ -226,7 +248,7 @@ test('Bilibili retries interrupted covers and never advances on a different fold
       return { code: 200, data: [song('last')], hasMore: false, sourceContext: { mediaId: '17', pn: 4 } }
     },
   }
-  const store = scope.run(() => load('stores/domains/bilibiliLibrary.ts', {}, bridge).createBilibiliLibrary(vue.ref(false), connected, async () => {}))
+  const store = scope.run(() => load('stores/domains/bilibiliLibrary.ts', {}, bridge).createBilibiliLibrary(vue.ref(false), connected, async () => {}, async () => true))
   try {
     await store.refreshBilibiliSession()
     await store.loadBilibiliFavorites()
@@ -270,7 +292,7 @@ test('local cover edits synchronize Bilibili, generic detail, history and unmoun
   }
   const factory = load('plugins/usePluginLibrary.ts', {}, bridge, modules).usePluginLibrary
   const scope = vue.effectScope(), api = scope.run(() => factory(vue.ref('bilibili'), vue.ref(false), bridge))
-  const biliScope = vue.effectScope(), bili = biliScope.run(() => load('stores/domains/bilibiliLibrary.ts', {}, bridge, modules).createBilibiliLibrary(offline, vue.ref(true), async () => {}))
+  const biliScope = vue.effectScope(), bili = biliScope.run(() => load('stores/domains/bilibiliLibrary.ts', {}, bridge, modules).createBilibiliLibrary(offline, vue.ref(true), async () => {}, async () => true))
   await api.initialize(true); await api.open(api.rows.value[0], 'playlists')
   await bili.refreshBilibiliSession(); await bili.loadBilibiliFavorites(); await bili.openBilibiliFavorite(bili.bilibiliFavorites.value[0])
   delayed = true

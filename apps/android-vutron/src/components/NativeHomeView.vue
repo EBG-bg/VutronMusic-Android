@@ -37,6 +37,16 @@ const preview = inject(navigationPreviewKey, false)
 const shelfOwner = store.profile?.userId
 const home = ref<HTMLElement>()
 const shelves = () => home.value?.querySelectorAll<HTMLElement>('[data-home-shelf]') ?? []
+const heroEntries = computed(() => {
+  const banners = store.homeData.banners
+  if (!preview || banners.length <= 3) return banners.map((banner, index) => ({ banner, index }))
+  const length = banners.length
+  const center = ((props.heroIndex % length) + length) % length
+  return [-1, 0, 1].map(delta => {
+    const index = (center + delta + length) % length
+    return { banner: banners[index]!, index }
+  })
+})
 function previewItems<T>(items: T[], shelf: string) {
   return preview ? items.slice(0, Math.max(8, props.shelfPositions.get(shelf)?.previewCount ?? 0)) : items
 }
@@ -94,21 +104,24 @@ function heroPosition(index: number) {
   const delta = (index - props.heroIndex + length) % length
   return delta === 0 ? 'hero-center' : delta === 1 ? 'hero-right' : delta === length - 1 ? 'hero-left' : 'hero-hidden'
 }
-let heroTouchStart = 0
+let heroTouchStart: Touch | undefined
 function endHeroSwipe(event: TouchEvent) {
-  const distance = (event.changedTouches[0]?.clientX ?? heroTouchStart) - heroTouchStart
-  if (Math.abs(distance) >= 35) emit('heroMove', distance < 0 ? 1 : -1)
+  const start = heroTouchStart, end = event.changedTouches[0]
+  heroTouchStart = undefined
+  if (!start || !end || start.identifier !== end.identifier) return
+  const dx = end.clientX - start.clientX, dy = end.clientY - start.clientY
+  if (Math.abs(dx) >= Math.max(35, Math.abs(dy) * 1.35)) emit('heroMove', dx < 0 ? 1 : -1)
 }
 </script>
 
 <template>
   <section ref="home" class="page home-page">
     <div class="home-greeting"><div><h2>{{ $t('mobile.home.forYou') }}</h2></div><button class="home-search-shortcut" type="button" :aria-label="$t('mobile.shellUi.searchMusic')" @click="emit('navigate', 'search')"><OriginalIcon name="search" /></button></div>
-    <div v-if="store.homeData.banners.length" class="hero-carousel" :aria-label="$t('mobile.shellUi.carousel')" @touchstart.passive="heroTouchStart = $event.touches[0]?.clientX ?? 0" @touchend.passive="endHeroSwipe">
-      <button v-for="(banner, index) in store.homeData.banners" :key="`${banner.id}-${index}`" class="hero-card" :class="heroPosition(index)" :tabindex="heroPosition(index) === 'hero-hidden' ? -1 : 0" :aria-hidden="heroPosition(index) === 'hero-hidden'" type="button" @click="emit('hero', index)">
-        <CoverImage :src="banner.picLocalUri || banner.picUrl" :remote-src="banner.picUrl" loading="eager" alt="" /><span class="hero-shade"></span><span class="hero-label">{{ banner.typeTitle || $t('mobile.home.daily') }}</span>
+    <div v-if="store.homeData.banners.length" class="hero-carousel" :aria-label="$t('mobile.shellUi.carousel')" @touchstart.passive="heroTouchStart = $event.touches.length === 1 ? $event.touches[0] : undefined" @touchend.passive="endHeroSwipe" @touchcancel="heroTouchStart = undefined">
+      <button v-for="entry in heroEntries" :key="`${entry.banner.id}-${entry.index}`" class="hero-card" :class="heroPosition(entry.index)" :tabindex="heroPosition(entry.index) === 'hero-hidden' ? -1 : 0" :aria-hidden="heroPosition(entry.index) === 'hero-hidden'" type="button" @click="emit('hero', entry.index)">
+        <CoverImage :src="entry.banner.picLocalUri || entry.banner.picUrl" :remote-src="entry.banner.picUrl" loading="eager" alt="" /><span class="hero-shade"></span><span class="hero-label">{{ entry.banner.typeTitle || $t('mobile.home.daily') }}</span>
       </button>
-      <div class="hero-dots"><button v-for="(banner, index) in store.homeData.banners" :key="`${banner.id}-${index}`" type="button" :class="{ active: index === heroIndex }" :aria-label="$t('mobile.shellUi.carouselItem', { count: index + 1 })" @click="emit('heroSelect', index)"></button></div>
+      <div class="hero-dots"><button v-for="entry in heroEntries" :key="`dot-${entry.banner.id}-${entry.index}`" type="button" :class="{ active: entry.index === heroIndex }" :aria-label="$t('mobile.shellUi.carouselItem', { count: entry.index + 1 })" @click="emit('heroSelect', entry.index)"></button></div>
     </div>
 
     <div v-if="showQuickHub" class="home-quick-hub" role="navigation" :aria-label="$t('nav.library')">
@@ -207,10 +220,9 @@ function endHeroSwipe(event: TouchEvent) {
   color: color-mix(in srgb, #ec638a 72%, var(--ink));
   background: color-mix(in srgb, #ec638a 14%, var(--surface));
 }
-.home-quick-copy { min-width: 0; }
-.home-quick-copy b, .home-quick-copy small { display: block; }
-.home-quick-copy b { font-size: .84375rem; font-weight: 680; line-height: 1.35; overflow-wrap: anywhere; }
-.home-quick-copy small { margin-top: 3px; color: var(--muted); font-size: .71875rem; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.home-quick-copy { min-width: 0; overflow-wrap: anywhere; text-wrap: balance; }
+.home-quick-copy b { display: block; font-size: .84375rem; font-weight: 680; line-height: 1.35; }
+.home-quick-copy small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-top: 3px; color: var(--muted); font-size: .71875rem; line-height: 1.4; }
 @media (max-width: 520px) {
   .home-quick-hub:has(> :nth-child(3)) .home-quick-card { flex-direction: column; padding: 10px 4px; text-align: center; gap: 6px; }
   .home-quick-hub:has(> :nth-child(3)) .home-quick-copy { max-width: 100%; }

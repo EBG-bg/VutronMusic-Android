@@ -113,17 +113,25 @@ final class LocalPlaylistStore {
     }
 
     static File resolveEntry(File directory, String name) throws IOException {
+        return resolveEntry(directory, name, directory.getCanonicalPath() + File.separator);
+    }
+
+    private static File resolveEntry(File directory, String name, String directoryPrefix) throws IOException {
         String normalized = name == null ? "" : name.replace('\\', '/');
         if (normalized.isEmpty() || normalized.startsWith("/") || normalized.contains("../")
                 || normalized.matches("^[A-Za-z]:.*")) throw new IOException("压缩包路径无效");
         File target = new File(directory, normalized).getCanonicalFile();
-        if (!target.getPath().startsWith(directory.getCanonicalPath() + File.separator)) {
+        if (!target.getPath().startsWith(directoryPrefix)) {
             throw new IOException("压缩包路径越界");
         }
         return target;
     }
 
     static JSONObject load(File directory) throws IOException, JSONException {
+        return load(directory, false);
+    }
+
+    private static JSONObject load(File directory, boolean summaryOnly) throws IOException, JSONException {
         File manifest = new File(directory, "manifest.json");
         if (!manifest.isFile()) throw new IOException("缺少 manifest.json");
         JSONObject data;
@@ -139,7 +147,10 @@ final class LocalPlaylistStore {
         }
         JSONArray raw = data.optJSONArray("tracks");
         if (raw == null) throw new IOException("manifest 缺少 tracks");
-        JSONArray tracks = new JSONArray();
+        String playlistId = id(directory);
+        String directoryPrefix = directory.getCanonicalPath() + File.separator;
+        JSONArray tracks = summaryOnly ? null : new JSONArray();
+        int trackCount = 0;
         for (int index = 0; index < raw.length(); index++) {
             JSONObject source = raw.optJSONObject(index);
             if (source == null) continue;
@@ -147,9 +158,12 @@ final class LocalPlaylistStore {
             boolean onlineOnly = relative.isEmpty() && source.optBoolean("onlineOnly") && source.optLong("neteaseId") > 0;
             File audio = null;
             if (!onlineOnly) {
-                try { audio = resolveEntry(directory, relative); } catch (IOException invalidPath) { continue; }
+                try { audio = resolveEntry(directory, relative, directoryPrefix); } catch (IOException invalidPath) { continue; }
                 if (!audio.isFile()) continue;
             }
+            // Manifest counts can be stale after a file disappears. Count the same playable rows in both views.
+            trackCount++;
+            if (summaryOnly) continue;
             String artist = source.optString("artist", "本地文件");
             JSONObject row = new JSONObject()
                     .put("id", onlineOnly ? source.optLong("neteaseId") : Math.max(1L, Math.abs((long) (directory + relative).hashCode())))
@@ -160,7 +174,7 @@ final class LocalPlaylistStore {
                     .put("localHasTitle", !source.optString("name", "").trim().isEmpty())
                     .put("ar", new JSONArray().put(new JSONObject().put("name", artist)))
                     .put("al", new JSONObject().put("name", source.optString("album", "")))
-                    .put("localPlaylistId", id(directory));
+                    .put("localPlaylistId", playlistId);
             if (audio != null) row.put("localUri", "file://" + audio.toURI().getRawPath()).put("localFileName", audio.getName());
             else row.put("onlineOnly", true).put("localEntryKey", source.optString("entryKey", "netease:" + source.optLong("neteaseId")));
             // A local database row id is not automatically a NetEase identity.
@@ -168,24 +182,52 @@ final class LocalPlaylistStore {
             if (!source.optString("picUrl").isEmpty()) row.put("picUrl", source.optString("picUrl"));
             tracks.put(row);
         }
-        return data.put("id", id(directory)).put("localTracks", tracks)
-                .put("name", data.optString("name", "桌面本地歌单"))
+        String name = data.optString("name", "桌面本地歌单");
+        if (summaryOnly) return new JSONObject().put("id", playlistId).put("name", name)
+                .put("description", data.optString("description")).put("createTime", data.optLong("createTime", 0))
+                .put("trackCount", trackCount).put("isLocalBundle", true);
+        return data.put("id", playlistId).put("localTracks", tracks)
+                .put("name", name)
                 .put("isLocalBundle", true).put("bundleDir", directory.getPath())
-                .put("trackCount", tracks.length());
+                .put("trackCount", trackCount);
     }
 
     static JSONArray list(File root) {
+        return list(root, false);
+    }
+
+    static JSONArray summaries(File root) {
+        return list(root, true);
+    }
+
+    private static JSONArray list(File root, boolean summaryOnly) {
         JSONArray playlists = new JSONArray();
         File[] directories = root.listFiles(File::isDirectory);
         if (directories == null) return playlists;
         Arrays.sort(directories, Comparator.comparing(File::getName));
         for (File directory : directories) {
             if (directory.getName().startsWith(".")) continue;
-            try { playlists.put(load(directory)); } catch (IOException | JSONException invalidBundle) {
+            try { playlists.put(load(directory, summaryOnly)); } catch (IOException | JSONException invalidBundle) {
                 // Keep unavailable imports on disk; a listing must never remove user data.
             }
         }
         return playlists;
+    }
+
+    static JSONArray tracks(File root, String playlistId) {
+        if (playlistId == null || !playlistId.startsWith("bundle:")) return null;
+        // Older imports have non-UUID names. Only accept the exact name of a visible direct child.
+        String name = playlistId.substring("bundle:".length());
+        if (name.isEmpty() || name.startsWith(".") || name.contains("/") || name.contains("\\") || name.indexOf('\0') >= 0) return null;
+        File directory = new File(root, name);
+        try {
+            File canonical = directory.getCanonicalFile();
+            if (!root.getCanonicalFile().equals(canonical.getParentFile()) || !name.equals(canonical.getName())
+                    || !directory.isDirectory()) return null;
+            return load(directory).getJSONArray("localTracks");
+        } catch (IOException | JSONException invalidBundle) {
+            return null;
+        }
     }
 
     static JSONArray tracks(File root) {

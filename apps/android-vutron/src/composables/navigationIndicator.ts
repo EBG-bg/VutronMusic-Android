@@ -33,7 +33,9 @@ export function useNavigationIndicator(root: Readonly<Ref<HTMLElement | undefine
   }, { flush: 'post', immediate: true })
   const style = computed(() => {
     const rows = geometry.value
-    if (!rows.length) return { width: '0px', height: '0px', transform: 'translate3d(0,0,0)' }
+    // A newly mounted strip should paint directly at its measured button.
+    // Transitioning from a zero-size box would sweep through the label.
+    if (!rows.length) return { display: 'none' }
     const value = Math.max(0, Math.min(rows.length - 1, position.value))
     const before = rows[Math.floor(value)]!, after = rows[Math.ceil(value)]!, part = value % 1
     const lerp = (key: keyof typeof before) => before[key] + (after[key] - before[key]) * part

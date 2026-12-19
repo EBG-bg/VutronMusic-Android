@@ -167,12 +167,12 @@ public final class AndroidPlaybackService extends Service {
             if (destroyed) return;
             checkSleepTimer();
             long now = SystemClock.elapsedRealtime();
-            sampleRemoteProgress(now);
+            int position = sampleRemoteProgress(now);
             maybeCachePlayingTrack(now);
             if (publication.checkpointDue(now, playing && playerPrepared && !waitingForAudio() && !seeking)) {
                 persistPosition(); publish();
             }
-            maybePrefetch();
+            maybePrefetch(position);
             if (progressHandler != null) progressHandler.postDelayed(this, 1000L);
         }
     };
@@ -204,11 +204,22 @@ public final class AndroidPlaybackService extends Service {
     }
 
     static void refreshLiveLyrics() {
+        refreshLiveLyrics(false);
+    }
+
+    static void refreshLiveLyrics(boolean redisplay) {
         AndroidPlaybackService service = activeInstance;
         if (service == null || service.destroyed || service.progressHandler == null) return;
         service.progressHandler.post(() -> {
-            if (activeInstance == service && !service.destroyed) service.updateLiveLyrics();
+            if (activeInstance != service || service.destroyed || service.liveLyrics == null) return;
+            if (redisplay) service.liveLyrics.restored();
+            service.updateLiveLyrics();
         });
+    }
+
+    static void dismissLiveLyrics() {
+        AndroidPlaybackService service = activeInstance;
+        if (service != null && !service.destroyed && service.liveLyrics != null) service.liveLyrics.dismissed();
     }
 
     static void enforceLocalOnly() {
@@ -433,17 +444,16 @@ public final class AndroidPlaybackService extends Service {
         prefetchTask = null; prefetchAttempt = ""; prefetchSession = "";
     }
 
-    private void maybePrefetch() {
-        if(abLoop.enabled)return;
+    private final java.util.function.BooleanSupplier prefetchNetworkAllowed =
+            () -> !LocalOnlyMode.enabled(this) && MusicConnectivity.wifi(this);
+
+    private void maybePrefetch(int position) {
+        if (abLoop.enabled || !playing || !remotePlayback || waitingForAudio() || seeking || queue == null
+                || !NextTrackPrefetch.inWindow(position, duration, actualSpeed) || !PlaybackTuning.prefetch(this)) return;
         int mode = getMode(this);
-        if (!playing || !remotePlayback || waitingForAudio() || seeking || queue == null || !PlaybackTuning.prefetch(this)
-                || LocalOnlyMode.enabled(this) || !MusicConnectivity.wifi(this)
-                || !NextTrackPrefetch.deterministic(mode,queue.count(),queue.upNext.length(),queue.insertedPlaying)) return;
+        if (!NextTrackPrefetch.deterministic(mode, queue.count(), queue.upNext.length(), queue.insertedPlaying)
+                || !prefetchQueueSignature.claim(queue, generation, mode, prefetchNetworkAllowed)) return;
         try {
-            int position = relativePosition();
-            if (position < 1500) return; // Current playback gets first access to bandwidth and the decoder.
-            if (duration > 0 && duration - position > 30000 * actualSpeed) return; // Resolve within the short URL TTL.
-            if (!prefetchQueueSignature.claim(queue.token,generation,mode,queue.count(),queue.upNext.length(),queue.index,queue.insertedPlaying)) return;
             cancelPrefetchWork();
             JSONObject selected = queue.peekNext(mode,true,0);
             if (selected == null || PluginMedia.isPlugin(selected) || NeteaseRadioLibrary.isProgram(selected) || !LocalLibraryIds.uri(selected).isEmpty() || selected.optBoolean("cached") || selected.optLong("id") == trackId) return;
@@ -618,7 +628,7 @@ public final class AndroidPlaybackService extends Service {
         super.onCreate();
         activeInstance = this;
         progressHandler = new Handler(Looper.getMainLooper());
-        if (LiveLyricNotification.supported()) liveLyrics = new LiveLyricNotification(this, this::relativePosition);
+        if (LiveLyricNotification.supported()) liveLyrics = new LiveLyricNotification(this, this::relativePosition, lyricHost);
         sleepPlan = readSleepPlan(this);
         try {
             connectivity = new MusicConnectivity(this, () -> {
@@ -911,10 +921,10 @@ public final class AndroidPlaybackService extends Service {
                 });
             } catch (Exception failure) {
                 Log.w("VutronPlayback", "Could not resolve the selected queue track", failure);
-                MusicConnectivity.reportUnreachable(this, failure, network);
                 progressHandler.post(() -> {
-                    if (finishUrlLookup(token))
-                        publishError(PlaybackFailure.from(failure, "resolve", true, MusicConnectivity.available(this)));
+                    if (!finishUrlLookup(token)) return;
+                    MusicConnectivity.reportUnreachable(this, failure, network);
+                    publishError(PlaybackFailure.from(failure, "resolve", true, MusicConnectivity.available(this)));
                 });
             }
         });
@@ -1058,6 +1068,7 @@ public final class AndroidPlaybackService extends Service {
                         return;
                     }
                     segment = PlaybackSegment.of(trackMetadata, decodedDuration);
+                    if (remotePlayback) MusicConnectivity.reportSuccess(this, playerNetwork);
                     playerPrepared = true;
                     duration = segment.length;
                     abLoop=abLoop.forTrack(PlaybackVolume.trackKey(trackMetadata),trackId,duration);
@@ -1161,30 +1172,33 @@ public final class AndroidPlaybackService extends Service {
 
     private boolean waitingForAudio() { return buffering || remoteProgress.waiting(); }
 
-    private void sampleRemoteProgress(long now) {
-        if (!remoteProgress.active() || !playing || !playerPrepared || seeking || player == null) return;
+    /** Segment-relative decoder position for this tick only, or -1 if no valid sample was taken. */
+    private int sampleRemoteProgress(long now) {
+        if (!remoteProgress.active() || !playing || !playerPrepared || seeking || player == null) return -1;
         final int nativePosition;
         try { nativePosition = Math.max(0, player.getCurrentPosition()); }
         catch (IllegalStateException expired) {
             failPlayer(playerRequest, generation, PlaybackFailure.from(expired, "audio_progress", true, MusicConnectivity.available(this)), true);
-            return;
+            return -1;
         }
         boolean wasWaiting = waitingForAudio();
         boolean started = remoteProgress.started();
         RemotePlaybackProgress.Sample result = remoteProgress.sample(now, nativePosition);
         if (result == RemotePlaybackProgress.Sample.TIMED_OUT) {
             failPlayer(playerRequest, generation, PlaybackFailure.timedOut(started ? "audio_progress" : "first_audio"), true);
-            return;
+            return -1;
         }
+        int position = segment.relative(nativePosition);
         if (result == RemotePlaybackProgress.Sample.ADVANCING) {
             buffering = false;
-            if (!started) confirmPlaybackStart(generation, segment.relative(nativePosition));
+            if (!started) confirmPlaybackStart(generation, position);
         }
         if (wasWaiting != waitingForAudio()) {
             if (waitingForAudio()) { invalidatePrefetch(); cancelAbLoopWatchdog(); }
             else if (abLoopWatchdog == null) armAbLoopWatchdog(generation);
             refreshSleepFade(); persistPosition(); publish();
         }
+        return position;
     }
 
     private String matcherSource(Intent request) {
@@ -1270,7 +1284,6 @@ public final class AndroidPlaybackService extends Service {
                 progressHandler.post(() -> { if (finishUrlLookup(recoveryToken)) startTrack(fresh); });
                 return;
             } catch (Exception unavailable) {
-                MusicConnectivity.reportUnreachable(this, unavailable, network);
                 boolean connected = MusicConnectivity.available(this);
                 detailed = (PluginMedia.networkAllowed(this, selected)
                         ? PlaybackFailure.from(unavailable, "resolve_backup", true, connected)
@@ -1278,7 +1291,11 @@ public final class AndroidPlaybackService extends Service {
                         .afterAttempts(detailed.diagnostic);
             }
             PlaybackFailure result = detailed;
-            progressHandler.post(() -> { if (finishUrlLookup(recoveryToken)) publishError(result); });
+            progressHandler.post(() -> {
+                if (!finishUrlLookup(recoveryToken)) return;
+                if (result.networkUnreachable) MusicConnectivity.reportUnreachable(this, network);
+                publishError(result);
+            });
         });
     }
 
@@ -1330,9 +1347,9 @@ public final class AndroidPlaybackService extends Service {
                 });
             } catch (Exception unavailable) {
                 Log.w("VutronPlayback", "Playback source recovery failed: " + unavailable.getClass().getSimpleName());
-                MusicConnectivity.reportUnreachable(this, unavailable, network);
                 progressHandler.post(() -> {
                     if (!finishUrlLookup(retryToken)) return;
+                    MusicConnectivity.reportUnreachable(this, unavailable, network);
                     boolean connected = MusicConnectivity.available(this);
                     if (alternate && unavailable instanceof EmbeddedSources.NoMatch && connected && !LocalOnlyMode.enabled(this)
                             && SourceSettings.autoMatch(this) && cookie.equals(SessionStore.load(this)))
@@ -1652,9 +1669,10 @@ public final class AndroidPlaybackService extends Service {
                     if (finishUrlLookup(token)) startTrack(intent);
                 });
             } catch (Exception error) {
-                MusicConnectivity.reportUnreachable(this, error, network);
                 progressHandler.post(() -> {
-                    if (finishUrlLookup(token)) publishError(PlaybackFailure.from(error, "resolve", true, MusicConnectivity.available(this)));
+                    if (!finishUrlLookup(token)) return;
+                    MusicConnectivity.reportUnreachable(this, error, network);
+                    publishError(PlaybackFailure.from(error, "resolve", true, MusicConnectivity.available(this)));
                 });
             }
         });
@@ -1713,6 +1731,7 @@ public final class AndroidPlaybackService extends Service {
     }
 
     private void leavePlaybackForeground() {
+        if (liveLyrics != null) liveLyrics.stop();
         LyricOverlayController.releasePlayback(lyricHost);
         stopForeground(true);
     }
@@ -1901,7 +1920,6 @@ public final class AndroidPlaybackService extends Service {
 
     private Bitmap decodeArtwork(String source) {
         HttpURLConnection connection = null;
-        MusicConnectivity.Request network = MusicConnectivity.capture(this);
         try {
             if (source.startsWith("https://") || source.startsWith("http://")) {
                 source = ArtworkCache.resolve(this, source);
@@ -1946,7 +1964,7 @@ public final class AndroidPlaybackService extends Service {
             options.inPreferredConfig = Bitmap.Config.RGB_565;
             return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
         } catch (Exception failure) {
-            if (connection != null) MusicConnectivity.reportUnreachable(this, failure, network);
+            // Notification artwork never determines whether music playback is reachable.
             return null;
         }
         finally {
@@ -1979,6 +1997,7 @@ public final class AndroidPlaybackService extends Service {
         // A stopped playback service must not leave its lyric host eligible for
         // retries. Normal foreground exits already release this token. This also
         // covers system/service teardown paths that bypass those exits.
+        if (liveLyrics != null) liveLyrics.release();
         LyricOverlayController.releasePlayback(lyricHost);
         if (noisyReceiverRegistered) { unregisterReceiver(noisyReceiver); noisyReceiverRegistered = false; }
         cancelFavoriteRead();
@@ -1987,7 +2006,6 @@ public final class AndroidPlaybackService extends Service {
         if (connectivity != null) connectivity.close();
         connectivity = null;
         if (progressHandler != null) progressHandler.removeCallbacks(progressTicker);
-        if (liveLyrics != null) liveLyrics.release();
         persistPosition();
         stopPlayback();
         pluginPreparation.close();

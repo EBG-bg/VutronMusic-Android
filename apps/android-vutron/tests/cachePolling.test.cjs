@@ -19,24 +19,230 @@ function deferred() {
  const promise = new Promise(done => { resolve = done })
  return { promise, resolve }
 }
-function load(relative, dependencies) {
+function load(relative, dependencies, clock = Date) {
  const source = fs.readFileSync(path.join(__dirname, '../src', relative), 'utf8'), module = { exports: {} }
  vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{
   module, exports:module.exports, require:name=>name==='vue'?vue:dependencies[name],
-  document:{visibilityState:'visible'}, setInterval, clearInterval,
+  document:{visibilityState:'visible'}, setInterval, clearInterval, Date:clock,
  })
  return module.exports
 }
-function cacheFixture(plugin, activeTab = 'library') {
+function cacheFixture(plugin, activeTab = 'library', cachedTracksVisible) {
  const scope = vue.effectScope(), error = vue.ref(''), tab = vue.ref(activeTab)
- const { createShellCache } = load('stores/domains/shellCache.ts', { '../../platform/vutronPlugin': { vutronPlugin: plugin } })
- const cache = scope.run(() => createShellCache({ activeTab: tab, playback: vue.ref({}), onlineAvailable: vue.ref(false), error,
+ let now = 10000
+ class Clock extends Date { static now() { return now } }
+ const { createShellCache } = load('stores/domains/shellCache.ts', { '../../platform/vutronPlugin': { vutronPlugin: plugin } }, Clock)
+ const cache = scope.run(() => createShellCache({ activeTab: tab, cachedTracksVisible, playback: vue.ref({}), onlineAvailable: vue.ref(false), error,
   t:key=>key, formatError:String, resolveCacheTrack(){}, loadOfflinePlaylists(){} }))
- return { cache, error, dispose:()=>scope.stop() }
+ return { cache, tab, error, advance:()=>{ now += 6000; cache.pollCacheStatus() }, dispose:()=>scope.stop() }
 }
 const song = { id: 1, name: 'Cached song', cached: true }
 const beforeDelete = { capacityMb: 512, usedBytes: 100, trackCount: 1 }
 const afterDelete = { ...beforeDelete, usedBytes: 0, trackCount: 0 }
+const status = { ...beforeDelete, policyOnly:false, artworkCapacityMb:128, artworkBytes:50, libraryBytes:90,
+ libraryAutoCache:true, artworkFull:false, queued:3, downloadedBytes:12 }
+const policy = { policyOnly:true, libraryAutoCache:false, artworkFull:true }
+const settled = () => new Promise(resolve => setImmediate(resolve))
+
+test('hidden library polls only the live cache policy and the settings page catches up immediately', async () => {
+ const visible = vue.ref(false)
+ let full = 0, flags = 0, rows = 0
+ const { cache, tab, advance, dispose } = cacheFixture({
+  getCacheStatus: async options => {
+   if (options?.policyOnly) { flags++; return policy }
+   return { ...status, usedBytes:++full * 100, artworkBytes:full * 50, libraryBytes:full * 90 }
+  },
+  getCachedTracks: async () => { rows++; return { tracks:[song] } },
+ }, 'library', visible)
+ try {
+  await cache.loadCacheStatus(true, false)
+  cache.artworkCacheCapacityMb.value = 192
+  cache.pollCacheStatus(); await settled()
+  const current = cache.cacheStatus.value
+  assert.deepEqual({ ...current }, { ...status, libraryAutoCache:false, artworkFull:true })
+  advance(); await settled()
+  assert.equal(cache.cacheStatus.value, current, 'identical flags need no reactive write')
+  assert.deepEqual([full,flags,rows], [1,2,0])
+  tab.value = 'settings'; await settled()
+  assert.deepEqual([full,flags,rows], [2,2,0])
+  assert.deepEqual({ ...cache.cacheStatus.value }, { ...status, usedBytes:200, artworkBytes:100, libraryBytes:180 })
+  assert.equal(cache.artworkCacheCapacityMb.value, 192)
+  advance(); await settled()
+  assert.deepEqual([full,flags,rows], [3,2,0])
+  tab.value = 'library'; visible.value = true; await settled()
+  assert.deepEqual([full,flags,rows], [4,2,1])
+  visible.value = false; await vue.nextTick(); visible.value = true; await settled()
+  assert.deepEqual([full,flags,rows], [4,2,1])
+ } finally { dispose() }
+})
+
+for (const target of ['settings', 'offline', 'explicit']) {
+ test(`${target} reads supersede a pending policy poll immediately and join one fresh status`, async () => {
+  const visible = vue.ref(false), stale = deferred(), fresh = deferred()
+  let full = 0, flags = 0, rows = 0
+  const { cache, tab, advance, dispose } = cacheFixture({
+   getCacheStatus: async options => {
+    if (options?.policyOnly) { flags++; return stale.promise }
+    return ++full === 1 ? status : fresh.promise
+   },
+   getCachedTracks: async () => { rows++; return { tracks:[song] } },
+  }, 'library', visible)
+  try {
+   await cache.loadCacheStatus(true, false)
+   cache.pollCacheStatus(); advance()
+   if (target === 'settings') tab.value = 'settings'
+   if (target === 'offline') visible.value = true
+   if (target === 'explicit') void cache.loadCacheStatus()
+   await vue.nextTick()
+   assert.deepEqual([full,flags], [2,1], 'a hung policy read cannot hold up usage')
+   if (target === 'offline') {
+    visible.value = false; await vue.nextTick()
+    stale.resolve(policy); await settled()
+    assert.equal(cache.cacheStatus.value.artworkFull, false)
+    visible.value = true; await vue.nextTick()
+   }
+   const duplicate = cache.loadCacheStatus(false, false)
+   fresh.resolve({ ...status, usedBytes:999 })
+   await duplicate
+   stale.resolve(policy); await settled()
+   assert.deepEqual([full,flags,rows], [2,1,target === 'settings' ? 0 : 1])
+   assert.equal(cache.cacheStatus.value.usedBytes, 999)
+   assert.equal(cache.cacheStatus.value.artworkFull, false)
+  } finally { stale.resolve(policy); fresh.resolve(status); dispose() }
+ })
+}
+
+test('a policy poll queued behind a setting change still catches up on return to settings', async () => {
+ const write = deferred(), stale = deferred()
+ let full = 0, flags = 0
+ const { cache, tab, dispose } = cacheFixture({
+  getCacheStatus: async options => {
+   if (options?.policyOnly) { flags++; return stale.promise }
+   return { ...status, usedBytes:100 * ++full }
+  },
+  setCacheEnabled: async () => write.promise,
+ }, 'settings', vue.ref(false))
+ try {
+  await cache.loadCacheStatus(true, false)
+  const saving = cache.setAutomaticCache(false)
+  tab.value = 'library'; cache.pollCacheStatus()
+  write.resolve({ ...status, enabled:false }); await saving; await settled()
+  assert.equal(flags, 1)
+  tab.value = 'settings'; await settled()
+  assert.equal(full, 2)
+  assert.equal(cache.cacheStatus.value.usedBytes, 200)
+ } finally { stale.resolve(policy); write.resolve(status); dispose() }
+})
+
+test('failed and invalidated policy reads preserve usage, confirmed writes, and recovered playlist space', async () => {
+ const stale = deferred(), obsolete = deferred()
+ let flags = 0, native = { ...status }
+ const { cache, error, advance, dispose } = cacheFixture({
+  getCacheStatus: async options => {
+   if (!options?.policyOnly) return { ...native }
+   if (++flags === 1) throw new Error('cache policy unavailable')
+   if (flags === 2) return stale.promise
+   return obsolete.promise
+  },
+  setLibraryAutoCache: async ({ enabled }) => ({ ...native, libraryAutoCache:enabled }),
+ }, 'library', vue.ref(false))
+ try {
+  await cache.loadCacheStatus(true, false)
+  cache.pollCacheStatus(); await settled()
+  assert.match(error.value, /cache policy unavailable/)
+  assert.deepEqual({ ...cache.cacheStatus.value }, status)
+  error.value = ''
+  advance()
+  await cache.setLibraryAutomaticCache(false)
+  stale.resolve({ ...policy, libraryAutoCache:true }); await settled()
+  assert.equal(cache.cacheStatus.value.libraryAutoCache, false)
+  advance()
+  native = { ...status, artworkBytes:0, libraryBytes:0, libraryAutoCache:false }
+  await cache.refreshCacheAfterMutation(false)
+  obsolete.resolve(policy); await settled()
+  assert.deepEqual({ ...cache.cacheStatus.value }, native)
+  assert.equal(flags, 3)
+  assert.equal(error.value, '')
+ } finally { stale.resolve(policy); obsolete.resolve(policy); dispose() }
+})
+
+test('an inactive cache pane skips audio scans and catches up once on entry, even while usage is pending', async () => {
+ const visible = vue.ref(false), usage = deferred()
+ let statusReads = 0, scans = 0
+ const { cache, dispose } = cacheFixture({
+  getCacheStatus: async () => { statusReads++; return usage.promise },
+  getCachedTracks: async () => { scans++; return { tracks: [song] } },
+ }, 'library', visible)
+ try {
+  cache.pollCacheStatus()
+  visible.value = true
+  await vue.nextTick()
+  assert.equal(statusReads, 1, 'Entry uses the pending poll')
+  assert.equal(scans, 0)
+  usage.resolve(beforeDelete)
+  await cache.loadCacheStatus(false, false)
+  assert.equal(cache.cachedTracks.value[0].id, song.id)
+  assert.equal(scans, 1)
+  visible.value = false
+  await vue.nextTick()
+  visible.value = true
+  await vue.nextTick()
+  cache.pollCacheStatus()
+  assert.equal(statusReads, 1, 'Re-entering with current rows does not bypass the throttle')
+  assert.equal(scans, 1)
+ } finally { usage.resolve(beforeDelete); dispose() }
+})
+
+test('leaving before usage arrives skips the scan and the next committed cache pane reads the rows', async () => {
+ const visible = vue.ref(true), usage = deferred(), rows = deferred()
+ let statusReads = 0, scans = 0
+ const { cache, dispose } = cacheFixture({
+  getCacheStatus: async () => ++statusReads === 1 ? usage.promise : beforeDelete,
+  getCachedTracks: async () => { scans++; return rows.promise },
+ }, 'library', visible)
+ try {
+  cache.pollCacheStatus()
+  visible.value = false
+  usage.resolve(beforeDelete)
+  await cache.loadCacheStatus(false, false)
+  assert.equal(cache.cacheStatus.value.usedBytes, 100)
+  assert.equal(scans, 0)
+  visible.value = true
+  await vue.nextTick()
+  assert.equal(statusReads, 2)
+  const read = cache.loadCacheStatus(false, false)
+  rows.resolve({ tracks: [song] })
+  await read
+  assert.equal(scans, 1)
+  assert.equal(cache.cachedTracks.value.length, 1)
+  assert.equal(statusReads, 2)
+ } finally { usage.resolve(beforeDelete); rows.resolve({ tracks: [] }); dispose() }
+})
+
+test('a full explicit refresh joins a pending usage-only read without dropping tracks or overwriting newer edits', async () => {
+ const usage = deferred(), rows = deferred(), scanning = deferred(), visible = vue.ref(false)
+ let calls = 0
+ const { cache, dispose } = cacheFixture({
+  getCacheStatus: async () => { calls++; return usage.promise },
+  getCachedTracks: async () => { scanning.resolve(); return rows.promise },
+ }, 'library', visible)
+ try {
+  cache.pollCacheStatus()
+  const refresh = cache.loadCacheStatus()
+  cache.artworkCacheCapacityMb.value = 96
+  usage.resolve({ ...beforeDelete, artworkCapacityMb: 256 })
+  assert.equal(await Promise.race([scanning.promise.then(() => 'rows'), refresh.then(() => 'early')]), 'rows')
+  assert.equal(cache.cacheCapacityMb.value, 512)
+  assert.equal(cache.artworkCacheCapacityMb.value, 96)
+  assert.equal(calls, 1)
+  rows.resolve({ tracks: [song] })
+  await refresh
+  assert.equal(cache.cachedTracks.value.length, 1)
+  visible.value = true
+  await vue.nextTick()
+  assert.equal(calls, 1, 'A successful explicit read already covered the skipped poll')
+ } finally { usage.resolve(beforeDelete); rows.resolve({ tracks: [] }); dispose() }
+})
 
 test('clearing while cache usage is in flight immediately publishes the fresh usage and rows', async () => {
  const oldUsage = deferred()

@@ -3,13 +3,13 @@
   <h1>🎵 Vutron Music - Mobile</h1>
   <p>基于 <a href="https://github.com/stark81/VutronMusic">VutronMusic</a> 的非官方 Android 音乐播放器，支持在线音乐库、跨来源整合歌单、本机文件与离线播放。</p>
   <p>
-    <a href="https://github.com/EBG-bg/VutronMusic-Android/releases/latest"><img src="https://img.shields.io/badge/Release-v1.4.2-2ea44f?style=flat-square" alt="Release v1.4.2" /></a>
+    <a href="https://github.com/EBG-bg/VutronMusic-Android/releases/latest"><img src="https://img.shields.io/badge/Release-v1.5.0-2ea44f?style=flat-square" alt="Release v1.5.0" /></a>
     <img src="https://img.shields.io/badge/Android-6.0%2B%20(ARM64)-3ddc84?style=flat-square" alt="Android 6.0+ ARM64" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2B%20LGPL--3.0--only-blue?style=flat-square" alt="License" /></a>
   </p>
   <p>
     <a href="https://github.com/EBG-bg/VutronMusic-Android/releases/latest"><strong>⬇️ 下载正式版</strong></a> ·
-    <a href="https://github.com/EBG-bg/VutronMusic-Android/releases/tag/mobile-v1.5.0-preview.1">试用 1.5.0 预览版</a> ·
+    <a href="https://github.com/EBG-bg/VutronMusic-Android/releases/tag/mobile-v1.5.0-preview.1">查看 1.5.0 预览版</a> ·
     <a href="CHANGELOG.md">📝 更新记录</a> ·
     <a href="apps/android-vutron/README.md">🛠️ 使用与构建说明</a> ·
     <a href="#faq">❓ 常见问题</a>
@@ -67,9 +67,9 @@
 
 ## 🧪 关于预览版更新通道
 
-想试用多平台搜索、Bilibili 视频音频搜索和悬浮导航栏，可以在「设置 → 检查更新」中点「检查预览版」。默认通道仍为正式版。
+如需提前体验尚未进入正式版的功能，可在「设置 → 检查更新」中选择「检查预览版」。预览版可能包含仍在调整的功能；默认通道为正式版。
 
-**试用前请先在「备份与恢复」导出备份，保存到应用外。** 从 1.5.0 预览版退回 1.4.2 需要卸载重装，卸载会清除应用数据，旧版可能无法恢复全部内容。
+**试用前请先在「备份与恢复」导出备份，保存到应用外。** 当前预览版 `1.5.0-preview.1`（versionCode 92）可直接升级至正式版 `1.5.0`（versionCode 105）。如果后续预览版的构建号高于正式版，Android 无法覆盖降级，需先备份，再卸载应用重装；卸载会清除应用数据。
 
 <a id="faq"></a>
 

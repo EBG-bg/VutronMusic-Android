@@ -4,8 +4,10 @@ package io.github.vutronmusic.personal;
 final class LyricOverlayHosts<T> {
     private Object playback;
     private T standalone;
+    private boolean liveNotice;
 
     T takeOver(Object token) {
+        if (playback != token) liveNotice = false;
         playback = token;
         T previous = standalone;
         standalone = null;
@@ -20,6 +22,7 @@ final class LyricOverlayHosts<T> {
 
     boolean releasePlayback(Object token) {
         if (playback == null || playback != token) return false;
+        liveNotice = false;
         playback = null;
         return true;
     }
@@ -32,4 +35,14 @@ final class LyricOverlayHosts<T> {
 
     T standalone() { return standalone; }
     boolean hasHost() { return playback != null || standalone != null; }
+
+    boolean ownsPlayback(Object token) { return playback != null && playback == token; }
+    boolean liveNotice() { return liveNotice; }
+
+    /** The standalone foreground service must always own its foreground notification. */
+    boolean setLiveNotice(Object token, boolean visible) {
+        if (!ownsPlayback(token) || liveNotice == visible) return false;
+        liveNotice = visible;
+        return true;
+    }
 }

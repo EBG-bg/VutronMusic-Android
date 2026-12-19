@@ -9,6 +9,9 @@
     "duration": "按时长",
     "placeholder": "歌曲、歌手或视频",
     "videoPlaceholder": "视频标题或 UP 主",
+    "offlinePlaceholder": "搜索本机歌曲、歌手或专辑",
+    "noSources": "暂无可用的搜索平台",
+    "suggestions": "搜索建议",
     "parts": "分 P",
     "partsFor": "查看「{name}」的分 P",
     "unavailable": "暂时无法播放"
@@ -179,7 +182,9 @@
     "blue": "蓝色",
     "purple": "紫色",
     "orange": "橙色",
-    "cyan": "青色"
+    "cyan": "青色",
+    "seamlessScrub": "无缝滑动",
+    "seamlessScrubHint": "按住底部导航左右滑动，页面会跟着手指移动。"
   },
   "colorUi": {
     "title": "歌词颜色与背景",
@@ -263,7 +268,7 @@
     "saveError": "播放设置未保存成功，请重试；当前修改仍保留。"
   },
   "playlistCache": {
-    "removeHint": "从离线库移除「{name}」？在线歌单和已缓存音频会保留。",
+    "removeHint": "从离线库移除「{name}」并清理不再使用的缓存封面？共享封面、音频、歌词和原歌单会保留。",
     "pluginSave": "保存歌单",
     "pluginHint": "把歌单列表和封面存到本地；注意只有标着已缓存的歌才能断网听。",
     "audioMissing": "未缓存音频",
@@ -308,7 +313,7 @@
     "startTimer": "开始定时",
     "cancelTimer": "取消定时",
     "overlaySubtitle": "悬浮歌词支持逐字滚动和翻译同步",
-    "overlayAndLiveSubtitle": "悬浮与实况歌词可分别开启",
+    "overlayAndLiveSubtitle": "悬浮与实况歌词可分别开启，共用一条通知",
     "showOverlay": "显示悬浮歌词",
     "overlayPermission": "第一次开启需要在系统设置里允许“显示在其他应用上层”。",
     "hideOverlay": "临时隐藏 30 秒",
@@ -317,7 +322,8 @@
     "estimateLyrics": "无原始逐字时估算逐字歌词",
     "estimateHint": "普通 LRC 歌词没有逐字时间，开启后会按整句时长大致估算进度（遇到停顿或拖长音可能有偏差；有真实逐字歌词时不受影响）。同时对应用内和桌面歌词生效。",
     "liveLyricsChip": "实况歌词胶囊",
-    "liveLyricsChipHint": "请在系统设置中允许通知。若系统未显示状态栏胶囊，歌词仅以普通通知显示。",
+    "liveLyricsChipHint": "请在系统设置中允许通知。没有状态栏胶囊时，歌词以普通通知显示。",
+    "hideLyricsHint": "隐藏和恢复只影响已开启的悬浮歌词和实况歌词，开关状态不变。",
     "lyricColors": "歌词调色与背景",
     "lyricColorsHint": "展开后调整颜色与透明度",
     "fontSize": "歌词大小",
@@ -339,6 +345,7 @@
   },
   "comments": {
     "title": "歌曲评论",
+    "jumpTo": "跳转到 {time}",
     "recommended": "推荐",
     "hot": "热门",
     "latest": "最新",
@@ -408,7 +415,7 @@
     "cacheHint": "这里放着保存过的歌单和音频；歌单里只有完整缓存过的歌才能断网听。",
     "playlistSummary": "{count} 首资料 · 缓存歌单",
     "deletePlaylist": "删除离线歌单",
-    "deleteHint": "要把「{name}」从离线列表里移走吗？已缓存的音频、封面、歌词和云端歌单都在，也不会打断当前播放。",
+    "deleteHint": "从离线库移除「{name}」并清理不再使用的缓存封面？共享封面、音频、歌词和云端歌单会保留，当前播放不会中断。",
     "deleted": "离线歌单已移除，缓存音频和线上歌单保留",
     "onlinePlaylists": "在线歌单",
     "snapshotSystem": "当前无可用网络，正在显示离线快照",
@@ -652,7 +659,8 @@
   },
   "library": {
     "sidebar": "音乐侧栏",
-    "openSidebar": "展开本地音乐侧栏",
+    "openSidebar": "展开音乐侧栏",
+    "sidebarManage": "音乐管理",
     "closeSidebar": "收起侧栏",
     "netease": "网易云歌单",
     "chooseFolder": "选择文件夹",

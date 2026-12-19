@@ -40,14 +40,14 @@ public final class PlaybackSourceResolver {
         if (trackId <= 0) throw new IOException("歌曲 ID 无效");
         BooleanSupplier allowed = () -> !Thread.currentThread().isInterrupted() && LocalOnlyMode.guestAllowed(context, "tracks");
         requireOnline(allowed);
-        JSONObject location = fullTrack(MusicConnectivity.netease(context, "", allowed).songUrl(trackId), "netease");
+        JSONObject location = fullTrack(MusicConnectivity.unobservedApi("", allowed).songUrl(trackId), "netease");
         requireOnline(allowed);
         return location;
     }
 
     static JSONObject resolveCompatible(Context context, long trackId, String cookie, NeteasePlaybackPolicy.Gate gate) throws IOException {
         NeteasePlaybackPolicy.check(gate);
-        JSONObject result = fullTrack(MusicConnectivity.netease(context, cookie, () -> NeteasePlaybackPolicy.permitted(gate)).compatibleSongUrl(trackId), "netease");
+        JSONObject result = fullTrack(MusicConnectivity.unobservedApi(cookie, () -> NeteasePlaybackPolicy.permitted(gate)).compatibleSongUrl(trackId), "netease");
         NeteasePlaybackPolicy.check(gate);
         JSONObject playable = EmbeddedSources.playable(context, result);
         NeteasePlaybackPolicy.check(gate);
@@ -83,7 +83,7 @@ public final class PlaybackSourceResolver {
             location = fullTrack(EmbeddedSources.songUrlForSource(app, trackId, status, preferred), preferred);
         } else location = NeteasePlaybackPolicy.resolveSources(gate, () -> {
                 status.accept("正在获取网易云播放地址…");
-                return fullTrack(MusicConnectivity.netease(app, cookie, () -> NeteasePlaybackPolicy.permitted(gate)).songUrl(trackId), "netease");
+                return fullTrack(MusicConnectivity.unobservedApi(cookie, () -> NeteasePlaybackPolicy.permitted(gate)).songUrl(trackId), "netease");
             }, () -> SourceSettings.autoMatch(app), () -> {
                 JSONObject result = EmbeddedSources.songUrl(app, trackId, status);
                 return fullTrack(result, result.optString("source", "其它音源"));

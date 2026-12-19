@@ -84,6 +84,8 @@ final class PlaybackQueue {
             return move(1);
         }
         JSONObject peekNext(int mode, boolean automatic, int randomChoice) throws Exception {
+            // Pending tracks always play first. Peeking must not rebuild both queues.
+            if (upNext.length() > 0) return safeCopy(upNext.getJSONObject(0));
             JSONObject selected = next(mode, automatic, randomChoice).current();
             return selected == null ? null : safeCopy(selected);
         }

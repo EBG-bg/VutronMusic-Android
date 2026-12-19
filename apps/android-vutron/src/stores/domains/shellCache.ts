@@ -1,20 +1,17 @@
-import { computed, getCurrentScope, onScopeDispose, ref, watch, type Ref } from 'vue'
+import { ref, watch, type Ref } from 'vue'
 import {
   vutronPlugin,
   type VutronCacheStatus,
   type VutronLocalTrack,
   type VutronPlaybackState,
   type VutronTrack,
-  type VutronSleepTimerState,
-  type VutronSleepTimerOptions,
-  type VutronSleepTimerMode,
 } from '../../platform/vutronPlugin'
-import { timerDeadline, timerLabel, timerRemaining } from '../../utils/sleepTimer'
 import type { ShellTab } from './shellTypes'
 
 export interface ShellCacheOptions {
   playback: Ref<VutronPlaybackState>
   activeTab: Ref<ShellTab>
+  cachedTracksVisible?: Readonly<Ref<boolean>>
   onlineAvailable: Ref<boolean>
   error: Ref<string>
   t(key: string): string
@@ -25,7 +22,7 @@ export interface ShellCacheOptions {
   loadOfflinePlaylists(): unknown
 }
 
-/** Owns cache status/settings, cached tracks, and the sleep timer. */
+/** Owns cache status, settings, and cached-track reads. */
 export function createShellCache(options: ShellCacheOptions) {
   const { playback, activeTab, onlineAvailable, error, t, formatError, resolveCacheTrack, loadOfflinePlaylists } = options
 
@@ -35,7 +32,11 @@ export function createShellCache(options: ShellCacheOptions) {
   const cacheCapacityMb = ref(2048)
   const artworkCacheCapacityMb = ref(128)
   const cachedTracks = ref<VutronLocalTrack[]>([])
-  let cacheStatusRead: { includeTracks: boolean } | undefined
+  const rowsVisible = () => activeTab.value === 'library' && (options.cachedTracksVisible?.value ?? true)
+  type CacheRead = { revision: number; policyOnly: boolean; includeTracks: boolean; updateInputs: boolean; task?: Promise<void> }
+  let cacheStatusRead: CacheRead | undefined
+  let usageDue = false
+  let rowsDue = false
   let cacheReadRevision = 0
   let cachePollAt = 0
   let cacheWriteTail: Promise<void> | undefined
@@ -49,6 +50,8 @@ export function createShellCache(options: ShellCacheOptions) {
     // settle in request order before their snapshots can be published.
     const task = Promise.resolve(cacheWriteTail).then(write).then(status => {
       cacheStatus.value = status
+      // A newer policy poll may already be waiting for this write to finish.
+      usageDue = cacheStatusRead?.revision === cacheReadRevision && cacheStatusRead.policyOnly
     }).catch(cause => { error.value = formatError(cause, t(failure)) }).finally(() => {
       if (cacheWrites.get(field)?.task === task) cacheWrites.delete(field)
       if (cacheWriteTail === task) cacheWriteTail = undefined
@@ -58,24 +61,58 @@ export function createShellCache(options: ShellCacheOptions) {
     return task
   }
 
-  async function loadCacheStatus(updateInputs = true, includeTracks = true) {
-    if (!vutronPlugin.getCacheStatus || cacheStatusRead) return
-    const read = cacheStatusRead = { includeTracks }
-    const revision = cacheReadRevision
+  function loadCacheStatus(updateInputs = true, includeTracks = true) {
+    return requestCacheStatus(updateInputs, includeTracks, false)
+  }
+
+  async function requestCacheStatus(updateInputs: boolean, includeTracks: boolean, policyOnly: boolean) {
+    if (cacheStatusRead?.revision === cacheReadRevision) {
+      if (!cacheStatusRead.policyOnly || policyOnly) {
+        cacheStatusRead.includeTracks ||= includeTracks
+        cacheStatusRead.updateInputs ||= updateInputs
+        return cacheStatusRead.task
+      }
+      // A policy poll cannot serve a full read. Supersede it immediately.
+      ++cacheReadRevision
+    }
+    if (policyOnly) usageDue = true
+    const read: CacheRead = { revision: cacheReadRevision, policyOnly, includeTracks, updateInputs }
+    cacheStatusRead = read
+    read.task = readCacheStatus(read)
+    return read.task
+  }
+
+  async function readCacheStatus(read: CacheRead) {
+    const { revision } = read
     const audioInput = cacheCapacityMb.value, artworkInput = artworkCacheCapacityMb.value
     try {
+      if (!vutronPlugin.getCacheStatus) return
       if (cacheWriteTail) await cacheWriteTail
       if (revision !== cacheReadRevision) return
-      const status = await vutronPlugin.getCacheStatus()
+      const status = read.policyOnly
+        ? await vutronPlugin.getCacheStatus({ policyOnly: true })
+        : await vutronPlugin.getCacheStatus()
       if (revision !== cacheReadRevision) return
+      if (status.policyOnly) {
+        const { libraryAutoCache, artworkFull } = status
+        const previous = cacheStatus.value
+        if (previous.libraryAutoCache !== libraryAutoCache || previous.artworkFull !== artworkFull) {
+          cacheStatus.value = { ...previous, libraryAutoCache, artworkFull }
+        }
+        return
+      }
       cacheStatus.value = status
-      if (updateInputs) {
+      usageDue = false
+      if (read.updateInputs) {
         if (cacheCapacityMb.value === audioInput) cacheCapacityMb.value = status.capacityMb
         if (artworkCacheCapacityMb.value === artworkInput && status.artworkCapacityMb !== undefined) artworkCacheCapacityMb.value = status.artworkCapacityMb
       }
-      if (includeTracks && vutronPlugin.getCachedTracks) {
+      if ((read.includeTracks || rowsDue && rowsVisible()) && vutronPlugin.getCachedTracks) {
         const cached = await vutronPlugin.getCachedTracks()
-        if (revision === cacheReadRevision) cachedTracks.value = cached.tracks ?? []
+        if (revision === cacheReadRevision) {
+          cachedTracks.value = cached.tracks ?? []
+          rowsDue = false
+        }
       }
     } catch (cause) {
       if (revision === cacheReadRevision) error.value = formatError(cause, t('mobile.runtimeText.cacheStatusReadFailed'))
@@ -133,94 +170,23 @@ export function createShellCache(options: ShellCacheOptions) {
   function pollCacheStatus() {
     if (!['settings', 'library'].includes(activeTab.value)) return
     const now = Date.now()
-    if (now - cachePollAt >= 5000) { cachePollAt = now; void loadCacheStatus(false, activeTab.value === 'library') }
+    if (now - cachePollAt < 5000) return
+    cachePollAt = now
+    rowsDue = true
+    // Only automatic playlist caching needs these flags outside the cache pane.
+    // A full startup read advertises support. Keep old bridges on the full path.
+    const policyOnly = activeTab.value === 'library' && !rowsVisible() && cacheStatus.value.policyOnly === false
+    void requestCacheStatus(false, false, policyOnly)
   }
 
-  // --- Sleep timer ----------------------------------------------------------
-
-  const sleepTimerDeadline = ref(0)
-  const sleepTimerNow = ref(Date.now())
-  const sleepTimerBusy = ref(false)
-  const sleepTimerMinutes = ref(30)
-  const sleepWaiting = ref<'track' | 'playlist' | ''>('')
-  const sleepTimerMode = ref<VutronSleepTimerMode>('duration')
-  const sleepTimerRemainingTracks = ref(0)
-  const sleepTimerFadeSeconds = ref(0)
-  const sleepTimerRequestedActive = ref(false)
-  let sleepTimerRevision = 0
-  let sleepClock: ReturnType<typeof setInterval> | undefined
-
-  const sleepTimerRemainingMs = computed(() => timerRemaining(sleepTimerDeadline.value, sleepTimerNow.value))
-  const sleepTimerLabel = computed(() => timerLabel(sleepTimerRemainingMs.value))
-  const sleepTimerActive = computed(() => sleepTimerRequestedActive.value && (sleepTimerMode.value !== 'duration' || sleepTimerRemainingMs.value > 0))
-
-  function stopSleepClock() {
-    if (sleepClock !== undefined) clearInterval(sleepClock)
-    sleepClock = undefined
-  }
-
-  function startSleepClock() {
-    if (activeTab.value !== 'settings' || sleepClock !== undefined || sleepTimerDeadline.value <= Date.now() || document.visibilityState === 'hidden') return
-    sleepClock = setInterval(() => {
-      sleepTimerNow.value = Date.now()
-      if (!sleepTimerRemainingMs.value) stopSleepClock()
-    }, 250)
-  }
-
-  function syncSleepTimer(sample: VutronSleepTimerState) {
-    sleepTimerNow.value = Date.now()
-    sleepWaiting.value = sample.waiting && (sample.afterDeadline === 'track' || sample.afterDeadline === 'playlist') ? sample.afterDeadline : ''
-    sleepTimerMode.value = sample.mode ?? 'duration'
-    sleepTimerRemainingTracks.value = sample.remainingTracks ?? 0
-    sleepTimerFadeSeconds.value = sample.fadeSeconds ?? 0
-    sleepTimerRequestedActive.value = sample.active ?? sample.remainingMs > 0
-    sleepTimerDeadline.value = timerDeadline(sample, sleepTimerNow.value)
-    if (sleepTimerDeadline.value > sleepTimerNow.value) startSleepClock()
-    else stopSleepClock()
-  }
-  // The native deadline owns pausing playback; this smooth clock only paints
-  // the settings countdown/wheels and has no consumers on other pages.
-  watch(activeTab, () => {
-    stopSleepClock()
-    sleepTimerNow.value = Date.now()
-    startSleepClock()
-  }, { flush: 'sync' })
-  if (getCurrentScope()) onScopeDispose(stopSleepClock)
-
-  async function setSleepTimer(minutes: number) {
-    await setSleepTimerSeconds(minutes * 60)
-  }
-
-  async function setSleepTimerSeconds(seconds: number) {
-    if (!Number.isFinite(seconds) || seconds < 1 || seconds > 18000) return false
-    return setSleepTimerSettings({ mode: 'duration', durationMs: Math.round(seconds * 1000) })
-  }
-
-  async function setSleepTimerSettings(options: VutronSleepTimerOptions) {
-    if (sleepTimerBusy.value || !vutronPlugin.setSleepTimer) return false
-    sleepTimerBusy.value = true; ++sleepTimerRevision; error.value = ''
-    try { syncSleepTimer(await vutronPlugin.setSleepTimer(options)); return true }
-    catch (cause) { error.value = formatError(cause, t('mobile.runtimeText.timerSaveFailed')); return false }
-    finally { sleepTimerBusy.value = false }
-  }
-
-  async function clearSleepTimer() {
-    if (sleepTimerBusy.value || !vutronPlugin.clearSleepTimer) return
-    sleepTimerBusy.value = true; ++sleepTimerRevision
-    try { syncSleepTimer(await vutronPlugin.clearSleepTimer()) }
-    catch (cause) { error.value = formatError(cause, t('mobile.runtimeText.timerCancelFailed')) }
-    finally { sleepTimerBusy.value = false }
-  }
-
-  // --- Escape hatches for androidShell (keep private state encapsulated) ----
-
-  /** Snapshot the current sleepTimerRevision for draft-protection in refreshPlaybackState. */
-  function captureTimerRevision(): number { return sleepTimerRevision }
-
-  /** Apply a timer sync only if the revision hasn't changed and no mutation is in flight. */
-  function trySyncTimer(sample: VutronSleepTimerState, capturedRevision: number): void {
-    if (capturedRevision === sleepTimerRevision && !sleepTimerBusy.value) syncSleepTimer(sample)
-  }
+  // Catch up once after a skipped poll. Recheck visibility after the usage read
+  // so a quick exit can still avoid enumerating the cached files.
+  if (options.cachedTracksVisible) watch([activeTab, options.cachedTracksVisible], () => {
+    const needsUsage = activeTab.value === 'settings' && usageDue
+    if (!needsUsage && !(rowsDue && rowsVisible())) return
+    cachePollAt = Date.now()
+    void loadCacheStatus(false, false)
+  })
 
   /** Prevent an older native cache read from applying after logout. */
   function bumpCacheReadRevision(): void { ++cacheReadRevision }
@@ -229,10 +195,6 @@ export function createShellCache(options: ShellCacheOptions) {
     cacheStatus, cacheCapacityMb, artworkCacheCapacityMb, cachedTracks,
     loadCacheStatus, refreshCacheAfterMutation, setAutomaticCache, setLibraryAutomaticCache, setCacheCapacity, setArtworkCacheCapacity,
     cacheCurrent, clearCache, pollCacheStatus,
-    sleepTimerDeadline, sleepTimerNow, sleepTimerBusy, sleepTimerMinutes, sleepWaiting, sleepTimerMode, sleepTimerRemainingTracks, sleepTimerFadeSeconds, sleepTimerActive,
-    sleepTimerRemainingMs, sleepTimerLabel,
-    stopSleepClock, startSleepClock, syncSleepTimer,
-    setSleepTimer, setSleepTimerSeconds, setSleepTimerSettings, clearSleepTimer,
-    captureTimerRevision, trySyncTimer, bumpCacheReadRevision,
+    bumpCacheReadRevision,
   }
 }

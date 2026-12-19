@@ -2,7 +2,7 @@
 import { accent, accentPresets, appearance } from '../platform/appearance'
 import CollapsibleSettingsCard from './CollapsibleSettingsCard.vue'
 import { motionPreference, reducedMotion } from '../platform/motion'
-import { floatingNavigation, fontScale } from '../platform/interfacePreferences'
+import { floatingNavigation, fontScale, seamlessNavigationScrub } from '../platform/interfacePreferences'
 import ThumbRange from './ThumbRange.vue'
 import SettingsSwitchRow from './SettingsSwitchRow.vue'
 import AccentColorEditor from './AccentColorEditor.vue'
@@ -17,11 +17,13 @@ import AccentColorEditor from './AccentColorEditor.vue'
     </div>
     <div class="segmented-control motion-mode" role="group" :aria-label="$t('mobile.appearanceUi.motion')">
       <button type="button" :class="{ selected: motionPreference === 'full' }" :aria-pressed="motionPreference === 'full'" @click="motionPreference = 'full'">{{ $t('mobile.appearanceUi.full') }}</button>
-      <button type="button" :class="{ selected: motionPreference === 'system' }" :aria-pressed="motionPreference === 'system'" @click="motionPreference = 'system'">{{ $t('settings.theme.auto') }}</button>
       <button type="button" :class="{ selected: motionPreference === 'reduced' }" :aria-pressed="motionPreference === 'reduced'" @click="motionPreference = 'reduced'">{{ $t('mobile.appearanceUi.reduced') }}</button>
+      <button type="button" :class="{ selected: motionPreference === 'system' }" :aria-pressed="motionPreference === 'system'" @click="motionPreference = 'system'">{{ $t('settings.theme.auto') }}</button>
     </div>
     <p v-if="motionPreference === 'system'" class="setting-note motion-status" role="status">{{ $t('mobile.appearanceUi.status', { mode: $t(reducedMotion ? 'mobile.appearanceUi.reduced' : 'mobile.appearanceUi.full') }) }}</p>
     <SettingsSwitchRow :label="$t('mobile.mobile150.floating')" :checked="floatingNavigation" @change="floatingNavigation = $event" />
+    <SettingsSwitchRow :label="$t('mobile.appearanceUi.seamlessScrub')" :checked="seamlessNavigationScrub" @change="seamlessNavigationScrub = $event" />
+    <p class="setting-note">{{ $t('mobile.appearanceUi.seamlessScrubHint') }}</p>
     <div class="accent-presets" role="group" :aria-label="$t('settings.theme.accent')">
       <button v-for="preset in accentPresets" :key="preset.name" type="button" :class="{ selected: accent.toLowerCase() === preset.color }" :aria-pressed="accent.toLowerCase() === preset.color" @click="accent = preset.color"><span :style="{ backgroundColor: preset.color }"></span><small>{{ $t(`mobile.appearanceUi.${preset.name}`) }}</small></button>
     </div>
@@ -40,7 +42,7 @@ import AccentColorEditor from './AccentColorEditor.vue'
 
 <style scoped>
 .appearance-settings .segmented-control {
-  background: rgb(120 120 128 / 12%);
+  background: var(--surface);
   padding: 3px;
   border: 0;
   gap: 2px;

@@ -15,6 +15,7 @@ test('known app failures select a specific recovery while unknown errors stay ge
     ['目录授权失效，请重新选择文件夹','folders'], ['java.lang.SecurityException: uri permission denied','folders'],
     ['ENOSPC: no space left on device','storage'], ['登录已过期','auth'], ['HTTP 401 unauthorized','auth'],
     ['SocketTimeoutException','timeout'], ['请求超时','timeout'], ['java.net.UnknownHostException','network'],
+    ['connection closed','network'], ['ECONNRESET','network'], ['Unexpected end of stream on Connection','network'],
     ['网络连接失败','network'], ['playlist mutation response ambiguous','unknown']
   ]) assert.equal(failure.describeAppFailure(message).kind, kind, message)
 })

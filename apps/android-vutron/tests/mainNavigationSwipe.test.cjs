@@ -126,6 +126,20 @@ test('touch drags can start on ordinary buttons, role-button songs, normal playl
   }
 })
 
+test('programmatic bottom scrubbing keeps the page held while crossing tabs and releases once', () => {
+  const f = fixture('home', {startScrub:()=>({
+    move:tab=>{f.current.value=tab;f.calls.push(tab)},finish:()=>f.calls.push('finish'),cancel:()=>assert.fail('cancel')
+  })})
+  assert.equal(f.api.beginProgrammatic(0), true)
+  f.api.moveProgrammatic(.6)
+  assert.equal(f.current.value, 'library'); assert.equal(f.api.holding.value, true); assert.equal(f.api.position.value, .6)
+  f.api.moveProgrammatic(1.6)
+  assert.equal(f.current.value, 'search'); assert.equal(f.api.holding.value, true); assert.equal(f.api.position.value, 1.6)
+  f.api.finishProgrammatic()
+  assert.equal(f.api.holding.value, false); assert.equal(f.api.style.value['--page-swipe-x'], 'none'); assert.deepEqual(f.calls, ['library', 'search', 'finish'])
+  f.destroy()
+})
+
 test('only an unfocused search field in a page search bar lends touch drags to navigation', () => {
   for (const kind of ['search-box', 'remote-search-box', 'focused', 'focus-after-down', 'long-press', 'pointer', 'ordinary', 'unrelated', 'sheet']) {
     const f = fixture()
@@ -212,6 +226,56 @@ test('short horizontal drags and outer-tab resistance swallow only that gesture 
     f.api.start(f.touch(target,210,100,{type:'touchstart'}));f.api.end(f.touch(target,210,100,{type:'touchend',touches:[]}))
     const next=f.event(target,210,100,{type:'click'});f.api.click(next);assert.equal(next.defaultPrevented,false,'A new down restores the ordinary tap path')
     f.assertReleased();f.destroy()
+  }
+})
+
+test('fast short flicks count only with enough travel and recent motion, and a pullback cancels', () => {
+  for (const [name, steps, expected] of [
+    ['jitter', [[16, -18], [16, -31]], []],
+    ['quick', [[20, -23], [20, -51]], ['search']],
+    ['slow', [[80, -23], [80, -51]], []],
+    ['paused', [[16, -22], [16, -58], [180, -58]], []],
+    ['reverse', [[30, -84], [30, -152], [24, -101]], []],
+    ['far', [[100, 41], [140, 98]], ['home']],
+  ]) {
+    const f = fixture(), target = f.child('button')
+    f.api.start(f.touch(target, 180, 100, { type: 'touchstart' }))
+    for (const [elapsed, distance] of steps) {
+      f.advance(elapsed)
+      f.api.move(f.touch(target, 180 + distance))
+    }
+    f.api.end(f.touch(target, 180 + steps.at(-1)[1], 100, { type: 'touchend', touches: [] }))
+    assert.deepEqual(f.calls, expected, name)
+    f.assertReleased()
+    f.destroy()
+  }
+})
+
+test('a drawer owns the first edge from claim to release without shifting content or leaking clicks', () => {
+  for (const kind of ['release', 'cancel', 'blur', 'reverse', 'vertical']) {
+    const offsets = [], settled = []
+    const f = fixture('home', { startEdge: () => ({
+      move: dx => offsets.push(dx), release: dx => settled.push(dx), cancel: () => settled.push('cancel')
+    }) })
+    const target = f.child('button', 'home-quick-card')
+    f.api.start(f.touch(target, 130, 100, { type: 'touchstart' }))
+    if (kind === 'vertical') f.api.move(f.touch(target, 144, 125))
+    f.api.move(f.touch(target, 180, 102))
+    assert.equal(f.api.holding.value, false)
+    assert.equal(f.styleOffset(), 0)
+    assert.equal(f.api.neighbor.value, undefined)
+    if (kind === 'blur') f.window.dispatch('blur')
+    if (kind === 'cancel') f.api.cancel()
+    const end = kind === 'reverse' ? 34 : 300
+    f.api.end(f.touch(target, end, 102, { type: 'touchend', touches: [] }))
+    assert.deepEqual(settled, kind === 'vertical' ? [] : ['release', 'reverse'].includes(kind) ? [end - 130] : ['cancel'])
+    assert.equal(offsets[0], kind === 'vertical' ? undefined : 50)
+    assert.deepEqual(f.calls, [])
+    const click = f.event(target, end)
+    f.api.click(click)
+    assert.equal(click.defaultPrevented, kind !== 'vertical')
+    f.assertReleased()
+    f.destroy()
   }
 })
 

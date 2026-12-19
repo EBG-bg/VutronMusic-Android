@@ -13,11 +13,12 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.util.Locale;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Small, durable artwork cache used by playlists, tracks and the player metadata. */
 final class ArtworkCache {
@@ -36,6 +37,8 @@ final class ArtworkCache {
     private static final Object PENDING_LOCK = new Object();
     private static final Object CACHE_LOCK = new Object();
     private static final java.util.Set<String> MANUAL = new java.util.HashSet<>();
+    // Only keys that are already queued/in flight at removal time. A later request can cache them again.
+    private static final Set<String> RETIRED = new HashSet<>();
     private static final java.util.Set<HttpURLConnection> CONNECTIONS = new java.util.HashSet<>();
     private static final ArtworkTasks WORKER = ArtworkTasks.create();
     private static final java.util.concurrent.atomic.AtomicLong CACHE_REVISION = new java.util.concurrent.atomic.AtomicLong();
@@ -119,9 +122,10 @@ final class ArtworkCache {
                 String uri = null; Exception failure = null;
                 try {
                     if (revision != CACHE_REVISION.get()) throw new IOException("Artwork cache was cleared");
-                    if (manualRequest && !hasRoomForManual(context)) {
+                    if (manualRequest) {
+                        boolean full = !hasRoomForManual(context);
                         synchronized (PENDING_LOCK) {
-                            if (PENDING.get(key).isEmpty()) throw new NotAdmitted();
+                            if ((full || RETIRED.contains(key)) && PENDING.get(key).isEmpty()) throw new NotAdmitted();
                         }
                     }
                     // Derived covers are optional. Plugin images may still need a
@@ -137,13 +141,13 @@ final class ArtworkCache {
                         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw new IOException("Artwork is not a decodable image");
                         File file = fileFor(context, key);
                         try {
-                            checkAdmission(context, revision, manual(key), bytes.length);
+                            checkAdmission(context, revision, key, bytes.length);
                             File directory = file.getParentFile();
                             if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) throw new IOException("Artwork directory unavailable");
                             File partial = new File(file.getAbsolutePath() + ".part");
                             try {
                                 try (FileOutputStream output = new FileOutputStream(partial)) { output.write(bytes); }
-                                commit(context, revision, manual(key), partial, file); uri = "file://" + file.getAbsolutePath();
+                                commit(context, revision, key, partial, file); uri = "file://" + file.getAbsolutePath();
                             } finally { if (partial.isFile()) partial.delete(); }
                         } catch (NotAdmitted full) {
                             uri = originalUri.isEmpty() ? inlineArtwork(bytes, bounds.outMimeType) : originalUri;
@@ -153,8 +157,7 @@ final class ArtworkCache {
                         }
                     }
                 } catch (Exception error) { failure = error; }
-                List<Result> completed;
-                synchronized (PENDING_LOCK) { completed = PENDING.remove(key); TASKS.remove(key); MANUAL.remove(key); PENDING_LOCK.notifyAll(); }
+                List<Result> completed = finish(key);
                 for (Result listener : completed) { if (failure == null) listener.success(uri); else listener.failure(failure); }
             }, result != null));
         }
@@ -271,19 +274,24 @@ final class ArtworkCache {
                 uri = resolvedUri(offlineVariant(root(context), remoteUrl), url, LocalOnlyMode.enabled(context));
             }
             catch (Exception error) { failure = error; }
-            List<Result> completedListeners;
-            synchronized (PENDING_LOCK) {
-                completedListeners = PENDING.remove(url);
-                TASKS.remove(url);
-                MANUAL.remove(url);
-                PENDING_LOCK.notifyAll();
-            }
+            List<Result> completedListeners = finish(url);
             if (failure != null) Log.d(TAG, "Artwork cache request failed: " + failure.getMessage());
             for (Result listener : completedListeners) {
                 if (failure == null) listener.success(uri);
                 else listener.failure(failure);
             }
             }, result != null || manual));
+        }
+    }
+
+    private static List<Result> finish(String key) {
+        synchronized (PENDING_LOCK) {
+            List<Result> listeners = PENDING.remove(key);
+            TASKS.remove(key);
+            MANUAL.remove(key);
+            RETIRED.remove(key);
+            PENDING_LOCK.notifyAll();
+            return listeners;
         }
     }
 
@@ -326,14 +334,6 @@ final class ArtworkCache {
     }
 
     static boolean automatic(Context context) { return preferences(context).getBoolean(AUTO_CACHE, true); }
-
-    static void trimRestoredCapacity(Context context, long value) {
-        if (value < 32 || value > 1024) throw new IllegalArgumentException("Artwork cache capacity must be between 32 and 1024 MiB");
-        synchronized (CACHE_LOCK) {
-            trim(root(context), value * MIB);
-            refreshUsage(context);
-        }
-    }
 
     static void setAutomatic(Context context, boolean enabled) {
         synchronized (CACHE_LOCK) { preferences(context).edit().putBoolean(AUTO_CACHE, enabled).apply(); }
@@ -384,24 +384,59 @@ final class ArtworkCache {
         }
     }
 
+    private static boolean isImageFile(File file) {
+        return file.getName().endsWith(".img") && file.isFile();
+    }
+
     private static Usage usage(Context context) {
         File directory = root(context);
         if (usage != null && directory.equals(measuredRoot)) return usage;
-        File[] files = directory.listFiles(file -> file.isFile() && file.length() > 0 && file.getName().endsWith(".img"));
+        File[] files = directory.listFiles(ArtworkCache::isImageFile);
         long bytes = 0;
-        if (files != null) for (File file : files) bytes += Math.max(0, file.length());
-        measuredRoot = directory; usage = new Usage(bytes, files == null ? 0 : files.length);
+        int count = 0;
+        if (files != null) for (File file : files) {
+            long size = file.length();
+            if (size > 0) { bytes += size; count++; }
+        }
+        measuredRoot = directory; usage = new Usage(bytes, count);
         return usage;
     }
 
-    private static boolean manual(String key) { synchronized (PENDING_LOCK) { return MANUAL.contains(key); } }
-
-    private static void checkAdmission(Context context, long revision, boolean manual, long size) throws IOException {
-        synchronized (CACHE_LOCK) { requireSpace(context, revision, manual, size); }
+    /** Only release exact files proven unreferenced. Never clear the global cache for a playlist. */
+    static void release(Context context, Set<String> fingerprints) {
+        if (fingerprints.isEmpty()) return;
+        synchronized (CACHE_LOCK) {
+            synchronized (PENDING_LOCK) {
+                for (String key : PENDING.keySet()) if (fingerprints.contains(sha256(key))) RETIRED.add(key);
+            }
+            if (removeFiles(root(context), fingerprints)) refreshUsage(context);
+        }
     }
 
-    private static void requireSpace(Context context, long revision, boolean manual, long size) throws IOException {
+    static boolean removeFiles(File directory, Set<String> fingerprints) {
+        File[] files = directory.listFiles();
+        if (files == null) return false;
+        boolean changed = false;
+        for (File file : files) {
+            String name = file.getName();
+            if (name.length() != 68 || !name.endsWith(".img") || !fingerprints.contains(name.substring(0, 64)) || !file.isFile()) continue;
+            if (file.delete()) changed = true;
+            else if (file.exists()) Log.w(TAG, "Cannot remove an unused cached image");
+        }
+        return changed;
+    }
+
+    private static void checkAdmission(Context context, long revision, String key, long size) throws IOException {
+        synchronized (CACHE_LOCK) { requireSpace(context, revision, key, size); }
+    }
+
+    private static void requireSpace(Context context, long revision, String key, long size) throws IOException {
         if (revision != CACHE_REVISION.get()) throw new IOException("Artwork cache was cleared");
+        boolean manual;
+        synchronized (PENDING_LOCK) {
+            if (RETIRED.contains(key)) throw new NotAdmitted();
+            manual = MANUAL.contains(key);
+        }
         long capacity = capacityMiB(context);
         SharedPreferences prefs = preferences(context);
         Usage current = usage(context);
@@ -412,12 +447,12 @@ final class ArtworkCache {
         }
     }
 
-    private static void commit(Context context, long revision, boolean manual, File partial, File target) throws IOException {
+    private static void commit(Context context, long revision, String key, File partial, File target) throws IOException {
         synchronized (CACHE_LOCK) {
             if (revision != CACHE_REVISION.get()) throw new IOException("Artwork cache was cleared");
             if (target.isFile() && target.length() > 0) return;
             long size = partial.length();
-            requireSpace(context, revision, manual, size);
+            requireSpace(context, revision, key, size);
             if (!partial.renameTo(target)) throw new IOException("Artwork commit failed");
             Usage current = usage(context);
             usage = new Usage(current.bytes + size, current.count + 1);
@@ -439,9 +474,8 @@ final class ArtworkCache {
     static void setCapacityMiB(Context context, long value) throws IOException {
         if (value < 32 || value > 1024) throw new IllegalArgumentException("Artwork cache capacity must be between 32 and 1024 MiB");
         synchronized (CACHE_LOCK) {
-            long previous = capacityMiB(context);
-            if (previous == value) return;
-            if (value < previous) trim(root(context), value * MIB);
+            // Lowering the limit pauses new writes when existing artwork is over
+            // capacity. Keep the cache intact so only explicit removal deletes covers.
             preferences(context).edit().putLong("capacity_mib", value).apply();
             refreshUsage(context);
         }
@@ -463,7 +497,7 @@ final class ArtworkCache {
         File target = fileFor(context, urlText);
         if (target.isFile() && target.length() > 0) return "file://" + target.getAbsolutePath();
         LocalOnlyMode.requireOnline(context);
-        checkAdmission(context, revision, manual(urlText), 1);
+        checkAdmission(context, revision, urlText, 1);
         URL url = new URL(urlText);
         if (url.getUserInfo() != null) throw new IOException("Artwork URL must not contain credentials");
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
@@ -473,14 +507,13 @@ final class ArtworkCache {
         connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36");
         connection.setRequestProperty("Referer", "https://music.163.com/");
         File part = new File(target.getAbsolutePath() + ".part");
-        MusicConnectivity.Request network = MusicConnectivity.capture(context);
         synchronized (PENDING_LOCK) { CONNECTIONS.add(connection); }
         try {
             LocalOnlyMode.requireOnline(context);
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) throw new IOException("Artwork HTTP " + status);
             if (connection.getContentLengthLong() > MAX_BYTES) throw new IOException("Artwork too large");
-            if (connection.getContentLengthLong() > 0) checkAdmission(context, revision, manual(urlText), connection.getContentLengthLong());
+            if (connection.getContentLengthLong() > 0) checkAdmission(context, revision, urlText, connection.getContentLengthLong());
             int contentLength = connection.getContentLength();
             if (contentLength > MAX_BYTES) throw new IOException("Artwork exceeds 4 MiB (" + contentLength + " bytes)");
             try (InputStream input = connection.getInputStream(); FileOutputStream output = new FileOutputStream(part)) {
@@ -492,7 +525,7 @@ final class ArtworkCache {
                     total += count;
                     if (total > MAX_BYTES) throw new IOException("Artwork too large");
                     if (total - checkedAt >= 64 * 1024) {
-                        checkAdmission(context, revision, manual(urlText), total);
+                        checkAdmission(context, revision, urlText, total);
                         checkedAt = total;
                     }
                     output.write(buffer, 0, count);
@@ -502,29 +535,12 @@ final class ArtworkCache {
             bounds.inJustDecodeBounds = true;
             BitmapFactory.decodeFile(part.getAbsolutePath(), bounds);
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw new IOException("Artwork response is not a decodable image");
-            commit(context, revision, manual(urlText), part, target);
+            commit(context, revision, urlText, part, target);
             return "file://" + target.getAbsolutePath();
-        } catch (IOException failure) {
-            MusicConnectivity.reportUnreachable(context, failure, network);
-            throw failure;
         } finally {
             connection.disconnect();
             synchronized (PENDING_LOCK) { CONNECTIONS.remove(connection); }
             if (part.isFile()) part.delete();
-        }
-    }
-
-    private static void trim(File root, long maxBytes) {
-        File[] files = root.listFiles(file -> file.isFile() && !file.getName().endsWith(".part"));
-        if (files == null) return;
-        java.util.Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
-        long total = 0;
-        for (File file : files) total += Math.max(0, file.length());
-        int count = files.length;
-        for (File file : files) {
-            if (total <= maxBytes && count <= MAX_FILES) break;
-            long length = Math.max(0, file.length());
-            if (file.delete()) { total -= length; count--; }
         }
     }
 
@@ -584,7 +600,7 @@ final class ArtworkCache {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
             StringBuilder result = new StringBuilder(digest.length * 2);
-            for (byte item : digest) result.append(String.format(Locale.ROOT, "%02x", item & 0xff));
+            for (byte item : digest) result.append(Character.forDigit((item >>> 4) & 15, 16)).append(Character.forDigit(item & 15, 16));
             return result.toString();
         } catch (java.security.NoSuchAlgorithmException unavailable) { throw new IllegalStateException(unavailable); }
     }

@@ -22,9 +22,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -123,29 +125,38 @@ final class LocalFolderStore {
                 .edit().remove(KEY_TREE_URI).remove(KEY_TREE_URIS).apply();
     }
 
-    static synchronized JSONArray loadTreeUris(Context context) {
+    static JSONArray loadTreeUris(Context context) {
+        return loadRegistry(context).trees();
+    }
+
+    private record TreeRegistry(JSONArray trees, JSONArray migratedRows) { }
+
+    private static synchronized TreeRegistry loadRegistry(Context context) {
         android.content.SharedPreferences preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         JSONArray saved;
         try { saved = new JSONArray(preferences.getString(KEY_TREE_URIS, "[]")); }
         catch (JSONException invalidRegistry) { saved = new JSONArray(); }
         // Attribute the old completed index before a second folder can be added.
         String legacy = preferences.getString(KEY_TREE_URI, "");
+        JSONArray migratedRows = null;
         if (!preferences.contains(KEY_TREE_URIS) && legacy != null && !legacy.isEmpty()) {
             JSONArray rows = LocalTrackStore.loadFolderIndex(context);
+            String legacyId = folderId(legacy);
             boolean changed = false;
             for (int index = 0; index < rows.length(); index++) {
                 JSONObject row = rows.optJSONObject(index);
                 if (row != null && row.optString("localFolderId").isEmpty()) {
-                    try { row.put("localFolderId", folderId(legacy)); changed = true; }
+                    try { row.put("localFolderId", legacyId); changed = true; }
                     catch (JSONException invalidRow) { Log.w(TAG, "Could not assign the migrated folder ID", invalidRow); }
                 }
             }
-            if (changed) LocalTrackStore.saveFolderIndex(context, rows);
+            // A listing during migration must count the saved rows after exclusions.
+            migratedRows = changed ? LocalTrackStore.saveFolderIndex(context, rows) : rows;
             saved = mergeTreeUris(saved, legacy);
             preferences.edit().putString(KEY_TREE_URIS, saved.toString()).apply();
         }
         // Upgrades retain the existing tree and its persisted permission.
-        return mergeTreeUris(saved, legacy);
+        return new TreeRegistry(mergeTreeUris(saved, legacy), migratedRows);
     }
 
     static JSONArray mergeTreeUris(JSONArray existing, String selected) {
@@ -177,6 +188,29 @@ final class LocalFolderStore {
     }
 
     static JSONObject descriptor(Context context, String uri) {
+        return descriptor(context, uri, trackCounts(LocalTrackStore.loadFolderIndex(context)), readableTrees(context));
+    }
+
+    static Map<String, Integer> trackCounts(JSONArray rows) {
+        Map<String, Integer> counts = new HashMap<>();
+        for (int index = 0; index < rows.length(); index++) {
+            JSONObject row = rows.optJSONObject(index);
+            if (row == null) continue;
+            String id = row.optString("localFolderId");
+            if (!id.isEmpty()) counts.merge(id, 1, Integer::sum);
+        }
+        return counts;
+    }
+
+    private static Set<String> readableTrees(Context context) {
+        Set<String> readable = new HashSet<>();
+        for (android.content.UriPermission permission : context.getContentResolver().getPersistedUriPermissions()) {
+            if (permission.isReadPermission()) readable.add(permission.getUri().toString());
+        }
+        return readable;
+    }
+
+    private static JSONObject descriptor(Context context, String uri, Map<String, Integer> counts, Set<String> readable) {
         Uri tree = Uri.parse(uri);
         String name = tree.getLastPathSegment();
         try {
@@ -188,27 +222,25 @@ final class LocalFolderStore {
         } catch (RuntimeException unavailableProvider) {
             // A revoked or temporarily unavailable folder remains visible for reauthorization.
         }
-        int count = 0;
         String id = folderId(uri);
-        boolean permissionGranted = false;
-        for (android.content.UriPermission permission : context.getContentResolver().getPersistedUriPermissions()) {
-            if (permission.isReadPermission() && uri.equals(permission.getUri().toString())) { permissionGranted = true; break; }
-        }
-        JSONArray rows = LocalTrackStore.loadFolderIndex(context);
-        for (int index = 0; index < rows.length(); index++) {
-            JSONObject row = rows.optJSONObject(index);
-            if (row != null && id.equals(row.optString("localFolderId"))) count++;
-        }
         JSONObject result = new JSONObject();
         try { result.put("id", id).put("name", name == null ? "本地文件夹" : name)
-                .put("uri", uri).put("trackCount", count).put("permissionGranted", permissionGranted); } catch (JSONException invalidDescriptor) { throw new IllegalStateException(invalidDescriptor); }
+                .put("uri", uri).put("trackCount", counts.getOrDefault(id, 0)).put("permissionGranted", readable.contains(uri)); }
+        catch (JSONException invalidDescriptor) { throw new IllegalStateException(invalidDescriptor); }
         return result;
     }
 
     static JSONArray list(Context context) {
         JSONArray result = new JSONArray();
-        JSONArray trees = loadTreeUris(context);
-        for (int index = 0; index < trees.length(); index++) result.put(descriptor(context, trees.optString(index)));
+        TreeRegistry registry = loadRegistry(context);
+        JSONArray trees = registry.trees();
+        if (trees.length() == 0) return result;
+        Map<String, Integer> counts = trackCounts(registry.migratedRows() != null
+                ? registry.migratedRows() : LocalTrackStore.loadFolderIndex(context));
+        Set<String> readable = readableTrees(context);
+        for (int index = 0; index < trees.length(); index++) {
+            result.put(descriptor(context, trees.optString(index), counts, readable));
+        }
         return result;
     }
 

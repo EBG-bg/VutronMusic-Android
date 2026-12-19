@@ -340,6 +340,30 @@ public final class AudioCache {
         }
     }
 
+    /** A cover-only deletion must never initialize, trim or repair the audio cache. */
+    static List<JSONObject> artworkTracks(Context context) throws IOException, JSONException {
+        synchronized (LOCK) {
+            List<JSONObject> tracks = new ArrayList<>();
+            if (active != null) tracks.add(active.song);
+            for (Download job : pending.values()) tracks.add(job.song);
+            if (directory != null) {
+                for (Entry entry : entries.values()) tracks.add(entry.song);
+            } else {
+                File root = new File(context.getFilesDir(), DIRECTORY);
+                for (String name : new String[]{"index.json", "index.json.bak"}) {
+                    File index = new File(root, name);
+                    if (!index.exists()) continue;
+                    if (index.length() > 8 * 1024 * 1024) throw new IOException("Audio index exceeds limit");
+                    JSONObject data = new JSONObject(new String(java.nio.file.Files.readAllBytes(index.toPath()), StandardCharsets.UTF_8));
+                    if (data.optInt("version") != 1) throw new IOException("Unsupported audio index");
+                    JSONArray rows = data.getJSONArray("entries");
+                    for (int i = 0; i < rows.length(); i++) tracks.add(rows.getJSONObject(i).getJSONObject("song"));
+                }
+            }
+            return tracks;
+        }
+    }
+
     static List<Entry> backupEntries(Context context) {
         synchronized (LOCK) {
             if (!initialize(context)) return java.util.Collections.emptyList();
@@ -515,7 +539,6 @@ public final class AudioCache {
         File complete = new File(directory, stem + ".audio");
         long deadline = SystemClock.elapsedRealtime() + TOTAL_TIMEOUT_MS;
         ScheduledFuture<?> timeout = DEADLINES.schedule(job::cancel, TOTAL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-        MusicConnectivity.Request network = MusicConnectivity.capture(job.context);
         boolean committed = false;
         try {
             check(job, deadline);
@@ -578,9 +601,6 @@ public final class AudioCache {
                 for (Entry victim : evicted) deleteOwned(victim.file);
                 lastError = "";
             }
-        } catch (IOException failure) {
-            if (!job.cancelled) MusicConnectivity.reportUnreachable(job.context, failure, network);
-            throw failure;
         } finally {
             timeout.cancel(false);
             HttpURLConnection connection = job.connection;

@@ -7,6 +7,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -25,7 +26,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
 
 import javax.crypto.Cipher;
@@ -80,7 +86,8 @@ public final class NeteaseApi {
         if (!onlineAllowed.getAsBoolean()) throw new IOException("当前为本地模式，音乐网络请求已关闭");
     }
 
-    /** Observe each request separately so a previous network's failure cannot affect its replacement. */
+    /** Observe each transport separately. A null failure means an HTTP response was received,
+     * even if the service rejected the request or returned invalid application data. */
     public NeteaseApi observeNetwork(java.util.function.Supplier<java.util.function.Consumer<IOException>> observer) {
         networkObserver = observer;
         return this;
@@ -406,6 +413,19 @@ public final class NeteaseApi {
     }
 
     public JSONObject homeData(boolean loggedIn) throws IOException {
+        return homeData(loggedIn, null, null);
+    }
+
+    @FunctionalInterface private interface HomeOutput { void accept(JSONObject data) throws IOException; }
+    private record HomeSection(String path, JSONObject payload, boolean weapi, HomeOutput output) { }
+    private static final class HomeReply {
+        JSONObject body;
+        Map<String, List<String>> headers;
+    }
+
+    /** One caller and at most one helper. Both requests in a pair see the same cookie jar.
+     * The caller applies headers and section data in catalog order, even on reversed completion. */
+    JSONObject homeData(boolean loggedIn, ExecutorService helper, NetworkReadScope scope) throws IOException {
         JSONObject result = json();
         JSONArray banners = new JSONArray();
         JSONArray playlists = new JSONArray();
@@ -414,7 +434,94 @@ public final class NeteaseApi {
         JSONArray charts = new JSONArray();
         JSONArray dailyTracks = new JSONArray();
 
-        JSONObject bannerResponse = requestOptional("/api/v2/banner/get", json("clientType", "pc"), false);
+        List<HomeSection> sections = new ArrayList<>(7);
+        sections.add(new HomeSection("/api/v2/banner/get", json("clientType", "pc"), false,
+                response -> homeBanners(banners, response)));
+        LinkedHashMap<Long, JSONObject> uniquePlaylists = new LinkedHashMap<>();
+        sections.add(new HomeSection("/api/personalized/playlist", json("limit", 10, "total", true, "n", 1000), true,
+                response -> addPlaylists(uniquePlaylists, response.optJSONArray("result"))));
+        if (loggedIn) sections.add(new HomeSection("/api/v1/discovery/recommend/resource", json(), true,
+                response -> addPlaylists(uniquePlaylists, response.optJSONArray("recommend"))));
+        sections.add(new HomeSection("/api/artist/top", json("limit", 30, "offset", 0, "total", true), true,
+                response -> homeArtists(artists, response)));
+        sections.add(new HomeSection("/api/album/new", json("area", "ALL", "limit", 10), false, response -> {
+            JSONArray rows = response.optJSONArray("albums");
+            if (rows != null) for (int i = 0; i < rows.length(); i++) albums.put(albumSummary(rows.optJSONObject(i)));
+        }));
+        sections.add(new HomeSection("/api/toplist/detail", json(), true, response -> {
+            JSONArray rows = response.optJSONArray("list");
+            if (rows != null) for (int i = 0; i < Math.min(rows.length(), 5); i++) charts.put(playlistSummary(rows.optJSONObject(i)));
+        }));
+        if (loggedIn) sections.add(new HomeSection("/api/v3/discovery/recommend/songs", json(), true, response -> {
+            JSONObject data = response.optJSONObject("data");
+            JSONArray rows = data == null ? null : data.optJSONArray("dailySongs");
+            if (rows != null) for (int i = 0; i < rows.length(); i++) dailyTracks.put(rows.optJSONObject(i));
+        }));
+
+        for (int i = 0; i < sections.size(); i++) {
+            NetworkReadScope.check();
+            HomeSection first = sections.get(i);
+            if (helper == null || i + 1 == sections.size()) {
+                applyHomeReply(first, readHomeSection(first));
+            } else {
+                readHomePair(first, sections.get(++i), helper, scope);
+            }
+        }
+        NetworkReadScope.check();
+        for (JSONObject item : uniquePlaylists.values()) playlists.put(playlistSummary(item));
+        try {
+            if (banners.length() + playlists.length() + artists.length() + albums.length() + charts.length() + dailyTracks.length() == 0) {
+                throw new IOException("首页接口暂未返回可用内容，请稍后重试");
+            }
+            return result.put("banners", banners).put("playlists", playlists).put("artists", artists)
+                    .put("albums", albums).put("charts", charts).put("dailyTracks", dailyTracks);
+        } catch (JSONException impossible) { throw new IOException("Cannot encode home data", impossible); }
+    }
+
+    private void readHomePair(HomeSection first, HomeSection second, ExecutorService helper, NetworkReadScope scope) throws IOException {
+        Future<HomeReply> pending = helper.submit(() -> scope.run(() -> readHomeSection(second)));
+        try {
+            NetworkReadScope.attach(pending, () -> pending.cancel(true));
+            HomeReply left = readHomeSection(first);
+            HomeReply right = pending.get();
+            NetworkReadScope.check();
+            applyHomeReply(first, left);
+            applyHomeReply(second, right);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("REQUEST_CANCELLED");
+        } catch (CancellationException cancelled) {
+            throw new InterruptedIOException("REQUEST_CANCELLED");
+        } catch (ExecutionException failure) {
+            Throwable cause = failure.getCause();
+            if (cause instanceof IOException io) throw io;
+            if (cause instanceof RuntimeException runtime) throw runtime;
+            if (cause instanceof Error error) throw error;
+            throw new IOException("首页数据加载失败", cause);
+        } finally {
+            NetworkReadScope.detach(pending);
+            if (!pending.isDone()) pending.cancel(true);
+        }
+    }
+
+    private HomeReply readHomeSection(HomeSection section) throws IOException {
+        HomeReply reply = new HomeReply();
+        try { reply.body = request(section.path, section.payload, section.weapi, headers -> reply.headers = headers); }
+        catch (IOException unavailable) {
+            // A failing section must not hide other results. Cancellation stops the entire read.
+            NetworkReadScope.check();
+            reply.body = new JSONObject();
+        }
+        return reply;
+    }
+
+    private void applyHomeReply(HomeSection section, HomeReply reply) throws IOException {
+        NetworkReadScope.check();
+        if (reply.headers != null) mergeResponseCookies(reply.headers);
+        section.output.accept(reply.body);
+    }
+
+    private static void homeBanners(JSONArray banners, JSONObject bannerResponse) throws IOException {
         JSONArray bannerRows = bannerResponse.optJSONArray("banners");
         if (bannerRows != null) for (int i = 0; i < bannerRows.length(); i++) {
             JSONObject item = bannerRows.optJSONObject(i);
@@ -430,45 +537,16 @@ public final class NeteaseApi {
                     "type", type, "url", url, "sourceContext", json("id", id)));
         }
 
-        LinkedHashMap<Long, JSONObject> uniquePlaylists = new LinkedHashMap<>();
-        JSONObject personalized = requestOptional("/api/personalized/playlist", json("limit", 10, "total", true, "n", 1000), true);
-        JSONArray personalizedRows = personalized.optJSONArray("result");
-        addPlaylists(uniquePlaylists, personalizedRows);
-        if (loggedIn) {
-            JSONObject recommended = requestOptional("/api/v1/discovery/recommend/resource", json(), true);
-            addPlaylists(uniquePlaylists, recommended.optJSONArray("recommend"));
-        }
-        for (JSONObject item : uniquePlaylists.values()) playlists.put(playlistSummary(item));
+    }
 
-        JSONObject artistResponse = requestOptional("/api/artist/top", json("limit", 30, "offset", 0, "total", true), true);
+    private static void homeArtists(JSONArray artists, JSONObject artistResponse) throws IOException {
         JSONArray artistRows = artistResponse.optJSONArray("artists");
         if (artistRows != null) for (int i = 0; i < Math.min(artistRows.length(), 30); i++) {
             JSONObject item = artistRows.optJSONObject(i);
             if (item != null) artists.put(json("id", item.optLong("id"), "name", item.optString("name", ""),
-                    "picUrl", first(item, "picUrl", "img1v1Url")));
+                    "picUrl", artistPicture(item)));
         }
 
-        JSONObject albumResponse = requestOptional("/api/album/new", json("area", "ALL", "limit", 10), false);
-        JSONArray albumRows = albumResponse.optJSONArray("albums");
-        if (albumRows != null) for (int i = 0; i < albumRows.length(); i++) albums.put(albumSummary(albumRows.optJSONObject(i)));
-
-        JSONObject chartResponse = requestOptional("/api/toplist/detail", json(), true);
-        JSONArray chartRows = chartResponse.optJSONArray("list");
-        if (chartRows != null) for (int i = 0; i < Math.min(chartRows.length(), 5); i++) charts.put(playlistSummary(chartRows.optJSONObject(i)));
-
-        if (loggedIn) {
-            JSONObject daily = requestOptional("/api/v3/discovery/recommend/songs", json(), true);
-            JSONObject data = daily.optJSONObject("data");
-            JSONArray rows = data == null ? null : data.optJSONArray("dailySongs");
-            if (rows != null) for (int i = 0; i < rows.length(); i++) dailyTracks.put(rows.optJSONObject(i));
-        }
-        try {
-            if (banners.length() + playlists.length() + artists.length() + albums.length() + charts.length() + dailyTracks.length() == 0) {
-                throw new IOException("首页接口暂未返回可用内容，请稍后重试");
-            }
-            return result.put("banners", banners).put("playlists", playlists).put("artists", artists)
-                    .put("albums", albums).put("charts", charts).put("dailyTracks", dailyTracks);
-        } catch (JSONException impossible) { throw new IOException("Cannot encode home data", impossible); }
     }
 
     /** Search follows the desktop type IDs and page size so the Vue screen can retain native pagination. */
@@ -507,7 +585,7 @@ public final class NeteaseApi {
             if (rows != null) for (int i = 0; i < rows.length(); i++) {
                 JSONObject item = rows.optJSONObject(i);
                 if (item != null) items.put(json("id", item.optLong("id"), "name", item.optString("name", ""),
-                        "picUrl", first(item, "picUrl", "img1v1Url")));
+                        "picUrl", artistPicture(item)));
             }
         } else if ("playlists".equals(category)) {
             JSONArray rows = body.optJSONArray("playlists"); items = new JSONArray(); count = body.optInt("playlistCount");
@@ -524,8 +602,28 @@ public final class NeteaseApi {
                 "nextPage", (long) safePage * 50 < count ? safePage + 1 : 0);
     }
 
-    /** Detail-page track list for an album or artist search result. */
+    private static String artistPicture(JSONObject artist) {
+        if (artist == null) return "";
+        for (String key : new String[]{"img1v1Url", "avatar", "avatarUrl", "picUrl", "cover"}) {
+            if (!(artist.opt(key) instanceof String)) continue;
+            String value = artist.optString(key).trim();
+            if (!value.startsWith("https://") && !value.startsWith("http://")) continue;
+            try {
+                java.net.URI uri = new java.net.URI(value);
+                if (uri.getHost() != null && uri.getUserInfo() == null) return value;
+            } catch (java.net.URISyntaxException invalid) { /* Try the next provider field. */ }
+        }
+        return "";
+    }
+
+    public record EntityDetail(List<JSONObject> tracks, String picUrl) { }
+
     public List<JSONObject> entityTracks(String category, long id) throws IOException {
+        return entityDetail(category, id).tracks();
+    }
+
+    /** The player only knows an artist ID and name. Use the picture in the same response as the songs. */
+    public EntityDetail entityDetail(String category, long id) throws IOException {
         if (id <= 0) throw new IOException("Invalid search result ID");
         JSONObject response;
         String field;
@@ -543,7 +641,9 @@ public final class NeteaseApi {
             JSONObject song = songs.optJSONObject(i);
             if (song != null && song.optLong("id") > 0) result.add(song);
         }
-        return result;
+        JSONObject artist = "artists".equals(category) ? response.optJSONObject("artist") : null;
+        String picture = artist != null && artist.optLong("id", id) == id ? artistPicture(artist) : "";
+        return new EntityDetail(result, picture);
     }
 
     private static void addPlaylists(Map<Long, JSONObject> target, JSONArray rows) {
@@ -579,12 +679,6 @@ public final class NeteaseApi {
     private static String first(JSONObject value, String one, String two) {
         String result = value.optString(one, "");
         return result.isEmpty() ? value.optString(two, "") : result;
-    }
-
-    /** A failing home section must not hide unrelated recommendations. */
-    private JSONObject requestOptional(String path, JSONObject payload, boolean weapi) {
-        try { return request(path, payload, weapi); }
-        catch (IOException unavailable) { return new JSONObject(); }
     }
 
     /** Protocol reference: API 4.36.1 module/comment{,_new,_like,_floor}.js. No plugin runtime. */
@@ -711,11 +805,23 @@ public final class NeteaseApi {
     }
 
     private JSONObject request(String path, JSONObject payload, boolean weapi) throws IOException {
+        return request(path, payload, weapi, this::mergeResponseCookies);
+    }
+
+    private JSONObject request(String path, JSONObject payload, boolean weapi,
+                               Consumer<Map<String, List<String>>> receiveHeaders) throws IOException {
         requireOnline();
-        if (transport != null) return transport.request(path, payload, weapi);
         HttpURLConnection connection = null;
-        java.util.function.Consumer<IOException> failed = networkObserver == null ? null : networkObserver.get();
+        java.util.function.Consumer<IOException> observed = networkObserver == null ? null : networkObserver.get();
+        int status = -1;
+        boolean bodyReceived = false;
         try {
+            if (transport != null) {
+                JSONObject result = transport.request(path, payload, weapi);
+                NetworkReadScope.check();
+                if (observed != null) observed.accept(null);
+                return result;
+            }
             LinkedHashMap<String, String> effective;
             synchronized (this) {
                 effective = new LinkedHashMap<>(cookies);
@@ -801,8 +907,8 @@ public final class NeteaseApi {
             try (OutputStream output = connection.getOutputStream()) {
                 output.write(bytes);
             }
-            int status = connection.getResponseCode();
-            mergeResponseCookies(connection.getHeaderFields());
+            status = connection.getResponseCode();
+            receiveHeaders.accept(connection.getHeaderFields());
             if (status >= 300 && status < 400) throw new IOException("音乐接口发生重定向，请稍后重试（HTTP " + status + "）");
             InputStream raw = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
             if (raw == null) throw new IOException("音乐接口返回空响应（HTTP " + status + "）");
@@ -819,6 +925,7 @@ public final class NeteaseApi {
                 }
                 body = new String(output.toByteArray(), StandardCharsets.UTF_8);
             }
+            bodyReceived = true;
             JSONObject result;
             try {
                 result = new JSONObject(body);
@@ -828,10 +935,12 @@ public final class NeteaseApi {
             if (status == 401 || result.optInt("code") == 301 || result.optInt("code") == 401)
                 throw new CommentFailure(status == 401 ? 401 : result.optInt("code"),"登录已失效，请重新登录网易云");
             if (status >= 400) throw new IOException(apiMessage(result, "音乐接口请求失败") + "（HTTP " + status + "）");
+            NetworkReadScope.check();
+            if (observed != null) observed.accept(null);
             return result;
         } catch (IOException failure) {
             NetworkReadScope.check();
-            if (failed != null) failed.accept(failure);
+            if (observed != null) observed.accept(bodyReceived || status >= 300 ? null : failure);
             throw failure;
         } catch (JSONException | GeneralSecurityException exception) {
             throw new IOException("音乐请求编码失败", exception);

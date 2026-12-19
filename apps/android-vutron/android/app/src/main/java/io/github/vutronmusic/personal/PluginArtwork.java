@@ -148,15 +148,11 @@ final class PluginArtwork {
             connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36");
             connection.setRequestProperty("Referer", bilibili ? "https://www.bilibili.com/" : "https://www.kugou.com/");
         }
-        MusicConnectivity.Request network = MusicConnectivity.capture(context);
         try {
             if (!AndroidPluginManager.networkAllowed(context)) throw new IOException("Plugin networking is paused");
             int status = connection.getResponseCode(); if (status < 200 || status >= 300) throw new IOException("Plugin artwork HTTP " + status);
             if (connection.getContentLength() > MAX_BYTES) throw new IOException("Plugin artwork exceeds 4 MiB");
             try (InputStream input = connection.getInputStream()) { return read(input, context, true); }
-        } catch (IOException failure) {
-            MusicConnectivity.reportUnreachable(context, failure, network);
-            throw failure;
         } finally { connection.disconnect(); }
     }
 

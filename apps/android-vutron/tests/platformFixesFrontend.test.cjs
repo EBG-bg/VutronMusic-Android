@@ -205,7 +205,7 @@ test('bilibiliLibrary updates bilibiliOwnerId/visibility only on success and sus
     '/bridge': { musicPluginBridge: api },
     '/useMusicSources': { notifyMusicSourcesChanged() {} },
     '/protocol': protocol,
-  }).createBilibiliLibrary(manual, connected, async () => {})
+  }).createBilibiliLibrary(manual, connected, async () => {}, async () => true)
 
   await store.refreshBilibiliSession()
   await store.loadBilibiliFavorites({ ownerId: '999', visibility: 'public' })

@@ -2,8 +2,8 @@ package io.github.vutronmusic.personal;
 
 import java.io.InterruptedIOException;
 import java.net.HttpURLConnection;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 
@@ -13,7 +13,7 @@ public final class NetworkReadScope {
     private static final java.util.concurrent.ExecutorService CLOSER = Executors.newFixedThreadPool(2, task -> {
         Thread thread = new Thread(task, "music-read-cancel"); thread.setDaemon(true); return thread;
     });
-    private final Set<HttpURLConnection> connections = new HashSet<>();
+    private final Map<Object, Runnable> connections = new HashMap<>();
     private volatile boolean cancelled;
 
     public <T> T run(Callable<T> action) throws Exception {
@@ -23,9 +23,14 @@ public final class NetworkReadScope {
     }
 
     public void cancel() {
-        HttpURLConnection[] active;
-        synchronized (this) { cancelled = true; active = connections.toArray(new HttpURLConnection[0]); }
-        for (HttpURLConnection connection : active) CLOSER.execute(connection::disconnect);
+        Runnable[] active;
+        synchronized (this) {
+            if (cancelled) return;
+            cancelled = true;
+            active = connections.values().toArray(new Runnable[0]);
+            connections.clear();
+        }
+        for (Runnable stop : active) CLOSER.execute(stop);
     }
 
     public static boolean active() { return CURRENT.get() != null; }
@@ -35,11 +40,17 @@ public final class NetworkReadScope {
             throw new InterruptedIOException("REQUEST_CANCELLED");
     }
     public static void attach(HttpURLConnection connection) throws InterruptedIOException {
+        attach(connection, connection::disconnect);
+    }
+    public static void attach(Object connection, Runnable stop) throws InterruptedIOException {
         NetworkReadScope scope = CURRENT.get();
         if (scope == null) return;
-        synchronized (scope) { check(); scope.connections.add(connection); }
+        synchronized (scope) { check(); scope.connections.put(connection, stop); }
     }
     public static void detach(HttpURLConnection connection) {
+        detach((Object) connection);
+    }
+    public static void detach(Object connection) {
         NetworkReadScope scope = CURRENT.get();
         if (scope != null) synchronized (scope) { scope.connections.remove(connection); }
     }

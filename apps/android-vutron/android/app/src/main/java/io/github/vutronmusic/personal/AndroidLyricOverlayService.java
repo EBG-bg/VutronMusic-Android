@@ -25,6 +25,9 @@ public final class AndroidLyricOverlayService extends Service {
     private static final String TAG = "VutronLyricsOverlay";
     static final String HIDDEN_UNTIL = "web_hidden_until";
     private static final String ACTION_DISMISSED = "io.github.vutronmusic.personal.webshell.DISMISS_LYRIC_NOTICE";
+    private static final String ACTION_LIVE_DISMISSED = "io.github.vutronmusic.personal.webshell.DISMISS_LIVE_LYRIC_NOTICE";
+    private static final String ACTION_CLOSE_LIVE = "io.github.vutronmusic.personal.webshell.CLOSE_LIVE_LYRICS";
+    private static final String ACTION_CLOSE_ALL = "io.github.vutronmusic.personal.webshell.CLOSE_ALL_LYRICS";
     static final int NOTIFICATION_ID = 1907;
     private boolean foregroundDenied, handedOff;
 
@@ -37,16 +40,22 @@ public final class AndroidLyricOverlayService extends Service {
     }
 
     /** Only a resumed activity or a user action can request the foreground service. */
-    static boolean requestShow(Context context) {
+    static boolean requestShow(Context context) { return requestShow(context, false); }
+
+    private static boolean requestShow(Context context, boolean preview) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             Context app = context.getApplicationContext();
-            return new Handler(Looper.getMainLooper()).post(() -> requestShow(app));
+            return new Handler(Looper.getMainLooper()).post(() -> requestShow(app, preview));
         }
         if (!canShow(context)) return false;
-        if (LyricOverlayController.hasHost()) return LyricOverlayController.showIfHosted(context);
+        if (LyricOverlayController.hasHost()) {
+            boolean shown = LyricOverlayController.showIfHosted(context);
+            if (shown && preview) LyricOverlayController.previewNow();
+            return shown;
+        }
         try {
             androidx.core.content.ContextCompat.startForegroundService(context,
-                    new Intent(context, AndroidLyricOverlayService.class).setAction(ACTION_SHOW));
+                    new Intent(context, AndroidLyricOverlayService.class).setAction(ACTION_SHOW).putExtra("preview", preview));
             return true;
         } catch (IllegalStateException | SecurityException denied) {
             // The activity can pause while a settings write waits on the bridge.
@@ -60,14 +69,36 @@ public final class AndroidLyricOverlayService extends Service {
     static boolean isRunning() { return LyricOverlayController.isRunning(); }
     static void refreshSettings() { LyricOverlayController.refreshSettings(); }
     static long temporaryHiddenRemainingMs(Context context) { return LyricOverlayController.temporaryHiddenRemainingMs(context); }
-    static void temporaryHide(Context context, long durationMs) { LyricOverlayController.temporaryHide(context, durationMs); }
+    static void temporaryHide(Context context, long durationMs) {
+        if (LyricOverlaySettings.enabled(context) || liveEnabled(context))
+            LyricOverlayController.temporaryHide(context, durationMs);
+    }
     static void restoreNow(Context context) { LyricOverlayController.restoreNow(context); }
 
+    /** Only an explicit settings tap can re-create a previously enabled, already permitted window. */
+    static void restoreFromSettings(Context context) {
+        restoreNow(context);
+        if (!isRunning() && LyricOverlaySettings.enabled(context)) requestShow(context, true);
+    }
+
+    static boolean liveEnabled(Context context) {
+        return LiveLyricNotification.supported() && LyricOverlaySettings.liveLyrics(context);
+    }
+
+    static void setLiveLyrics(Context context, boolean enabled) {
+        LyricOverlaySettings.liveLyrics(context, enabled);
+        if (!enabled && !LyricOverlaySettings.enabled(context))
+            context.getSharedPreferences("lyric_overlay", MODE_PRIVATE).edit().remove(HIDDEN_UNTIL).apply();
+        AndroidPlaybackService.refreshLiveLyrics(enabled);
+    }
+
     static void disable(Context context) {
-        context.getSharedPreferences("lyric_overlay", MODE_PRIVATE).edit()
-                .putBoolean("pending_enable", false).remove(HIDDEN_UNTIL).apply();
         LyricOverlaySettings.enabled(context, false);
+        var edit = context.getSharedPreferences("lyric_overlay", MODE_PRIVATE).edit().putBoolean("pending_enable", false);
+        if (!liveEnabled(context)) edit.remove(HIDDEN_UNTIL);
+        edit.apply();
         LyricOverlayController.disable();
+        if (liveEnabled(context)) AndroidPlaybackService.refreshLiveLyrics();
     }
 
     private static boolean canShow(Context context) {
@@ -106,6 +137,7 @@ public final class AndroidLyricOverlayService extends Service {
             return START_NOT_STICKY;
         }
         LyricOverlayController.attachStandalone(this);
+        if (intent.getBooleanExtra("preview", false)) LyricOverlayController.previewNow();
         if (ACTION_TEMPORARY_HIDE.equals(intent.getAction())) temporaryHide(this, LyricVisibility.TEMPORARY_HIDE_MS);
         if (ACTION_RESTORE.equals(intent.getAction())) restoreNow(this);
         return START_NOT_STICKY;
@@ -134,9 +166,11 @@ public final class AndroidLyricOverlayService extends Service {
     public static final class Actions extends BroadcastReceiver {
         @Override public void onReceive(Context context, Intent intent) {
             String action = intent.getAction();
-            if (ACTION_HIDE.equals(action)) disable(context);
-            else if (ACTION_DISMISSED.equals(action)) LyricOverlayController.notificationDismissed();
-            else if (ACTION_RESTORE.equals(action) && canShow(context)) restoreNow(context);
+            if (ACTION_HIDE.equals(action) || ACTION_CLOSE_ALL.equals(action)) disable(context);
+            if (ACTION_CLOSE_LIVE.equals(action) || ACTION_CLOSE_ALL.equals(action)) setLiveLyrics(context, false);
+            else if (ACTION_DISMISSED.equals(action) || ACTION_LIVE_DISMISSED.equals(action))
+                LyricOverlayController.notificationDismissed(ACTION_LIVE_DISMISSED.equals(action));
+            else if (ACTION_RESTORE.equals(action)) restoreNow(context);
         }
     }
 
@@ -149,14 +183,26 @@ public final class AndroidLyricOverlayService extends Service {
 
     static Notification notification(Context context) {
         boolean hidden = temporaryHiddenRemainingMs(context) > 0;
-        return (Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(context, CHANNEL) : new Notification.Builder(context)).setSmallIcon(android.R.drawable.ic_menu_info_details)
+        Notification.Builder builder = (Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(context, CHANNEL) : new Notification.Builder(context)).setSmallIcon(android.R.drawable.ic_menu_info_details)
                 .setContentTitle(BuildConfig.APP_DISPLAY_NAME + " 桌面歌词").setContentText(status(context))
                 .setOngoing(true).setOnlyAlertOnce(true)
-                .setDeleteIntent(notificationAction(context, ACTION_DISMISSED, 14))
-                .setContentIntent(PendingIntent.getActivity(context, 0, new Intent(context, MainActivity.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE))
-                .addAction(android.R.drawable.ic_menu_view, hidden ? "立即恢复" : "恢复显示", notificationAction(context, ACTION_RESTORE, 11))
-                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "无法点击？隐藏 30 秒", notificationAction(context, ACTION_TEMPORARY_HIDE, 12))
-                .addAction(android.R.drawable.ic_delete, "关闭歌词", notificationAction(context, ACTION_HIDE, 13)).build();
+                .setContentIntent(PendingIntent.getActivity(context, 0, new Intent(context, MainActivity.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        return addActions(builder, context, false, hidden).build();
+    }
+
+    /** Both notification channels dispatch the same controls, without starting either service. */
+    static Notification.Builder addActions(Notification.Builder builder, Context context, boolean liveCard, boolean hidden) {
+        boolean overlay = LyricOverlaySettings.enabled(context);
+        boolean live = liveEnabled(context);
+        builder.setDeleteIntent(notificationAction(context, liveCard ? ACTION_LIVE_DISMISSED : ACTION_DISMISSED, 14));
+        if (hidden || overlay)
+            builder.addAction(android.R.drawable.ic_menu_view, hidden ? "立即恢复" : "恢复显示", notificationAction(context, ACTION_RESTORE, 11));
+        builder.addAction(android.R.drawable.ic_menu_close_clear_cancel,
+                hidden ? "重新隐藏 30 秒" : live ? "隐藏 30 秒" : "无法点击？隐藏 30 秒",
+                notificationAction(context, ACTION_TEMPORARY_HIDE, 12));
+        String action = !live ? ACTION_HIDE : overlay ? ACTION_CLOSE_ALL : ACTION_CLOSE_LIVE;
+        String label = !live ? "关闭桌面歌词" : overlay ? "关闭两种歌词" : "关闭实况歌词";
+        return builder.addAction(android.R.drawable.ic_delete, label, notificationAction(context, action, 13));
     }
 
     private static PendingIntent notificationAction(Context context, String action, int request) {

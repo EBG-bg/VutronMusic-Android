@@ -20,6 +20,13 @@ final class MixedPlaylistStore {
             "mixedSourceKind", "mixedLocalFingerprint", "mixedNeedsSourceContext", "radioId", "radioProgramId"};
     private MixedPlaylistStore() { }
     static File file(Context c) { return new File(c.getFilesDir(), "mixed-playlists.json"); }
+    static void retainArtwork(Context context, PlaylistArtwork artwork) throws Exception {
+        JSONArray lists = load(context).getJSONArray("playlists");
+        for (int i = 0; i < lists.length() && !artwork.empty(); i++) {
+            JSONArray entries = lists.getJSONObject(i).getJSONArray("entries");
+            for (int j = 0; j < entries.length(); j++) artwork.retainTrack(context, entries.getJSONObject(j).getJSONObject("track"));
+        }
+    }
     private static JSONObject load(Context c) throws Exception {
         File f = file(c);
         if (!f.isFile()) return new JSONObject().put("format", 1).put("playlists", new JSONArray());

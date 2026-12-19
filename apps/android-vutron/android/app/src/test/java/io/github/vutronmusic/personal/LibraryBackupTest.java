@@ -12,6 +12,28 @@ public class LibraryBackupTest {
         assertEquals("15",safe.getString("vutron:sleep-fade-seconds"));assertFalse(safe.has("vutron:ab-loop"));
         assertEquals(0,LibraryBackup.safeFrontend(new JSONObject().put("vutron:sleep-mode","other").put("vutron:sleep-track-count","101").put("vutron:sleep-fade-seconds","4")).length());
     }
+    @Test public void seamlessNavigationScrubSurvivesBackupAndRestoreAsBooleanText() throws Exception {
+        String key = "vutron:seamless-navigation-scrub";
+        for (String value : new String[]{"true", "false"}) {
+            JSONObject exported = LibraryBackup.safeFrontend(new JSONObject().put(key, value));
+            assertEquals(value, exported.get(key));
+            JSONObject source = backup(new JSONArray()).put("frontend", exported);
+            LibraryBackup.RestorePlan plan = LibraryBackup.planRestore(new JSONObject().put("collections", new JSONArray()), source);
+            assertEquals(value, plan.safe.getJSONObject("frontend").get(key));
+        }
+    }
+
+    @Test public void invalidOrAbsentSeamlessNavigationScrubIsIgnored() throws Exception {
+        String key = "vutron:seamless-navigation-scrub";
+        for (Object invalid : new Object[]{true, false, 1, "1", "TRUE", " false", "true ", "", JSONObject.NULL}) {
+            JSONObject frontend = new JSONObject().put(key, invalid).put("vutron:floating-navigation", "false");
+            JSONObject restored = LibraryBackup.validate(backup(new JSONArray()).put("frontend", frontend)).getJSONObject("frontend");
+            assertFalse(restored.has(key));
+            assertEquals("false", restored.get("vutron:floating-navigation"));
+        }
+        assertFalse(LibraryBackup.validate(backup(new JSONArray())).getJSONObject("frontend").has(key));
+    }
+
     @Test public void onlineTrackSortModesAndCustomIdsRoundTripWithoutLocalPathsOrMediaContext() throws Exception {
         String pluginScope = new JSONArray().put("plugin").put("kugou").put("account-a").put("playlist-42").toString();
         String pluginKey = new JSONArray().put("kugou").put("hash-2").toString();
@@ -153,9 +175,11 @@ public class LibraryBackupTest {
     @Test public void preferenceWhitelistRejectsSessionsPathsAndOutOfRangeValues() throws Exception {
         JSONObject source = new JSONObject().put("session", new JSONObject().put("cookie", "secret"))
                 .put("audio_cache_settings", new JSONObject().put("enabled", true).put("capacity_mib", 1024).put("index", "private"))
+                .put("artwork_cache_settings", new JSONObject().put("capacity_mib", 32).put("private_index", "secret"))
                 .put("lyric_overlay", new JSONObject().put("font_size", 999).put("translation", true).put("windowPath", "private"));
         JSONObject safe = LibraryBackup.safePreferences(source);
         assertFalse(safe.has("session")); assertFalse(safe.toString().contains("private")); assertFalse(safe.toString().contains("secret"));
+        assertEquals(32, safe.getJSONObject("artwork_cache_settings").getInt("capacity_mib"));
         assertFalse(safe.getJSONObject("lyric_overlay").has("font_size")); assertTrue(safe.getJSONObject("lyric_overlay").getBoolean("translation"));
     }
     private JSONObject backup(JSONArray rows) throws Exception { return new JSONObject().put("format", 1).put("generator", LibraryBackup.GENERATOR)

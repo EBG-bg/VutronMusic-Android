@@ -17,9 +17,13 @@ async function installFixture() {
   const other = pluginBackend.plugins.find(item => item.id === 'fixture')
   other.enabled = true
   const bili = { ...other, id: 'bilibili', baseId: 'bilibili', name: 'Bilibili', accountScope: 'guest', status: 'logout', type: 'library' }
-  pluginBackend.plugins.push(bili)
+  const remote = { ...other, id: 'remote', baseId: 'remote', name: '云端乐库', accountScope: 'remote-user' }
+  pluginBackend.plugins.unshift(remote)
+  pluginBackend.plugins.push(bili, { ...other, id: 'local', baseId: 'local', type: 'local' },
+    { ...other, id: 'local:instance', baseId: 'local', builtIn: false },
+    { ...other, id: 'files', baseId: 'files', type: 'local', builtIn: false })
   const data = window.platformFixture = {
-    calls: [], cancelled: [], held: [], playback: [], loggedIn: false, other, bili, fail: '', hold: '',
+    calls: [], cancelled: [], held: [], playback: [], loggedIn: false, other, bili, remote, fail: '', hold: '', hints: [],
     notify() { notifyMusicSourcesChanged(pluginBackend.plugins) },
     release() { const rows = data.held.splice(0); for (const release of rows) release() },
   }
@@ -40,6 +44,11 @@ async function installFixture() {
     artists: [{ name: 'Zeta' }], duration, playable: true, sourceContext: { bvid, page, cid: String(300 + page) },
   })
   s.localTracks = [{ ...nativeTrack(77, 'Calm piano', 'Gamma', 20000), localUri: 'content://example.test/77', localKey: 'local-77' }]
+  native.searchSuggestions = async ({ requestToken, ...params }) => {
+    const suggestions = data.hints
+    await read('searchSuggestions', 'netease', requestToken, params)
+    return { suggestions }
+  }
   native.search = async ({ requestToken, ...params }) => {
     await read('search', 'netease', requestToken, params)
     return { category: params.category, items: [nativeTrack(77, 'Delta piano', 'Beta', 150000)], count: 1, nextPage: 0 }
@@ -52,6 +61,8 @@ async function installFixture() {
       return { code: 200, data: params.reset ? [first] : [first, second], count: 2,
         sourceContext: { page: params.reset ? 9 : 10, opaque: { cursor: 'keep' }, hasMore: !!params.reset } }
     }
+    if (method === 'search' && pluginId === 'remote') return { code: 200, data: [{ pluginId, id: '77', name: 'Calm piano', duration: 20000,
+      artists: [{ name: 'Gamma' }], sourceContext: { opaque: { provider: pluginId } } }], count: 1, sourceContext: {} }
     if (method === 'search') return { code: 200, data: [{ pluginId, id: 'BV1234567890:p1', name: 'Amber piano', duration: 88000,
       artists: [{ name: 'Alpha' }], sourceContext: { opaque: { provider: pluginId } } }], count: 1, sourceContext: {} }
     if (method === 'getTrackDetail') return { code: 200, data: [video(params.bvid), video(params.bvid, 2)] }
@@ -121,8 +132,10 @@ async function check(page, out) {
   await field.fill('piano')
   await platforms.click()
   await expect(at('[data-platform-id]')).toHaveCount(4)
+  assert.deepEqual(await at('[data-platform-id]').evaluateAll(nodes => nodes.map(el => el.dataset.platformId)),
+    ['netease', 'plugin:remote', 'plugin:fixture', 'plugin:bilibili'])
   await toggle('plugin:bilibili')
-  await toggle('local')
+  await toggle('plugin:remote')
   await toggle('plugin:fixture')
   await expect(field).toHaveValue('piano')
   assert.equal((await calls('search')).length, 0)
@@ -130,13 +143,13 @@ async function check(page, out) {
   await submit()
   await expect(rows).toHaveCount(3)
   await expect(at('.platform-error')).toHaveCount(1)
-  assert.deepEqual((await calls('search')).map(row => row.source).sort(), ['bilibili', 'fixture', 'netease'])
+  assert.deepEqual((await calls('search')).map(row => row.source).sort(), ['bilibili', 'fixture', 'netease', 'remote'])
   await at('.platform-error button').click()
   await expect(rows).toHaveCount(4)
-  assert.deepEqual((await calls('search')).map(row => row.source).sort(), ['bilibili', 'fixture', 'fixture', 'netease'])
-  assert.deepEqual(await order(), ['netease', 'local', 'plugin:fixture', 'plugin:bilibili'])
+  assert.deepEqual((await calls('search')).map(row => row.source).sort(), ['bilibili', 'fixture', 'fixture', 'netease', 'remote'])
+  assert.deepEqual(await order(), ['netease', 'plugin:remote', 'plugin:fixture', 'plugin:bilibili'])
   await at('[data-platform-up="plugin:bilibili"]').click()
-  assert.deepEqual(await order(), ['netease', 'local', 'plugin:bilibili', 'plugin:fixture'])
+  assert.deepEqual(await order(), ['netease', 'plugin:remote', 'plugin:bilibili', 'plugin:fixture'])
   const platformList = at('.search-platforms .platform-list')
   assert.ok(await platformList.evaluate(element => element.scrollWidth > element.clientWidth + 2), 'platform choices should use a horizontal strip when needed')
   const beforeTab = await run(() => window.featureHarness.store.activeTab)
@@ -164,11 +177,11 @@ async function check(page, out) {
     choice.left >= strip.left - 1 && choice.right <= strip.right + 1 && choice.reachable), JSON.stringify(strip))
   await platforms.click()
   await sort('title')
-  assert.deepEqual(await order(), ['plugin:fixture', 'plugin:bilibili', 'local', 'netease'])
+  assert.deepEqual(await order(), ['plugin:fixture', 'plugin:bilibili', 'plugin:remote', 'netease'])
   await sort('artist')
-  assert.deepEqual(await order(), ['plugin:fixture', 'netease', 'local', 'plugin:bilibili'])
+  assert.deepEqual(await order(), ['plugin:fixture', 'netease', 'plugin:remote', 'plugin:bilibili'])
   await sort('duration')
-  assert.deepEqual(await order(), ['local', 'plugin:fixture', 'netease', 'plugin:bilibili'])
+  assert.deepEqual(await order(), ['plugin:remote', 'plugin:fixture', 'netease', 'plugin:bilibili'])
   await sort('platform')
   await at('.platform-search-view .load-more-button').click()
   await expect(rows).toHaveCount(5)
@@ -191,29 +204,22 @@ async function check(page, out) {
   await release()
   await settle(page)
   await expect(rows).toHaveCount(0)
+  assert.equal((await calls('search')).filter(item => item.params.keywords === 'stale').length, 3, 'queued fourth provider was cancelled before dispatch')
+  await field.fill('piano')
   await platforms.click()
   await toggle('netease')
   await toggle('plugin:fixture')
-  await toggle('plugin:bilibili')
-  await expect(at('[data-platform-id=local]')).toBeDisabled()
-  await expect(at('[data-platform-id=local]')).toHaveAttribute('aria-checked', 'true')
-  await platforms.click()
-  await field.fill('piano')
-  const beforeLocal = (await calls('search')).length
-  await submit()
-  await expect(rows).toHaveCount(1)
-  assert.deepEqual(await order(), ['local'])
-  assert.equal((await calls('search')).length, beforeLocal)
-  await platforms.click()
-  await toggle('plugin:bilibili')
-  await toggle('local')
+  await toggle('plugin:remote')
+  await expect(at('[data-platform-id="plugin:bilibili"]')).toBeDisabled()
+  await expect(at('[data-platform-id="plugin:bilibili"]')).toHaveAttribute('aria-checked', 'true')
   await platforms.click()
   await expect(at('.bili-search-tools .bili-uid-toggle')).toBeVisible()
   await expect(field).toHaveValue('piano')
+  const beforeBili = (await calls('search')).length
   await submit()
   await expect(rows).toHaveCount(1)
   assert.deepEqual(await order(), ['plugin:bilibili'])
-  assert.equal((await calls('search')).length, beforeLocal + 1)
+  assert.equal((await calls('search')).length, beforeBili + 1)
   assert.equal((await calls('userPlaylist')).length, 0)
   assert.equal((await calls('search')).at(-1).accountScope, 'guest')
   await run(() => { window.platformFixture.fail = 'bilibili:getTrackDetail' })
@@ -235,7 +241,7 @@ async function check(page, out) {
   for (const t of [next.tracks[0], append.tracks[0], play.track]) assert.deepEqual(t.sourceContext, { bvid: 'BV1234567890', page: 2, cid: '302' })
   await back('search')
   await expect(rows).toHaveCount(1)
-  console.log('PASS cancellation, local-only search, guest Bilibili keyword → video → parts → queue and play bridge')
+  console.log('PASS cancellation, guest Bilibili keyword → video → parts → queue and play bridge')
 
   const uid = at('.bili-uid-form input')
   const owner = at('.bili-owner-banner')
@@ -362,33 +368,41 @@ async function check(page, out) {
   await settle(page)
   await expect(rows).toHaveCount(0)
   await expect(field).toHaveValue('')
-  await platforms.click()
-  await expect(at('[data-platform-id]')).toHaveCount(1)
-  await expect(at('[data-platform-id=local]')).toHaveAttribute('aria-checked', 'true')
+  await expect(platforms).toHaveCount(0)
+  await expect(at('[data-platform-id]')).toHaveCount(0)
   const beforeOffline = (await calls('search')).length
   await field.fill('piano')
   await submit()
   await expect(rows).toHaveCount(1)
   assert.deepEqual(await order(), ['local'])
+  await expect(rows).toContainText('Calm piano')
+  assert.equal((await calls('search')).length, beforeOffline)
+  await run(() => { window.featureHarness.store.networkConnected = true })
+  await expect(platforms).toBeVisible()
+  await expect(rows).toHaveCount(0)
+  await expect(field).toHaveValue('')
   assert.equal((await calls('search')).length, beforeOffline)
   console.log('PASS account and offline isolation, stale result rejection, offline local search')
 }
 
-async function main() {
+async function runSearchFixture(checks) {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.EDGE_PATH || chromium.executablePath() })
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true })
   const page = await context.newPage(), errors = []
   page.on('pageerror', error => errors.push(error.stack || error.message))
   await context.route(/^https?:\/\//, route => new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort('blockedbyclient'))
+  await context.route('**/src/platform/vutronPlugin.ts*', route => route.fulfill({ contentType: 'application/javascript', body: "export { vutronPlugin } from '/tests/fixtures/features-native.mock.js'" }))
   await context.route('**/src/plugins/bridge.ts*', route => route.fulfill({ contentType: 'application/javascript',
     body: "export { musicPluginBridge } from '/tests/fixtures/music-plugin-native.mock.js'" }))
   const out = process.env.VUTRON_TEST_ARTIFACTS
   try {
-    await page.goto(new URL('tests/fixtures/features.html', process.env.VUTRON_TEST_BASE_URL).href)
-    await page.waitForFunction(() => window.featureReady)
-    page.setDefaultTimeout(10000)
-    await page.evaluate(installFixture)
-    await check(page, out)
+    for (const verify of checks) {
+      await page.goto(new URL('tests/fixtures/features.html', process.env.VUTRON_TEST_BASE_URL).href)
+      await page.waitForFunction(() => window.featureReady)
+      page.setDefaultTimeout(10000)
+      await page.evaluate(installFixture)
+      await verify(page, out)
+    }
     assert.deepEqual(errors, [])
   } catch (error) {
     await screenshot(page, out, 'platform-failure')
@@ -397,4 +411,6 @@ async function main() {
     throw error
   } finally { await browser.close() }
 }
-main().catch(error => { console.error(error); process.exitCode = 1 })
+module.exports = { installFixture, runSearchFixture }
+if (require.main === module) runSearchFixture([check, require('./browser-search-suggestions.cjs').checkSuggestions])
+  .catch(error => { console.error(error); process.exitCode = 1 })

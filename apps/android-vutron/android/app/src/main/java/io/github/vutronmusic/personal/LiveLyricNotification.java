@@ -43,8 +43,11 @@ final class LiveLyricNotification {
 
     private final Context context;
     private final Position position;
+    private final Object lyricHost;
     private NotificationManager notifications;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final LiveLyricSchedule schedule = new LiveLyricSchedule(handler::postDelayed, handler::removeCallbacks,
+            AndroidPlaybackService::refreshLiveLyrics);
     private final LiveLyricLoader loader = new LiveLyricLoader(Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "VutronLiveLyrics");
         thread.setPriority(Thread.MIN_PRIORITY);
@@ -54,7 +57,8 @@ final class LiveLyricNotification {
     private long lyricOffset;
     private Cursor cursor;
     private Frame posted;
-    private long postedAt;
+    private long postedAt, controlsUntil;
+    private boolean postedWithOverlay;
     private boolean released;
 
     private final Runnable tick = new Runnable() {
@@ -72,18 +76,31 @@ final class LiveLyricNotification {
 
     static boolean supported() { return Build.VERSION.SDK_INT >= PROMOTED_SDK; }
 
-    LiveLyricNotification(Context context, Position position) {
+    LiveLyricNotification(Context context, Position position, Object lyricHost) {
         this.context = context.getApplicationContext();
         this.position = position;
+        this.lyricHost = lyricHost;
     }
 
     /** Playback checkpoints also let a restored permission or a failed lookup recover without a timer. */
     void onPlaybackChanged(boolean playing, JSONObject song, String artist) {
         if (released) return;
-        if (!LyricOverlaySettings.liveLyrics(context)) song = null;
-        boolean active = playing && song != null && canNotify();
-        boolean changed = loader.select(song, active);
-        if (!active || changed) stopRendering();
+        boolean enabled = LyricOverlayController.playbackHosted(lyricHost) && LyricOverlaySettings.liveLyrics(context);
+        if (!enabled) song = null;
+        long until = enabled ? LyricOverlayController.temporaryHiddenUntil(context) : 0L;
+        LiveLyricSchedule.Mode mode = schedule.select(enabled, playing && song != null, until,
+                System.currentTimeMillis(), this::canNotify);
+        boolean active = mode == LiveLyricSchedule.Mode.LYRICS;
+        loader.select(song, active);
+        if (mode == LiveLyricSchedule.Mode.RESTORE) {
+            stopFrames();
+            if (controlsUntil != until || postedWithOverlay != LyricOverlaySettings.enabled(context))
+                postControls(until);
+            return;
+        }
+        // Keep the restore card until the cached line replaces it in place. A source change clears the cache.
+        boolean ready = loader.timeline() != null && !loader.timeline().lines.isEmpty();
+        if (!active || !ready) stopRendering();
         if (!active) return;
         this.artist = artist == null ? "" : artist;
         long offset = LyricOverlaySettings.lyricOffsetMs(context, song);
@@ -92,7 +109,7 @@ final class LiveLyricNotification {
         loader.loadIfNeeded(this::load, () -> {
             if (canNotify()) startRendering();
         });
-        if (loader.timeline() != null && !loader.timeline().lines.isEmpty() && (cursor == null || adjusted))
+        if (ready && (cursor == null || adjusted))
             startRendering();
     }
 
@@ -105,8 +122,23 @@ final class LiveLyricNotification {
         }
     }
 
+    void dismissed() {
+        schedule.dismissed();
+        loader.select(null, false);
+        stopRendering();
+    }
+
+    void restored() { schedule.restored(); }
+
+    void stop() {
+        schedule.cancel();
+        loader.select(null, false);
+        stopRendering();
+    }
+
     void release() {
         released = true;
+        schedule.cancel();
         loader.close();
         stopRendering();
     }
@@ -117,16 +149,21 @@ final class LiveLyricNotification {
         handler.post(tick);
     }
 
-    private void stopRendering() {
+    private void stopFrames() {
         if (cursor != null) handler.removeCallbacks(tick);
         cursor = null;
+    }
+
+    private void stopRendering() {
+        stopFrames();
         cancelPosted();
     }
 
     private void render() {
         Frame frame = cursor.at(position.positionMs(), lyricOffset, artist);
         if (frame == null) { cancelPosted(); return; }
-        if (!frame.due(posted, SystemClock.elapsedRealtime() - postedAt)) return;
+        if (postedWithOverlay == LyricOverlaySettings.enabled(context)
+                && !frame.due(posted, SystemClock.elapsedRealtime() - postedAt)) return;
         post(frame);
     }
 
@@ -168,24 +205,51 @@ final class LiveLyricNotification {
         }
     }
 
-    private void post(Frame frame) {
-        Notification.Builder builder = new Notification.Builder(context, CHANNEL);
-        // Monochrome silhouette derived from the launcher icon; platforms tint the alpha mask.
-        builder.setSmallIcon(R.drawable.ic_stat_vutron)
-                .setContentTitle(frame.title)
-                .setContentText(frame.detail)
+    private Notification.Builder builder(boolean hidden) {
+        Notification.Builder builder = new Notification.Builder(context, CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat_vutron)
                 .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
-                .setTimeoutAfter(TIMEOUT_MS)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setCategory(Notification.CATEGORY_STATUS)
                 .setContentIntent(openApp());
+        return AndroidLyricOverlayService.addActions(builder, context, true, hidden);
+    }
+
+    /** A regular, text-free control card. Give the expiry callback time to replace or remove it. */
+    private void postControls(long until) {
+        try {
+            Notification controls = builder(true).setContentTitle(BuildConfig.APP_DISPLAY_NAME + " 歌词")
+                    .setContentText("歌词已临时隐藏，播放中到时恢复")
+                    .setTimeoutAfter(Math.max(0, until - System.currentTimeMillis()) + TIMEOUT_MS).build();
+            if (publish(controls)) {
+                posted = null;
+                controlsUntil = until;
+            }
+        } catch (RuntimeException unavailable) {
+            Log.w(TAG, "Cannot update the restore notice: " + unavailable.getClass().getSimpleName());
+            cancelPosted();
+        }
+    }
+
+    private void post(Frame frame) {
+        Notification.Builder builder = builder(false).setContentTitle(frame.title).setContentText(frame.detail)
+                .setTimeoutAfter(TIMEOUT_MS);
         setShortCriticalText(builder, frame.window);
         Notification notification = builder.build();
         // The promoted-ongoing request travels as a plain extra; the platform reads it on enqueue.
         notification.extras.putBoolean(EXTRA_REQUEST_PROMOTED, true);
+        if (publish(notification)) {
+            controlsUntil = 0L;
+            posted = frame;
+            postedAt = SystemClock.elapsedRealtime();
+        }
+    }
+
+    private boolean publish(Notification notification) {
+        if (!LyricOverlayController.claimLiveNotice(lyricHost)) return false;
         notifications.notify(NOTIFICATION_ID, notification);
-        posted = frame;
-        postedAt = SystemClock.elapsedRealtime();
+        postedWithOverlay = LyricOverlaySettings.enabled(context);
+        return true;
     }
 
     private boolean canNotify() {
@@ -211,10 +275,12 @@ final class LiveLyricNotification {
     }
 
     private void cancelPosted() {
-        if (posted == null) return;
         posted = null;
+        controlsUntil = 0L;
+        if (!LyricOverlayController.playbackHosted(lyricHost) || !LyricOverlayController.liveNoticeActive()) return;
         try { notifications.cancel(NOTIFICATION_ID); }
         catch (RuntimeException unavailable) { Log.w(TAG, "Cannot cancel the lyric notification"); }
+        finally { LyricOverlayController.releaseLiveNotice(lyricHost); }
     }
 
     private PendingIntent openApp() {

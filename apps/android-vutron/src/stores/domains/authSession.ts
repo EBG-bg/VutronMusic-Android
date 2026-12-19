@@ -41,7 +41,7 @@ export function createAuthSession(options: AuthSessionOptions) {
   const qrLoginStatus = ref('')
   const qrLoginLoading = ref(false)
   let loginGeneration = 0
-  let networkRequest = 0, restored = false
+  let networkRequest = 0, restored = false, networkChangedDuringRestore = false
   let networkListener: { remove(): Promise<void> } | undefined
   let monitoring = false
   let monitorGeneration = 0
@@ -49,6 +49,11 @@ export function createAuthSession(options: AuthSessionOptions) {
     setLocalOnlyPreference(manualLocalOnly.value || !networkConnected.value || !profile.value, persist, manualLocalOnly.value)
   }
   function connected(value?: boolean) { return value ?? (typeof navigator === 'undefined' || navigator.onLine !== false) }
+  function applyNetwork(mode: VutronNetworkState) {
+    networkConnected.value = connected(mode.connected)
+    networkReason.value = networkConnected.value ? null : mode.reason ?? 'system'
+    if (networkConnected.value) connectivityError.value = ''
+  }
   async function initializeNetworkMonitoring() {
     if (monitoring) return
     monitoring = true
@@ -61,7 +66,11 @@ export function createAuthSession(options: AuthSessionOptions) {
       catch { /* Visibility and browser connectivity events can still refresh the native snapshot. */ }
     }
   }
-  function onNetworkEvent() { if (restored) return refreshConnectivity() }
+  function onNetworkEvent() {
+    if (!monitoring) return
+    if (restored) return refreshConnectivity()
+    networkChangedDuringRestore = true
+  }
   function disposeNetworkMonitoring() {
     monitoring = false; restored = false; networkRequest++; monitorGeneration++
     if (typeof window !== 'undefined' && window.removeEventListener) {
@@ -74,9 +83,7 @@ export function createAuthSession(options: AuthSessionOptions) {
     try {
       const mode = await vutronPlugin.getLocalOnly()
       if (request !== networkRequest || generation !== loginGeneration) return
-      networkConnected.value = connected(mode.connected)
-      networkReason.value = networkConnected.value ? null : mode.reason ?? 'system'
-      if (networkConnected.value) connectivityError.value = ''
+      applyNetwork(mode)
       if (!manualLocalOnly.value && networkConnected.value && !profile.value) {
         const session = await vutronPlugin.getSession()
         if (request !== networkRequest || generation !== loginGeneration) return
@@ -97,7 +104,7 @@ export function createAuthSession(options: AuthSessionOptions) {
   }
 
   async function retryConnectivity(): Promise<VutronNetworkState | undefined> {
-    if (connectivityRetrying.value) return
+    if (connectivityRetrying.value || manualLocalOnly.value) return
     connectivityRetrying.value = true
     connectivityError.value = ''
     const generation = loginGeneration
@@ -125,7 +132,7 @@ export function createAuthSession(options: AuthSessionOptions) {
 
   async function restore(afterBackup = false) {
     const generation = ++loginGeneration
-    restored = false; networkRequest++
+    restored = false; networkChangedDuringRestore = false; networkRequest++
     guestSession.value = false
     if (afterBackup) loginRequested.value = false
     await initializeNetworkMonitoring()
@@ -133,16 +140,16 @@ export function createAuthSession(options: AuthSessionOptions) {
       const mode = await vutronPlugin.getLocalOnly()
       if (generation !== loginGeneration) return
       manualLocalOnly.value = mode.manual ?? (mode.enabled || manualLocalOnly.value)
-      networkConnected.value = connected(mode.connected)
-      networkReason.value = networkConnected.value ? null : mode.reason ?? 'system'
+      applyNetwork(mode)
       const session = await vutronPlugin.getSession()
       if (generation !== loginGeneration) return
       if (session.loggedIn && session.profile) profile.value = session.profile
       else if (afterBackup || !session.restorePending) profile.value = undefined
       guestSession.value = !session.loggedIn && !session.restorePending
       applyMode(true)
-      await vutronPlugin.setLocalOnly({ enabled: localOnly.value, manual: manualLocalOnly.value })
+      const saved = await vutronPlugin.setLocalOnly({ enabled: localOnly.value, manual: manualLocalOnly.value })
       if (generation !== loginGeneration) return
+      if (saved?.connected !== undefined) { applyNetwork(saved); applyMode() }
       if (!afterBackup && localOnly.value) options.resetToLocalLibrary()
     } catch (cause) {
       if (generation !== loginGeneration) return
@@ -158,6 +165,13 @@ export function createAuthSession(options: AuthSessionOptions) {
     if (!afterBackup) await options.restoreLocalState()
     if (generation === loginGeneration) {
       restored = true
+      if (networkChangedDuringRestore) {
+        networkChangedDuringRestore = false
+        const previouslyOnline = onlineAvailable.value
+        await refreshConnectivity()
+        // A transition to online already schedules its own library refresh.
+        if (generation !== loginGeneration || !previouslyOnline) return
+      }
       if (onlineAvailable.value) {
         if (afterBackup) void options.loadOnlineState()
         else await options.loadOnlineState()
@@ -228,7 +242,7 @@ export function createAuthSession(options: AuthSessionOptions) {
     if (generation !== loginGeneration) { await reconcileCancelledLogin(); return }
     const mode = await vutronPlugin.setLocalOnly({ enabled: !networkConnected.value, manual: false })
     if (generation !== loginGeneration) { await reconcileCancelledLogin(); return }
-    networkConnected.value = connected(mode.connected)
+    applyNetwork(mode)
     networkRequest++; manualLocalOnly.value = false
     loginRequested.value = false
     guestSession.value = false

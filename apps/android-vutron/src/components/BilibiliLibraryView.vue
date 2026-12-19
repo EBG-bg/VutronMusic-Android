@@ -350,12 +350,11 @@ async function playTrack(track: PluginItem, queue: PluginItem[] = store.bilibili
 }
 
 async function queueTrack(track: PluginItem, action: 'next' | 'append') {
-  if (track.playable === false) return
+  if (track.playable === false || store.queueMutationBusy) return
   closeMenu()
   try {
     await store.queueBilibiliTrack(track, action)
-    store.queueNotice = action === 'next' ? t('mobile.runtimeText.queuedNext', { name: track.name }) : t('mobile.runtimeText.queuedAppend', { name: track.name })
-  } catch { /* bilibiliError exposed */ }
+  } catch { /* Shared shell state reports the failure. */ }
 }
 
 function addTrackToMixed(track: PluginItem) {

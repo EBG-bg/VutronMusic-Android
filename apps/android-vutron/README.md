@@ -1,6 +1,6 @@
 # Vutron Music - Mobile Android
 
-Vutron Music - Mobile 的 Android 开发与构建说明。正式版为 [1.4.2](https://github.com/EBG-bg/VutronMusic-Android/releases/tag/mobile-v1.4.2)，当前预览版为 [1.5.0-preview.1](https://github.com/EBG-bg/VutronMusic-Android/releases/tag/mobile-v1.5.0-preview.1)。使用介绍、用前须知和发行状态见[仓库首页](../../README.md)，源码来源见[迁移说明](../../docs/MIGRATION.md)。
+Vutron Music - Mobile 的 Android 开发与构建说明。正式版为 [1.5.0](https://github.com/EBG-bg/VutronMusic-Android/releases/tag/mobile-v1.5.0)，当前预览版为 [1.5.0-preview.1](https://github.com/EBG-bg/VutronMusic-Android/releases/tag/mobile-v1.5.0-preview.1)。使用介绍、用前须知和发行状态见[仓库首页](../../README.md)，源码来源见[迁移说明](../../docs/MIGRATION.md)。
 
 ## 技术与目录
 
@@ -53,7 +53,7 @@ sh scripts/build-mobile.sh Debug mobile
 
 ## 版本与 Release 签名
 
-当前源码构建 `1.5.0-preview.1`（`versionCode 92`）。发布标签为 `mobile-v1.5.0-preview.1`，安装包为 `Vutron-Music-Mobile-1.5.0-preview.1-arm64.apk`，另附同名 `.sha256` 文件。
+当前源码构建 `1.5.0`（`versionCode 105`）。发布标签为 `mobile-v1.5.0`，安装包为 `Vutron-Music-Mobile-1.5.0-arm64.apk`，另附同名 `.sha256` 文件。预览版 `1.5.0-preview.1` 仍可从对应 Release 获取。
 
 实际身份由 `package.json`、`mobile-release.json` 与构建入口生成，并由 Gradle 校验。不要只修改显示文字或手工替换网页中的版本号。
 

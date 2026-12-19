@@ -102,6 +102,23 @@ test('unchanged playlist sort, custom sequence and identical playback timestamp 
   scope.stop()
 })
 
+test('seamless footer is opt-in, persists on change and re-reads imported backups without extra writes', () => {
+  const key = 'vutron:seamless-navigation-scrub'
+  const first = load('platform/interfacePreferences.ts')
+  assert.ok(first.api.INTERFACE_KEYS.includes(key))
+  assert.equal(first.api.seamlessNavigationScrub.value, false)
+  assert.equal(first.storage.has(key), false)
+  first.api.seamlessNavigationScrub.value = true
+  const next = load('platform/interfacePreferences.ts', first.storage)
+  assert.equal(next.api.seamlessNavigationScrub.value, true)
+  for (const value of ['false', 'true']) {
+    next.storage.set(key, value)
+    next.listeners.get('vutron-backup-restored')()
+    assert.equal(next.api.seamlessNavigationScrub.value, value === 'true')
+  }
+  assert.equal(next.writes.length, 0)
+})
+
 test('existing interface preferences are applied without being rewritten during startup or restore', async () => {
   const storage = new Map([['vutron:font-scale', '125'], ['vutron:timer-preset', '75'], ['vutron:sleep-mode', 'count'], ['vutron:sleep-track-count', '7'], ['vutron:sleep-fade-seconds', '15']])
   const fixture = load('platform/interfacePreferences.ts', storage)

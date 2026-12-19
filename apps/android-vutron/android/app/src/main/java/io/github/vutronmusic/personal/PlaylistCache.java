@@ -84,8 +84,8 @@ final class PlaylistCache {
             try { document.put("playlists", rows).put("updatedAt", System.currentTimeMillis()); }
             catch (JSONException invalid) { throw new IOException("Cannot encode playlist snapshot", invalid); }
             writeDocument(context, userId, document);
+            for (int i = 0; i < rows.length(); i++) ArtworkCache.enqueue(context, ArtworkSource.coverUrl(rows.optJSONObject(i)));
         }
-        if (values != null) for (JSONObject value : values) ArtworkCache.enqueue(context, value.optString("coverImgUrl", value.optString("picUrl", "")));
     }
 
     static void saveRecommendedPlaylists(Context context, long userId, List<JSONObject> values) throws IOException {
@@ -280,18 +280,54 @@ final class PlaylistCache {
     private static void removePlaylist(Context context, long userId, long playlistId, boolean excludeFromAutomaticCache) throws IOException {
         if (userId <= 0 || playlistId <= 0) throw new IOException("歌单缓存标识无效");
         synchronized (LOCK) {
-            JSONObject document = readDocument(context, userId);
+            JSONObject document = readDocument(context, userId, true);
+            PlaylistArtwork artwork = excludeFromAutomaticCache ? new PlaylistArtwork() : null;
+            File target = trackFile(context, userId, playlistId);
+            if (artwork != null) {
+                File backup = new File(target + ".bak");
+                try {
+                    if (target.isFile()) artwork.scan(target, true, MAX_PLAYLIST_BYTES);
+                    if (backup.isFile()) artwork.scan(backup, true, MAX_PLAYLIST_BYTES);
+                } catch (IOException unavailable) {
+                    PlaylistArtwork.keepUncertainImages(unavailable);
+                    artwork = null;
+                }
+            }
             if (excludeFromAutomaticCache) exclude(document, playlistId, true);
             try {
                 for (String key : new String[]{"playlists", "visitedPlaylists"}) {
                     JSONArray kept = new JSONArray(), rows = document.optJSONArray(key);
-                    for (int i = 0; rows != null && i < rows.length(); i++) if (rows.getJSONObject(i).optLong("id") != playlistId) kept.put(rows.getJSONObject(i));
+                    for (int i = 0; rows != null && i < rows.length(); i++) {
+                        JSONObject row = rows.getJSONObject(i);
+                        if (row.optLong("id") != playlistId) kept.put(row);
+                        else if (artwork != null) artwork.collect(ArtworkSource.coverUrl(row));
+                    }
                     document.put(key, kept);
+                }
+                JSONObject legacy = document.optJSONObject("tracks");
+                if (legacy != null && excludeFromAutomaticCache) {
+                    Object removed = legacy.remove(Long.toString(playlistId));
+                    if (artwork != null && removed instanceof JSONArray rows) {
+                        for (int i = 0; i < rows.length(); i++) artwork.collect(ArtworkSource.coverUrl(rows.optJSONObject(i)));
+                    }
                 }
             } catch (JSONException invalid) { throw new IOException("删除歌单缓存索引失败", invalid); }
             writeDocument(context, userId, document);
-            new AtomicFile(trackFile(context, userId, playlistId)).delete();
-            if (trackFile(context, userId, playlistId).exists() || new File(trackFile(context, userId, playlistId) + ".bak").exists()) throw new IOException("歌单资料文件未能清理，请重试");
+            new AtomicFile(target).delete();
+            if (target.exists() || new File(target + ".bak").exists()) throw new IOException("歌单资料文件未能清理，请重试");
+            if (artwork != null && !artwork.empty()) {
+                try {
+                    // Include logged-out owners, recommendations and AtomicFile recovery copies.
+                    File[] files = root(context).listFiles();
+                    if (files == null) throw new IOException("Cannot inspect playlist snapshots");
+                    for (File file : files) {
+                        if (artwork.empty()) return;
+                        if (file.isFile() && file.getName().matches("(?:(?:user|recommendations)-[0-9]+|playlist-[0-9]+-[0-9]+)[.]json(?:[.]bak)?"))
+                            artwork.scan(file, false, archiveSourceLimit(file.getName()));
+                    }
+                    artwork.release(context);
+                } catch (IOException unavailable) { PlaylistArtwork.keepUncertainImages(unavailable); }
+            }
         }
     }
 
@@ -326,6 +362,10 @@ final class PlaylistCache {
     }
 
     private static JSONObject readDocument(Context context, long userId) throws IOException {
+        return readDocument(context, userId, false);
+    }
+
+    private static JSONObject readDocument(Context context, long userId, boolean requireReadable) throws IOException {
         AtomicFile file = new AtomicFile(new File(root(context), "user-" + userId + ".json"));
         if (!file.getBaseFile().isFile() && !new File(file.getBaseFile() + ".bak").isFile()) return emptyDocument(userId);
         synchronized (LOCK) {
@@ -338,6 +378,7 @@ final class PlaylistCache {
                 }
                 return new JSONObject(output.toString(StandardCharsets.UTF_8.name()));
             } catch (IOException | JSONException invalid) {
+                if (requireReadable) throw new IOException("歌单缓存索引无法读取，请稍后重试", invalid);
                 Log.w(TAG, "Unreadable playlist cache; replacing snapshot", invalid);
                 return emptyDocument(userId);
             }

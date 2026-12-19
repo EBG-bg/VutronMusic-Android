@@ -95,7 +95,7 @@ final class NeteaseRadioLibrary {
         String cookie = SessionStore.load(context);
         if (cookie.isEmpty()) throw new IOException("RADIO_LOGIN_REQUIRED");
         LocalOnlyMode.requireOnline(context);
-        NeteaseApi api = MusicConnectivity.netease(context, cookie, () -> cookie.equals(SessionStore.load(context)) && !LocalOnlyMode.enabled(context));
+        NeteaseApi api = MusicConnectivity.unobservedApi(cookie, () -> cookie.equals(SessionStore.load(context)) && !LocalOnlyMode.enabled(context));
         JSONObject result = compatible ? api.compatibleSongUrl(track.getLong("id")) : api.songUrl(track.getLong("id"));
         if (!cookie.equals(SessionStore.load(context))) throw new IOException("RADIO_ACCOUNT_CHANGED");
         // Programmes must not be matched to unrelated music on another platform.

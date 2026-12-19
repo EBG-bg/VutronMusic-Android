@@ -13,6 +13,8 @@ export type ShellEntity = {
   picUrl?: string
 }
 
+export type TrackListLoadState = 'idle' | 'loading' | 'complete' | 'error'
+
 /** One entry saved in the back-stack. */
 export interface NavigationEntry {
   tab: ShellTab
@@ -22,5 +24,6 @@ export interface NavigationEntry {
   entity?: ShellEntity
   localCollection?: VutronLocalCollection
   tracks: VutronTrack[]
+  trackListLoadState: TrackListLoadState
   scrollY: number
 }

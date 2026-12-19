@@ -8,10 +8,10 @@ const search = reactive({
   sources: [
     { id: 'netease', name: '网易云音乐' },
     { id: 'bilibili', name: 'Bilibili' },
-    { id: 'local', name: '本地音乐' },
+    { id: 'remote', name: 'Cloud' },
     { id: 'fixture', name: '长名称音源，用于检查横向空间' },
   ],
-  selected: ['netease', 'bilibili', 'local'], aggregate: true, sort: 'platform',
+  selected: ['netease', 'bilibili', 'remote'], aggregate: true, sort: 'platform',
   toggle(id) { this.selected = this.selected.includes(id) ? this.selected.filter(item => item !== id) : [...this.selected, id] },
   move(id, delta) { const index = this.sources.findIndex(item => item.id === id), next = index + delta; if (next < 0 || next >= this.sources.length) return; [this.sources[index], this.sources[next]] = [this.sources[next], this.sources[index]] },
   setSort(value) { this.sort = value },

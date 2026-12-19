@@ -1,6 +1,6 @@
 import { ref, watch } from 'vue'
 
-export const INTERFACE_KEYS = ['vutron:font-scale', 'vutron:player-lyrics', 'vutron:timer-preset', 'vutron:playlist-sort-hints', 'vutron:sleep-mode', 'vutron:sleep-track-count', 'vutron:sleep-fade-seconds', 'vutron:sleep-ending', 'vutron:floating-navigation'] as const
+export const INTERFACE_KEYS = ['vutron:font-scale', 'vutron:player-lyrics', 'vutron:timer-preset', 'vutron:playlist-sort-hints', 'vutron:sleep-mode', 'vutron:sleep-track-count', 'vutron:sleep-fade-seconds', 'vutron:sleep-ending', 'vutron:floating-navigation', 'vutron:seamless-navigation-scrub'] as const
 export function boundedNumber(value: unknown, fallback: number, min: number, max: number): number {
   if (value === null || value === '') return fallback
   const number = Number(value)
@@ -21,8 +21,10 @@ function readEnding() {
 }
 export const sleepEnding = ref<'pause' | 'track' | 'playlist'>(readEnding())
 export const floatingNavigation = ref(localStorage.getItem(INTERFACE_KEYS[8]) === 'true')
+export const seamlessNavigationScrub = ref(localStorage.getItem(INTERFACE_KEYS[9]) === 'true')
 watch(sleepEnding, value => setIfChanged(INTERFACE_KEYS[7], value), { flush: 'sync' })
 watch(floatingNavigation, value => setIfChanged(INTERFACE_KEYS[8], String(value)), { flush: 'sync' })
+watch(seamlessNavigationScrub, value => setIfChanged(INTERFACE_KEYS[9], String(value)), { flush: 'sync' })
 function setIfChanged(key: string, value: string) { if (localStorage.getItem(key) !== value) localStorage.setItem(key, value) }
 watch(fontScale, value => {
   const valid = boundedNumber(value, 100, 100, 150)
@@ -46,4 +48,5 @@ window.addEventListener('vutron-backup-restored', () => {
   sleepFadeSeconds.value = readSleepFade()
   sleepEnding.value = readEnding()
   floatingNavigation.value = localStorage.getItem(INTERFACE_KEYS[8]) === 'true'
+  seamlessNavigationScrub.value = localStorage.getItem(INTERFACE_KEYS[9]) === 'true'
 })

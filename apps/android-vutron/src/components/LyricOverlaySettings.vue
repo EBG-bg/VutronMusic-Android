@@ -20,11 +20,6 @@ const liveLyricsHintId = useId()
           </template>
           <div class="settings-detail"><span>{{ $t('mobile.settingsUi.showOverlay') }}</span><button class="switch" :class="{ on: store.overlayEnabled }" type="button" role="switch" :aria-checked="store.overlayEnabled" :aria-label="$t('mobile.settingsUi.showOverlay')" @click="store.toggleLyricOverlay()"><i></i></button></div>
           <p class="setting-note">{{ $t('mobile.settingsUi.overlayPermission') }}</p>
-          <div class="timer-actions"><button class="secondary-button" type="button" :disabled="!store.overlayEnabled" @click="store.temporarilyHideOverlay()">{{ $t('mobile.settingsUi.hideOverlay') }}</button><button class="secondary-button" type="button" :disabled="!store.overlayEnabled" @click="store.restoreOverlay()">{{ $t('mobile.settingsUi.restoreOverlay') }}</button></div>
-          <h4 class="overlay-group">{{ $t('mobile.mobile150.content') }}</h4>
-          <label class="settings-detail"><span>{{ $t('mobile.settingsUi.validateLyrics') }}</span><input type="checkbox" :checked="store.overlaySettings.wifiValidation" @change="store.updateOverlayField('wifiValidation', ($event.target as HTMLInputElement).checked)" /></label>
-          <label class="settings-detail"><span>{{ $t('mobile.settingsUi.estimateLyrics') }}</span><input type="checkbox" :checked="store.overlaySettings.estimatedWordTiming" @change="store.updateOverlayField('estimatedWordTiming', ($event.target as HTMLInputElement).checked)" /></label>
-          <p class="setting-note">{{ $t('mobile.settingsUi.estimateHint') }}</p>
           <template v-if="store.overlaySettings.liveLyricsSupported">
             <label class="settings-detail">
               <span>{{ $t('mobile.settingsUi.liveLyricsChip') }}</span>
@@ -32,6 +27,15 @@ const liveLyricsHintId = useId()
             </label>
             <p :id="liveLyricsHintId" class="setting-note">{{ $t('mobile.settingsUi.liveLyricsChipHint') }}</p>
           </template>
+          <div class="timer-actions">
+            <button class="secondary-button" type="button" :disabled="!store.canHideLyrics" @click="store.temporarilyHideOverlay()">{{ $t('mobile.settingsUi.hideOverlay') }}</button>
+            <button class="secondary-button" type="button" :disabled="!store.canHideLyrics" @click="store.restoreOverlay()">{{ $t('mobile.settingsUi.restoreOverlay') }}</button>
+          </div>
+          <p v-if="store.overlaySettings.liveLyricsSupported" class="setting-note">{{ $t('mobile.settingsUi.hideLyricsHint') }}</p>
+          <h4 class="overlay-group">{{ $t('mobile.mobile150.content') }}</h4>
+          <label class="settings-detail"><span>{{ $t('mobile.settingsUi.validateLyrics') }}</span><input type="checkbox" :checked="store.overlaySettings.wifiValidation" @change="store.updateOverlayField('wifiValidation', ($event.target as HTMLInputElement).checked)" /></label>
+          <label class="settings-detail"><span>{{ $t('mobile.settingsUi.estimateLyrics') }}</span><input type="checkbox" :checked="store.overlaySettings.estimatedWordTiming" @change="store.updateOverlayField('estimatedWordTiming', ($event.target as HTMLInputElement).checked)" /></label>
+          <p class="setting-note">{{ $t('mobile.settingsUi.estimateHint') }}</p>
           <h4 class="overlay-group">{{ $t('mobile.mobile150.display') }}</h4>
           <CollapsibleSettingsCard section-id="lyric-colors" :title="$t('mobile.settingsUi.lyricColors')" :subtitle="$t('mobile.settingsUi.lyricColorsHint')" :remember="false">
             <LyricColorPicker :settings="store.overlaySettings" @change="(key, value) => store.updateOverlayField(key, value)" @commit="store.flushLiveSettings()" />

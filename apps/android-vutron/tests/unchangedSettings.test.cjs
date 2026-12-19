@@ -225,6 +225,92 @@ test('live lyrics default off and persist independently of the floating overlay'
   assert.deepEqual(patches, [{ liveLyrics: true }, { liveLyrics: false }])
  } finally { scope.stop() }
 })
+test('lyric visibility waits for pending switches and restores only the active channels in tap order', async () => {
+ const native = { enabled: false, liveLyrics: true, liveLyricsSupported: false, motionPreference: 'full', reducedMotion: false }
+ const calls = []
+ let releaseHide
+ const hiding = new Promise(resolve => { releaseHide = resolve })
+ const plugin = {
+  getLyricOverlaySettings: async () => ({ ...native }),
+  updateLyricOverlaySettings: async ({ settings }) => {
+   calls.push({ ...settings })
+   return { ...Object.assign(native, settings) }
+  },
+  temporaryHideLyricOverlay: async ({ durationMs }) => {
+   calls.push(['hide', durationMs, native.enabled, native.liveLyrics])
+   await hiding
+   return { ...native, temporaryHidden: true, temporaryHiddenRemainingMs: durationMs }
+  },
+  restoreLyricOverlay: async () => {
+   calls.push(['restore', native.enabled, native.liveLyrics])
+   return { ...native, temporaryHidden: false, temporaryHiddenRemainingMs: 0 }
+  },
+ }
+ const scope = vue.effectScope()
+ try {
+  const state = scope.run(() => loader(plugin)('stores/domains/shellOverlay.ts').createShellOverlay({
+   playback: vue.ref({}), error: vue.ref(''), t: key => key, formatError: error => error.message, playbackTrackKey: () => '',
+  }))
+  await state.loadOverlaySettings()
+  assert.equal(state.canHideLyrics.value, false)
+  await state.temporarilyHideOverlay()
+  await state.restoreOverlay()
+  assert.deepEqual(calls, [])
+  Object.assign(native, { liveLyricsSupported: true, liveLyrics: false })
+  await state.loadOverlaySettings()
+  const enable = state.updateOverlayField('liveLyrics', true)
+  const hide = state.temporarilyHideOverlay()
+  const restore = state.restoreOverlay()
+  await enable
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, [{ liveLyrics: true }, ['hide', 30000, false, true]])
+  releaseHide()
+  await Promise.all([hide, restore])
+  assert.deepEqual(calls.at(-1), ['restore', false, true])
+  assert.equal(state.overlaySettings.value.temporaryHidden, false)
+  assert.equal(state.overlaySettings.value.temporaryHiddenRemainingMs, 0)
+  assert.equal(state.overlayEnabled.value, false)
+  assert.equal(state.overlaySettings.value.liveLyrics, true)
+  // A notification action closed both channels outside the app.
+  native.liveLyrics = false
+  await state.loadOverlaySettings()
+  assert.equal(state.canHideLyrics.value, false)
+  assert.equal(calls.length, 3)
+ } finally { scope.stop() }
+})
+test('cancelled or failed lyric switches do not start a hide and a later retry can succeed', async () => {
+ const native = { enabled: false, liveLyrics: false, liveLyricsSupported: true, motionPreference: 'full', reducedMotion: false }
+ const error = vue.ref('')
+ let hides = 0, fail = false
+ const plugin = {
+  getLyricOverlaySettings: async () => ({ ...native }),
+  updateLyricOverlaySettings: async ({ settings }) => {
+   if (fail) throw new Error('save failed')
+   return { ...Object.assign(native, settings) }
+  },
+  temporaryHideLyricOverlay: async () => { hides++; return { ...native, temporaryHidden: true } },
+ }
+ const scope = vue.effectScope()
+ try {
+  const state = scope.run(() => loader(plugin)('stores/domains/shellOverlay.ts').createShellOverlay({
+   playback: vue.ref({}), error, t: key => key, formatError: cause => cause.message, playbackTrackKey: () => '',
+  }))
+  await state.loadOverlaySettings()
+  await Promise.all([state.updateOverlayField('liveLyrics', true), state.temporarilyHideOverlay(), state.updateOverlayField('liveLyrics', false)])
+  assert.equal(hides, 0)
+  assert.equal(native.liveLyrics, false)
+  fail = true
+  await Promise.all([state.updateOverlayField('liveLyrics', true), state.temporarilyHideOverlay()])
+  assert.equal(error.value, 'save failed')
+  assert.equal(hides, 0)
+  fail = false
+  await state.temporarilyHideOverlay()
+  assert.equal(hides, 1)
+  assert.equal(native.liveLyrics, true)
+  assert.equal(native.enabled, false)
+  assert.equal(state.overlaySettings.value.temporaryHidden, true)
+ } finally { scope.stop() }
+})
 test('overlay motionPreference pairs atomically with computed reducedMotion and skips duplicate writes',async()=>{
  const patches=[]
  const plugin={

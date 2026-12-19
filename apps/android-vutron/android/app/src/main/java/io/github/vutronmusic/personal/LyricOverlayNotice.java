@@ -16,7 +16,7 @@ final class LyricOverlayNotice {
     private final Context context;
     private String status;
     // A preview service may already have posted 1907 before our first tick.
-    private boolean dismissed, channelReady, withdrawn;
+    private boolean dismissed, channelReady, withdrawn, includesLive;
     private long checkAt;
 
     LyricOverlayNotice(Context context) { this.context = context; }
@@ -29,13 +29,15 @@ final class LyricOverlayNotice {
     }
 
     void update() {
-        if (dismissed) return;
+        if (dismissed || LyricOverlayController.liveNoticeActive()) return;
         withdrawn = false;
         long now = SystemClock.elapsedRealtime();
         String next = AndroidLyricOverlayService.status(context);
-        boolean changed = !next.equals(status);
+        boolean live = AndroidLyricOverlayService.liveEnabled(context);
+        boolean changed = !next.equals(status) || includesLive != live;
         if (!changed && now < checkAt) return;
         status = next;
+        includesLive = live;
         checkAt = now + CHECK_MS;
         try {
             NotificationManager manager = context.getSystemService(NotificationManager.class);

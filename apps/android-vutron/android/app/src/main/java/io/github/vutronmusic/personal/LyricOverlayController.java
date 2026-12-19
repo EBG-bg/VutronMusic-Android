@@ -176,8 +176,28 @@ final class LyricOverlayController extends ContextWrapper {
         return true;
     }
 
-    static void notificationDismissed() {
+    static boolean playbackHosted(Object token) { return hosts.ownsPlayback(token); }
+    static boolean liveNoticeActive() { return hosts.liveNotice(); }
+
+    /** Only playback can replace the ordinary overlay notice. Both writers run on the main thread. */
+    static boolean claimLiveNotice(Object token) {
+        if (!hosts.ownsPlayback(token)) return false;
+        if (hosts.setLiveNotice(token, true) && active != null) active.notice.cancel();
+        return true;
+    }
+
+    static void releaseLiveNotice(Object token) {
+        if (!hosts.setLiveNotice(token, false)) return;
+        if (active != null && active.permission && LyricOverlaySettings.enabled(active)) {
+            active.nextNoticeCheck = 0L;
+            active.runSoon();
+        }
+    }
+
+    static void notificationDismissed(boolean fromLive) {
+        if (fromLive != hosts.liveNotice()) return;
         if (active != null) active.notice.dismissed();
+        AndroidPlaybackService.dismissLiveLyrics();
     }
 
     /** Apply bridge previews on the next UI frame without waiting for the 100ms state poll. */
@@ -235,24 +255,34 @@ final class LyricOverlayController extends ContextWrapper {
         return service != null && !service.destroyed && service.root != null && service.root.isAttachedToWindow();
     }
 
+    static long temporaryHiddenUntil(Context context) {
+        return context.getSharedPreferences("lyric_overlay", MODE_PRIVATE).getLong(HIDDEN_UNTIL, 0);
+    }
+
     static long temporaryHiddenRemainingMs(Context context) {
-        long deadline = context.getSharedPreferences("lyric_overlay", MODE_PRIVATE).getLong(HIDDEN_UNTIL, 0);
-        return Math.max(0, deadline - System.currentTimeMillis());
+        return Math.max(0, temporaryHiddenUntil(context) - System.currentTimeMillis());
     }
 
     static void temporaryHide(Context context, long durationMs) {
         context.getSharedPreferences("lyric_overlay", MODE_PRIVATE).edit()
                 .putLong(HIDDEN_UNTIL, System.currentTimeMillis() + Math.max(1000L, Math.min(300_000L, durationMs))).apply();
+        AndroidPlaybackService.refreshLiveLyrics(true);
         LyricOverlayController service = active;
         if (service != null && !service.destroyed) service.handler.post(() -> {
             if (service.destroyed) return;
             service.detachWindow();
+            service.notice.restored();
             if (service.permission) service.notice.update();
         });
     }
 
     static void restoreNow(Context context) {
         context.getSharedPreferences("lyric_overlay", MODE_PRIVATE).edit().remove(HIDDEN_UNTIL).apply();
+        AndroidPlaybackService.refreshLiveLyrics(true);
+        previewNow();
+    }
+
+    static void previewNow() {
         LyricOverlayController service = active;
         if (service != null && !service.destroyed) service.handler.post(() -> {
             if (service.destroyed) return;
@@ -415,7 +445,7 @@ final class LyricOverlayController extends ContextWrapper {
         if (id <= 0) id = state.getLong("lastTrackId", 0L);
         boolean audio = state.getBoolean("playing", false), loading = state.getBoolean("loading", false);
         recovery.playback(id, audio, now);
-        long deadline = getSharedPreferences("lyric_overlay", MODE_PRIVATE).getLong(HIDDEN_UNTIL, 0);
+        long deadline = temporaryHiddenUntil(this);
         long wall = System.currentTimeMillis();
         boolean display = visibility.visible(audio, loading, id > 0, now, wall, deadline);
         if (deadline > wall) { detachWindow(); return; }

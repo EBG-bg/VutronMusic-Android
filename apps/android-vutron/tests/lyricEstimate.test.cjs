@@ -5,7 +5,7 @@ const moduleValue = { exports: {} }
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/utils/lyricPlayback.ts'), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
 }).outputText, { module: moduleValue, exports: moduleValue.exports, Math })
-const { estimatedLyricWords, lyricDisplayLines, lyricWordProgress } = moduleValue.exports
+const { estimatedLyricWords, lyricDisplayLine, lyricDisplayLines, lyricWordProgress } = moduleValue.exports
 const line = (text, start = 1000, end = 5000, words = []) => ({ text, start, end, words })
 
 test('short estimated lyrics finish before an obvious interlude or outro', () => {
@@ -36,4 +36,16 @@ test('real provider gaps and word timing always win over estimates', () => {
   const source = line('AB', 1000, 9000, actual)
   assert.equal(estimatedLyricWords(source, 20000), actual)
   assert.equal(lyricDisplayLines([source], true, 20000)[0], source)
+})
+
+test('active lyric rows can estimate word timing without expanding every row', () => {
+  const rows = Array.from({ length: 300 }, (_, index) => line('ABCD', 1000 + index * 4000, 5000 + index * 4000))
+  const active = lyricDisplayLine(rows, 150, true, 1201000)
+  assert.equal(active.words.length, 4)
+  assert.equal(active.start, rows[150].start)
+  assert.equal(rows.every(row => row.words.length === 0), true)
+  assert.equal(lyricDisplayLine(rows, 149, false, 1201000), rows[149])
+  assert.equal(lyricDisplayLine(rows, -1, true, 1201000), undefined)
+  assert.equal(lyricDisplayLines(rows.slice(0, 2), true, 9000)[1].words.length, 4,
+    'The full-list helper keeps its previous behavior for callers that need it')
 })

@@ -7,7 +7,7 @@ async function settle(page, tab) {
   if (tab) await page.waitForFunction(tab => window.featureHarness.store.activeTab === tab, tab)
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   await page.waitForFunction(() => {
-    const surfaces = [...document.querySelectorAll('.page-stage, .swipe-surface, .bottom-nav-indicator, .navigation-tab-indicator')]
+    const surfaces = [...document.querySelectorAll('.page-stage, .page-frame > .swipe-peek, .swipe-surface, .bottom-nav-indicator, .navigation-tab-indicator')]
     return surfaces.length && surfaces.every(surface => ![...surface.classList].some(name => /-(enter|leave)-(active|from|to)$/.test(name))
       && surface.getAnimations().every(animation => animation.effect?.getTiming().iterations === Infinity || animation.playState === 'finished' || animation.playState === 'idle'))
   })
@@ -90,6 +90,167 @@ function assertPaneHandoff(before, after, tolerance = 1) {
       a.selector + ': no vertical or size jump on entering the page: ' + JSON.stringify([a, b]))
   }
 }
+
+// Measure visible bounds, including outgoing pages. Counting only data-slide-active
+// misses a stale leave animation covering both sides of the moving seam.
+const footerTabs = ['home', 'library', 'search', 'player', 'settings']
+async function probeFooter(page) {
+  await page.evaluate(() => {
+    const deck = document.querySelector('.page-frame'), nav = document.querySelector('.bottom-nav')
+    const moved = event => { window.footerProbe.pointerX = event.clientX }
+    const read = () => {
+      const { left, width } = deck.getBoundingClientRect()
+      const bar = nav.querySelector('.bottom-nav-indicator').getBoundingClientRect()
+      const panes = [...deck.querySelectorAll(':scope > .page-stage, :scope > .swipe-peek')].filter(node =>
+        node.checkVisibility({ opacityProperty: true, visibilityProperty: true })).map(node => {
+        const box = node.getBoundingClientRect()
+        return { tab: node.dataset.peekTab || node.dataset.pageKey, x: box.left - left, right: box.right - left,
+          active: node.hasAttribute('data-slide-active'), dragging: node.hasAttribute('data-swiping'), inert: node.inert }
+      }).filter(pane => pane.right > .5 && pane.x < width - .5).sort((a, b) => a.x - b.x)
+      const selected = [...nav.querySelectorAll(':scope > button')].findIndex(button => button.classList.contains('active'))
+      return { tab: window.featureHarness.store.activeTab, selected, held: nav.hasAttribute('data-scrubbing'),
+        center: bar.x + bar.width / 2, width, panes }
+    }
+    const frames = []
+    const sample = () => { frames.push(read()); id = requestAnimationFrame(sample) }
+    let id = requestAnimationFrame(sample)
+    window.footerProbe = { read, stop() { window.removeEventListener('pointermove', moved, true); cancelAnimationFrame(id); return frames } }
+    window.addEventListener('pointermove', moved, true)
+  })
+}
+function assertFooterSeam(frame) {
+  const { panes, width } = frame, message = 'Visible pages must meet without overlap or gaps: ' + JSON.stringify(frame)
+  assert.deepEqual(panes.filter(pane => pane.active).map(pane => pane.tab), [frame.tab], message)
+  assert.equal(footerTabs[frame.selected], frame.tab, message)
+  assert.ok(panes.length <= 2 && panes[0].x < 1 && panes.at(-1).right > width - 1, message)
+  if (panes.length === 2) {
+    assert.equal(footerTabs.indexOf(panes[1].tab) - footerTabs.indexOf(panes[0].tab), 1, message)
+    assert.ok(Math.abs(panes[0].right - panes[1].x) < 1, message)
+  }
+}
+async function checkSeamlessFooter(page, touch, out, go, libraryElements) {
+  const read = () => page.evaluate(() => window.footerProbe.read())
+  async function finishProbe() {
+    const frames = await page.evaluate(() => window.footerProbe.stop())
+    frames.forEach(assertFooterSeam)
+    return frames
+  }
+  let buttons
+  async function begin(index) {
+    buttons = await page.locator('.bottom-nav > button').evaluateAll(nodes => nodes.map(node => {
+      const box = node.getBoundingClientRect()
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+    }))
+    await touch.start(buttons[index])
+  }
+  async function held(position, shot) {
+    const a = Math.floor(position), b = Math.ceil(position), target = Math.round(position)
+    const x = buttons[a].x + (buttons[b].x - buttons[a].x) * (position - a)
+    await touch.move({ x, y: buttons[a].y + 1 }, 2)
+    // Chromium can coalesce CDP touch events. Wait for input delivery, never for the page to catch up.
+    await page.waitForFunction(x => Math.abs(window.footerProbe.pointerX - x) < .1, x, { timeout: 2000 })
+    const frame = await read(), message = 'While holding at ' + position + ': ' + JSON.stringify(frame)
+    assert.equal(frame.tab, footerTabs[target], message)
+    assert.ok(frame.held && Math.abs(frame.center - x) < 1, message)
+    assertFooterSeam(frame)
+    assert.deepEqual(frame.panes.map(pane => pane.tab), [footerTabs[a], footerTabs[b]], message)
+    for (const [i, pane] of frame.panes.entries()) {
+      assert.equal(pane.active, a + i === target, message)
+      assert.ok(pane.active ? pane.dragging : pane.inert, message)
+      assert.ok(Math.abs(pane.x - (a + i - position) * frame.width) < 1, message)
+    }
+    if (shot) await screenshot(page, out, 'footer-seamless-' + shot)
+    return frame.panes.find(pane => pane.active).x
+  }
+  async function atRest(index) {
+    await settle(page, footerTabs[index])
+    const frame = await read()
+    assert.equal(frame.tab, footerTabs[index])
+    assert.deepEqual(frame.panes.map(pane => pane.tab), [footerTabs[index]])
+    assert.ok(!frame.held && Math.abs(frame.panes[0].x) < 1 && Math.abs(frame.center - buttons[index].x) < 1)
+    assert.equal(await page.locator('.page-frame > :is(.swipe-peek, [data-swiping], [data-slide-leaving], [data-swipe-commit], [data-swipe-interrupted])').count(), 0,
+      'A completed seamless scrub leaves no stale transition surfaces')
+  }
+  async function backToHome() {
+    // The search fixture can restore a deep scroll position, with the header off screen.
+    const back = await point(page, '.header-back', .5)
+    await page.touchscreen.tap(back.x, back.y)
+    await atRest(0)
+    assert.equal(await page.evaluate(() => window.featureHarness.store.canNavigateBack), false, 'One continuous drag adds one history entry')
+  }
+
+  await go('library')
+  await page.locator('.library-page .segmented-control > button').first().click(); await settle(page, 'library')
+  await go('home')
+  await page.evaluate(async () => {
+    const { vutronPlugin } = await import('/src/platform/vutronPlugin.ts')
+    const store = window.featureHarness.store, calls = { getHomeData: 0, getPlaybackTuning: 0, search: 0, warmSearchCategory: 0 }
+    for (const name of ['getHomeData', 'getPlaybackTuning', 'search']) {
+      const original = vutronPlugin[name]
+      if (typeof original !== 'function') continue
+      vutronPlugin[name] = function (...args) { calls[name]++; return original.apply(this, args) }
+    }
+    const warm = store.warmSearchCategory
+    store.warmSearchCategory = (...args) => { calls.warmSearchCategory++; return warm(...args) }
+    window.seamlessLoadCalls = calls
+  })
+  await probeFooter(page); await begin(0)
+  const loadBaseline = await page.evaluate(() => ({ ...window.seamlessLoadCalls }))
+  await held(.3, 'home-held')
+  const library = page.locator('.page-frame > [data-peek-tab="library"]')
+  const preview = await paneGeometry(library, libraryElements)
+  const live = page.locator('.page-frame > [data-slide-active]')
+  await held(.6, 'library-held')
+  assertPaneHandoff(preview, await paneGeometry(live, libraryElements))
+  await held(.8, 'library-edge')
+  await held(1.3)
+  const leaving = await paneGeometry(live, libraryElements)
+  await held(1.6, 'search-held')
+  assertPaneHandoff(leaving, await paneGeometry(library, libraryElements))
+  await held(2.6); await held(3.6)
+  await page.waitForTimeout(140)
+  assert.deepEqual(await page.evaluate(() => ({ ...window.seamlessLoadCalls })), loadBaseline,
+    'Transient Home, Search and Player reads and warmups are skipped while the footer is held')
+  await held(.6)
+  const before = await held(1.7)
+  assert.ok(Math.abs(before) > 15, 'The current page has a visible live offset at release')
+  await touch.end(); await atRest(2)
+  const frames = await finishProbe()
+  const release = frames.slice(frames.findLastIndex(frame => frame.held) + 1).map(frame => frame.panes.find(pane => pane.active)?.x)
+  assert.ok(release.length > 3 && Math.abs(release[0]) > 5 && Math.abs(release.at(-1)) < 1,
+    'The released page settles smoothly from its live position: ' + JSON.stringify(release))
+  await backToHome()
+
+  // A page passed over during a scrub is skipped, while the page actually
+  // selected on release still receives its normal one-time read.
+  const tuningBaseline = await page.evaluate(() => window.seamlessLoadCalls.getPlaybackTuning)
+  await probeFooter(page); await begin(0); await held(3.2); await page.waitForTimeout(140)
+  assert.equal(await page.evaluate(() => window.seamlessLoadCalls.getPlaybackTuning), tuningBaseline,
+    'Player tuning is not read while the finger is still held')
+  await touch.end(); await atRest(3)
+  await page.waitForFunction(baseline => window.seamlessLoadCalls.getPlaybackTuning === baseline + 1, tuningBaseline)
+  await backToHome()
+
+  // Start a second drag during the first settle, then cancel back to its own origin.
+  await probeFooter(page); await begin(0); await held(.6); await touch.end()
+  await begin(1); await held(.3); await touch.cancel(); await atRest(1)
+  await finishProbe()
+  await backToHome()
+  await probeFooter(page); await begin(0); await held(.3); await touch.cancel(); await atRest(0)
+  await finishProbe()
+
+  const viewport = page.viewportSize()
+  await page.setViewportSize({ width: 320, height: 720 })
+  await page.evaluate(() => import('/src/platform/motion.ts').then(module => { module.motionPreference.value = 'reduced' }))
+  await page.waitForFunction(() => document.documentElement.dataset.motion === 'reduced')
+  await settle(page)
+  await probeFooter(page); await begin(0)
+  await held(.3); await held(.6); await held(.8, 'narrow-reduced')
+  await touch.end(); await atRest(1)
+  await finishProbe()
+  await page.evaluate(() => import('/src/platform/motion.ts').then(module => { module.motionPreference.value = 'full' }))
+  await page.setViewportSize(viewport)
+}
 async function run(page, session, out) {
   const touch = touchDriver(page, session), results = []
   const go = async tab => { await page.evaluate(tab => window.featureHarness.store.navigateTo(tab), tab); await settle(page, tab) }
@@ -102,6 +263,8 @@ async function run(page, session, out) {
   await page.evaluate(async () => {
     const { vutronPlugin: native } = await import('/src/platform/vutronPlugin.ts'), store = window.featureHarness.store
     store.stopPlaybackPolling()
+    store.profile = { userId: 7, nickname: 'Navigation fixture' }
+    store.localOnly = false; store.manualLocalOnly = false; store.networkConnected = true
     const plain = value => JSON.parse(JSON.stringify(value))
     window.navigationTouch = { plays: 0, pluginPlays: 0, seeks: 0, progressReads: 0, intents: [], clicks: [], playback: plain(store.playback) }
     const navigate = store.navigateTo
@@ -393,10 +556,22 @@ async function run(page, session, out) {
   // The deep-scroll scenario leaves Local selected; the first library subpage
   // is the one that can hand a rightward drag to the primary Home page.
   await page.locator('.library-page .segmented-control > button').first().click(); await settle(page, 'library')
+  await page.evaluate(() => {
+    window.featureHarness.store.homeData.banners = [1, 2, 3].map(id => ({ id, typeTitle: 'Banner ' + id }))
+  })
   const homeReturnTouch = await point(page, '.library-page .section-heading', .3)
-  await touch.start(homeReturnTouch); await touch.move({ x: homeReturnTouch.x + 145, y: homeReturnTouch.y })
+  await touch.start(homeReturnTouch); await touch.move({ x: homeReturnTouch.x + 26, y: homeReturnTouch.y }, 2)
   const homePeek = page.locator('.page-frame > [data-peek-tab="home"] [data-home-shelf="playlists"]')
   await homePeek.waitFor()
+  const edgeBounds = await homePeek.evaluate(rail => {
+    const peek = rail.closest('[data-peek-tab]'), library = document.querySelector('.page-frame > [data-slide-active]')
+    return { banner: peek.querySelector('.hero-carousel').getBoundingClientRect().right, shelf: rail.getBoundingClientRect().right,
+      seam: peek.getBoundingClientRect().right, left: library.getBoundingClientRect().left, search: library.querySelector('.search-box').getBoundingClientRect().left }
+  })
+  await screenshot(page, out, 'content-library-home-edge')
+  assert.ok(Math.abs(edgeBounds.seam - edgeBounds.left) < 1 && Math.max(edgeBounds.banner, edgeBounds.shelf) <= Math.min(edgeBounds.left, edgeBounds.search) + 1,
+    'The full-width Home carousel and shelf stay on their side of the Library edge: ' + JSON.stringify(edgeBounds))
+  await touch.move({ x: homeReturnTouch.x + 145, y: homeReturnTouch.y })
   assert.ok(Math.abs(await homePeek.evaluate(rail => rail.scrollLeft) - rememberedShelfX) < 2, 'Home preview includes the same scrolled cards')
   await touch.end(); await settle(page, 'home')
   assert.ok(Math.abs(await homeShelf.evaluate(rail => rail.scrollLeft) - rememberedShelfX) < 2, 'Preview hands off to the same live shelf')
@@ -461,6 +636,15 @@ async function run(page, session, out) {
   const settingsAnchors = ['.account-settings', '.network-settings', '[data-settings-section="appearance"] .settings-collapse-inner', '[data-settings-section="language"] > summary']
   const preSettings = await paneGeometry(settingsPeek, settingsAnchors)
   await touch.end(); await settle(page, 'settings'); assertPaneHandoff(preSettings, await paneGeometry(activePage, settingsAnchors))
+  const seamlessOption = activePage.locator('.appearance-settings .settings-switch-row').filter({ hasText: /无缝滑动|無縫滑動|Seamless swipe/ })
+  assert.equal(await seamlessOption.count(), 1)
+  const seamlessInput = seamlessOption.getByRole('switch')
+  assert.equal(await seamlessInput.isChecked(), false, 'Continuous footer navigation is opt-in')
+  await seamlessInput.press('Space')
+  await page.waitForFunction(() => localStorage.getItem('vutron:seamless-navigation-scrub') === 'true')
+  assert.match(await activePage.locator('.appearance-settings').innerText(), /move pages with your finger|页面会跟着手指移动|頁面會跟著手指移動/)
+  await seamlessInput.press('Space')
+  await page.waitForFunction(() => localStorage.getItem('vutron:seamless-navigation-scrub') === 'false')
   const cacheToggle = activePage.locator('.cache-toggle').last()
   const cacheInput = cacheToggle.getByRole('switch')
   await cacheInput.press('Space'); await page.waitForFunction(() => window.navigationTouch.libraryCacheWrites.join() === 'false')
@@ -468,7 +652,7 @@ async function run(page, session, out) {
   assert.ok((await cacheToggle.boundingBox()).height >= 44, 'The cache control has a full-size tap target')
   await screenshot(page, out, 'cache-switches')
   await page.evaluate(() => { localStorage.removeItem('vutron:settings-expanded:appearance'); localStorage.removeItem('vutron:settings-expanded:cache') })
-  results.push('settings peek preserves expanded layout without bridge reads; cache switch supports keyboard and full-row taps')
+  results.push('settings peek preserves expanded layout without bridge reads; seamless swipe persists through the switch; cache switch supports keyboard and full-row taps')
   const fromPlayerEdge = await point(page, '.settings-page .section-heading', .35), playerPeek = page.locator('.page-frame > [data-peek-tab="player"]')
   await touch.start(fromPlayerEdge); await touch.move({ x: fromPlayerEdge.x + 145, y: fromPlayerEdge.y })
   await playerPeek.locator('.original-lyrics-preview').waitFor({ state: 'attached' })
@@ -493,12 +677,46 @@ async function run(page, session, out) {
   await page.setViewportSize({ width: 390, height: 844 }); await page.locator('.player-view-tabs').waitFor(); await settle(page, 'player')
   results.push('wide player preserves simultaneous cover and lyrics without main-tab navigation')
 
-  // Content boundaries and cancellation never wrap to an unrelated page.
-  await go('home'); await swipe('.home-greeting', 140); await settle(page, 'home')
+  // The leading edge belongs to the sidebar. The underlying page stays put.
+  await go('home')
+  const openFrom = await point(page, '.home-greeting', .2)
+  await touch.start(openFrom); await touch.move({ x: openFrom.x + 182, y: openFrom.y + 1 })
+  const drawer = page.locator('.library-sidebar')
+  assert.ok(Math.abs(await drawer.evaluate(el => el.getBoundingClientRect().right) - 182) < 1)
+  assert.ok(Math.abs(await offset(page)) < 1)
+  assert.equal(await drawer.evaluate(el => getComputedStyle(el.parentElement).opacity), '1')
+  await touch.end(); await settle(page, 'home')
+  await page.waitForFunction(() => document.querySelector('.library-sidebar')?.getBoundingClientRect().x === 0)
+  assert.ok(await drawer.evaluate(el => el.contains(document.activeElement)))
+  await touch.start({ x: 240, y: 120 }); await touch.move({ x: 44, y: 121 }); await touch.end()
+  await drawer.waitFor({ state: 'detached' })
+  assert.ok(await page.locator('.sidebar-toggle').evaluate(el => el === document.activeElement))
+  await touch.start(openFrom); await touch.move({ x: openFrom.x + 176, y: openFrom.y + 1 }); await touch.cancel()
+  await drawer.waitFor({ state: 'detached' })
   await swipe('.home-greeting', -145, 1, true); await settle(page, 'home')
   assert.ok(Math.abs(await offset(page)) < 1)
+
+  await page.evaluate(async () => {
+    const { vutronPlugin } = await import('/src/platform/vutronPlugin.ts')
+    const radio = { id: 712, name: 'Radio fixture', category: 'Music', programCount: 0 }
+    window.featureHarness.store.radios = [radio]
+    vutronPlugin.getNeteaseRadioDetail = async ({ userId }) => ({ userId, radio })
+    vutronPlugin.getNeteaseRadioPrograms = async ({ userId, radioId }) => ({ userId, radioId, programs: [], total: 0, hasMore: false })
+  })
+  await page.locator('.home-quick-card:has(.radio)').tap()
+  await page.locator('.radio-grid button').first().tap()
+  await page.locator('.radio-hero').waitFor()
+  await page.locator('.header-back').tap(); await page.locator('.radio-grid').waitFor()
+  await page.locator('.header-back').tap(); await settle(page, 'home')
+  assert.equal(await page.evaluate(() => window.featureHarness.store.canNavigateBack), false)
+  await go('library')
+  await page.locator('.library-radio-chip').tap(); await page.locator('.radio-grid').waitFor()
+  await page.locator('.header-back').tap(); await settle(page, 'library')
+  assert.equal(await page.locator('.library-radio-chip').count(), 1)
+  await page.locator('.header-back').tap(); await settle(page, 'home')
+  results.push('radio detail returns to the directory before Home or Library, with no extra history entry')
   await go('settings'); await swipe('.settings-page .section-heading', -140); await settle(page, 'settings')
-  results.push('content start/end boundaries and touchcancel')
+  results.push('sidebar drag, close, cancellation, focus return and outer page boundary')
 
   async function scrub(fromIndex, toIndex, { cancel = false, shot } = {}) {
     await settle(page)
@@ -507,6 +725,7 @@ async function run(page, session, out) {
     await touch.start(from); await touch.move({ x: from.x + (to.x - from.x) * .55, y: from.y + 1 })
     assert.equal(await page.locator('.bottom-nav[data-scrubbing]').count(), 1)
     assert.equal(await current(page), before, 'Footer dragging previews without changing the active page before release')
+    assert.ok(Math.abs(await offset(page)) < 1, 'With seamless navigation disabled, only the footer follows the finger')
     const middle = await indicator(page)
     assert.ok(to.x > from.x ? middle.x > initial.x + 3 : middle.x < initial.x - 3, 'The indicator moves continuously before release')
     if (shot) await screenshot(page, out, shot)
@@ -533,6 +752,14 @@ async function run(page, session, out) {
   await touch.start(verticalNav); await touch.move({ x: verticalNav.x + 2, y: verticalNav.y - 70 }); await touch.end(); await settle(page, 'home')
   await tapNav(3); await settle(page, 'player')
   results.push('footer continuous preview, release once, compatibility-click suppression, tap, cancellation and boundary')
+
+  await go('settings')
+  await activePage.locator('.appearance-settings > summary').tap()
+  await seamlessOption.locator('span').first().tap()
+  await page.waitForFunction(() => localStorage.getItem('vutron:seamless-navigation-scrub') === 'true')
+  await checkSeamlessFooter(page, touch, out, go, mainElements)
+  await page.evaluate(async () => { (await import('/src/platform/interfacePreferences.ts')).seamlessNavigationScrub.value = false })
+  results.push('seamless footer follows the finger across five tabs, reverses, settles once and cancels interrupted drags, including reduced motion on narrow screens')
 
   // Reduced decoration still permits direct manipulation; full may override the OS preference.
   for (const mode of [{ preference: 'full', system: 'reduce', reduced: false }, { preference: 'system', system: 'reduce', reduced: true },
@@ -673,6 +900,7 @@ async function main() {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true })
   const page = await context.newPage(), errors = []
   page.on('pageerror', error => errors.push(error.stack || error.message))
+  await context.route('**/src/platform/vutronPlugin.ts*', route => route.fulfill({ contentType: 'application/javascript', body: "export { vutronPlugin } from '/tests/fixtures/features-native.mock.js'" }))
   await context.route('**/src/plugins/bridge.ts*', route => route.fulfill({ contentType: 'application/javascript', body: "export { musicPluginBridge } from '/tests/fixtures/music-plugin-native.mock.js'" }))
   try {
     await page.goto(baseUrl + 'tests/fixtures/features.html'); await page.waitForFunction(() => window.featureReady)

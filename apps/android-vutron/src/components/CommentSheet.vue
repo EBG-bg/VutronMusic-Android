@@ -2,6 +2,9 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useAndroidShellStore } from '../stores/androidShell'
 import { onlineTrackId } from '../stores/domains/neteaseLibrary'
+import { isCurrentTrack } from '../platform/currentTrack'
+import CommentComposer from './CommentComposer.vue'
+import CommentText from './CommentText.vue'
 import { createCommentThread } from '../composables/commentThread'
 import type { VutronTrack } from '../platform/vutronPlugin'
 import type { VutronComment, VutronCommentTarget } from '../platform/commentTypes'
@@ -23,8 +26,22 @@ const account = computed(() => String(store.profile?.userId ?? ''))
 const enabled = computed(() => store.onlineAvailable && Number(target.value.targetId) > 0)
 const thread = createCommentThread(target, account, enabled)
 const { comments, total, sort, loading, busy, error, more, floors, expired } = thread
-const text = ref(''), reply = ref<VutronComment>(), composer = ref<HTMLTextAreaElement>(), sheet = ref<HTMLElement>(), sentinel = ref<HTMLElement>()
-const length = computed(() => Array.from(text.value).length)
+const current = computed(() => {
+  const { trackId, track } = store.playback
+  return track && !track.radioProgramId && trackId === track.id && isCurrentTrack(props.track, track, 'netease:' + account.value)
+})
+const duration = computed(() => current.value && store.playback.duration > 0 ? store.playback.duration : props.track.duration)
+const jumping = ref(false)
+async function jumpTo(position: number) {
+  if (!enabled.value || expired.value || jumping.value || props.track.radioProgramId || actionDialog.value) return
+  if (duration.value && duration.value > 0 && position >= duration.value) return
+  jumping.value = true
+  try {
+    if (current.value) await store.seek(position)
+    else await store.play(props.track, undefined, undefined, position)
+  } finally { jumping.value = false }
+}
+const composer = ref<InstanceType<typeof CommentComposer>>(), sheet = ref<HTMLElement>(), sentinel = ref<HTMLElement>()
 const MAX_AUTO_COMMENTS = 300
 let observer: IntersectionObserver | undefined
 function visibleQuotes(replies: VutronComment["replies"], owner: VutronComment, self?: VutronComment) {
@@ -35,13 +52,12 @@ function visibleQuotes(replies: VutronComment["replies"], owner: VutronComment, 
   })
 }
 function date(time: number) { return time > 0 ? new Date(time).toLocaleDateString() : '' }
-function replyTo(row: VutronComment) { reply.value = row; void nextTick(() => composer.value?.focus({ preventScroll: true })) }
+function replyTo(row: VutronComment) { composer.value?.replyTo(row) }
 function collapseFloor(row: VutronComment,event: MouseEvent) {
   const trigger=(event.currentTarget as HTMLElement).closest('.comment-row')?.querySelector<HTMLButtonElement>('button[aria-controls]')
   thread.toggleFloor(row)
   void nextTick(()=>{trigger?.focus({preventScroll:true});trigger?.scrollIntoView({block:'nearest',behavior:'instant'})})
 }
-async function send() { if (await thread.submit(reply.value ? 'reply' : 'add', text.value, reply.value)) { text.value = ''; reply.value = undefined } }
 async function remove(row: VutronComment) {
   if (await askAction({ title: t('mobile.comments.delete'), message: t('mobile.comments.deleteHint'), confirmLabel: t('mobile.comments.delete'), cancelLabel: t('mobile.management.cancel') }) === 'confirm')
     await thread.submit('delete', '', row)
@@ -69,8 +85,8 @@ onUnmounted(() => { observer?.disconnect() })
       <p v-if="!loading && !comments.length && !error && enabled" class="setting-note">{{ $t('mobile.comments.empty') }}</p>
       <article v-for="row in comments" :key="row.id" class="comment-row">
         <div class="comment-author"><b>{{ row.nickname }}</b><small>{{ date(row.time) }}</small></div>
-        <p class="comment-content">{{ row.content }}</p>
-        <blockquote v-for="quoted in visibleQuotes(row.replies, row)" :key="quoted.id">{{ quoted.nickname ? quoted.nickname + '：' : '' }}{{ quoted.content }}</blockquote>
+        <p class="comment-content"><CommentText :text="row.content" :duration="duration" :deleted="row.deleted" @jump="jumpTo" /></p>
+        <blockquote v-for="quoted in visibleQuotes(row.replies, row)" :key="quoted.id">{{ quoted.nickname ? quoted.nickname + '：' : '' }}<CommentText :text="quoted.content" :duration="duration" :deleted="row.deleted" @jump="jumpTo" /></blockquote>
         <div class="comment-actions">
           <button :disabled="busy || expired || row.deleted" :aria-pressed="row.liked" @click="thread.like(row)"><OriginalIcon :name="row.liked ? 'heartSolid' : 'heart'" />{{ row.likedCount || $t('mobile.comments.like') }}</button>
           <button :disabled="busy || expired || row.deleted" @click="replyTo(row)">{{ $t('mobile.comments.reply') }}</button>
@@ -78,7 +94,12 @@ onUnmounted(() => { observer?.disconnect() })
           <button v-if="row.userId === account && !row.deleted" :disabled="busy || expired" @click="remove(row)">{{ $t('mobile.comments.delete') }}</button>
         </div>
         <div v-if="floors[row.id]" :id="'comment-floor-' + row.id" class="comment-floor-region" :class="{ expanded: floors[row.id].expanded }" :inert="!floors[row.id].expanded" :aria-hidden="!floors[row.id].expanded"><div class="comment-floor-clip"><section class="comment-floor">
-          <article v-for="child in floors[row.id].rows" :key="child.id"><b>{{ child.nickname }}</b><p class="comment-content">{{ child.content }}</p><blockquote v-for="quoted in visibleQuotes(child.replies, row, child)" :key="quoted.id">{{ quoted.nickname ? quoted.nickname + '：' : '' }}{{ quoted.content }}</blockquote><div class="comment-actions"><button :disabled="busy || expired || child.deleted" :aria-pressed="child.liked" @click="thread.like(child)"><OriginalIcon :name="child.liked ? 'heartSolid' : 'heart'" />{{ child.likedCount || $t('mobile.comments.like') }}</button><button :disabled="busy || expired || child.deleted" @click="replyTo(child)">{{ $t('mobile.comments.reply') }}</button><button v-if="child.userId === account && !child.deleted" :disabled="busy || expired" @click="remove(child)">{{ $t('mobile.comments.delete') }}</button></div></article>
+          <article v-for="child in floors[row.id].rows" :key="child.id">
+            <b>{{ child.nickname }}</b>
+            <p class="comment-content"><CommentText :text="child.content" :duration="duration" :deleted="child.deleted" @jump="jumpTo" /></p>
+            <blockquote v-for="quoted in visibleQuotes(child.replies, row, child)" :key="quoted.id">{{ quoted.nickname ? quoted.nickname + '：' : '' }}<CommentText :text="quoted.content" :duration="duration" :deleted="child.deleted" @jump="jumpTo" /></blockquote>
+            <div class="comment-actions"><button :disabled="busy || expired || child.deleted" :aria-pressed="child.liked" @click="thread.like(child)"><OriginalIcon :name="child.liked ? 'heartSolid' : 'heart'" />{{ child.likedCount || $t('mobile.comments.like') }}</button><button :disabled="busy || expired || child.deleted" @click="replyTo(child)">{{ $t('mobile.comments.reply') }}</button><button v-if="child.userId === account && !child.deleted" :disabled="busy || expired" @click="remove(child)">{{ $t('mobile.comments.delete') }}</button></div>
+          </article>
           <p v-if="floors[row.id].loading" class="setting-note" role="status">{{ $t('mobile.comments.loading') }}</p>
           <p v-if="floors[row.id].error" class="inline-error">{{ floors[row.id].error }}</p>
           <button v-if="floors[row.id].more || floors[row.id].error" class="text-button" :disabled="floors[row.id].loading || expired" @click="thread.loadFloor(row)">{{ $t(floors[row.id].loading ? 'mobile.comments.loading' : 'mobile.comments.moreReplies') }}</button>
@@ -88,13 +109,9 @@ onUnmounted(() => { observer?.disconnect() })
       <p v-if="comments.length" class="comment-count" role="status">{{ $t('mobile.commentPerformance.shown', { count: comments.length, total }) }}<span v-if="comments.length >= MAX_AUTO_COMMENTS && more"> · {{ $t('mobile.commentPerformance.paused') }}</span></p>
       <div ref="sentinel" class="comment-more"><span v-if="loading">{{ $t('mobile.comments.loading') }}</span><button v-else-if="more && enabled && !expired" class="text-button" @click="thread.load()">{{ $t(comments.length >= MAX_AUTO_COMMENTS ? 'mobile.commentPerformance.continue' : 'mobile.comments.more') }}</button><span v-else-if="comments.length">{{ $t('mobile.comments.noMore') }}</span></div>
       <div class="comment-dock">
-      <ScrollReturn :target="sheet" :key="JSON.stringify([account, target.targetId, sort])" />
-      <form v-if="enabled" class="comment-composer" @submit.prevent="send">
-        <button v-if="reply" class="text-button reply-target" type="button" @click="reply = undefined">{{ $t('mobile.comments.replyTo', { name: reply.nickname }) }}</button>
-        <textarea ref="composer" v-model="text" rows="2" :placeholder="$t('mobile.comments.draft')" :aria-label="$t('mobile.comments.content')" :disabled="busy || expired"></textarea>
-        <div><small :class="{ 'inline-error': length > 140 }">{{ length }}/140</small><button class="secondary-button" :disabled="busy || expired || !text.trim() || length > 140">{{ $t(busy ? 'mobile.comments.sending' : reply ? 'mobile.comments.reply' : 'mobile.comments.send') }}</button></div>
-      </form>
-    </div>
+        <ScrollReturn :target="sheet" :key="JSON.stringify([account, target.targetId, sort])" />
+        <CommentComposer ref="composer" :enabled="enabled" :busy="busy" :expired="expired" :submit="thread.submit" />
+      </div>
     </section>
   </div>
 </template>
@@ -124,14 +141,9 @@ button:disabled { opacity: .45; }
 html[data-motion='reduced'] .comment-floor-region { transition: none; }
 .comment-count { color: var(--muted); font-size: calc(12px * var(--ui-font-scale, 1)); line-height: 1.5; font-variant-numeric: tabular-nums; }
 .comment-content { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; line-height: 1.65; font-size: calc(14px * var(--ui-font-scale, 1)); margin: 8px 0; }
-blockquote { margin: 8px 0; padding: 9px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-card); white-space: pre-wrap; overflow-wrap: anywhere; font-size: calc(12px * var(--ui-font-scale, 1)); color: var(--muted); }
+blockquote { margin: 8px 0; padding: 9px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-card); white-space: pre-wrap; overflow-wrap: anywhere; font-size: calc(12px * var(--ui-font-scale, 1)); line-height: 1.65; color: var(--muted); user-select: text; }
 .comment-actions { font-size: calc(12px * var(--ui-font-scale, 1)); color: var(--muted); }
 .comment-floor { border: 1px solid var(--line); background: var(--surface-card); border-radius: 14px; padding: 10px 12px; margin-top: 8px; }
 .comment-floor article + article { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
 .comment-more { min-height: 44px; display: grid; place-items: center; font-size: calc(12px * var(--ui-font-scale, 1)); color: var(--muted); }
-.comment-composer { background: var(--color-body-bg); padding-top: 10px; border-top: 1px solid var(--line); }
-textarea { box-sizing: border-box; width: 100%; resize: vertical; max-height: 150px; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--surface-card); color: inherit; font: inherit; font-size: calc(14px * var(--ui-font-scale, 1)); user-select: text; transition: border-color var(--motion-feedback, 140ms) ease; }
-textarea:focus { outline: none; border-color: var(--accent); }
-.comment-composer > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; }
-.reply-target { margin-bottom: 6px; max-width: 100%; overflow-wrap: anywhere; }
 </style>

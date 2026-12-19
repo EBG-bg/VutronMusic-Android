@@ -9,6 +9,9 @@
     "duration": "Duration",
     "placeholder": "Track, artist or video",
     "videoPlaceholder": "Video title or creator",
+    "offlinePlaceholder": "Search tracks, artists or albums on this device",
+    "noSources": "No search sources available",
+    "suggestions": "Search suggestions",
     "parts": "Parts",
     "partsFor": "Show parts for {name}",
     "unavailable": "Playback unavailable"
@@ -179,7 +182,9 @@
     "blue": "Blue",
     "purple": "Purple",
     "orange": "Orange",
-    "cyan": "Cyan"
+    "cyan": "Cyan",
+    "seamlessScrub": "Seamless swipe",
+    "seamlessScrubHint": "Drag left or right along the bottom bar to move pages with your finger."
   },
   "colorUi": {
     "title": "Lyric colors and background",
@@ -263,7 +268,7 @@
     "saveError": "Playback settings were not saved. Retry; your edits are retained."
   },
   "playlistCache": {
-    "removeHint": "Remove “{name}” from the offline library? Its online playlist and cached audio stay.",
+    "removeHint": "Remove “{name}” from the offline library and clear unused cached artwork? Shared artwork, audio, lyrics and the original playlist will stay.",
     "pluginSave": "Save playlist",
     "pluginHint": "Saves the track list and covers; only tracks marked as cached can play offline.",
     "audioMissing": "Audio not cached",
@@ -308,7 +313,7 @@
     "startTimer": "Start timer",
     "cancelTimer": "Cancel timer",
     "overlaySubtitle": "Floating lyrics with word highlighting and synchronized translations",
-    "overlayAndLiveSubtitle": "Enable floating and live lyrics separately",
+    "overlayAndLiveSubtitle": "Floating and live lyrics share one notification",
     "showOverlay": "Show floating lyrics",
     "overlayPermission": "Needs the “Display over other apps” permission in Android settings on first use.",
     "hideOverlay": "Hide for 30 seconds",
@@ -317,7 +322,8 @@
     "estimateLyrics": "Estimate word timing when original timing is unavailable",
     "estimateHint": "For standard lyrics without per-word timestamps, estimates timing across each line (pauses or held notes may drift; original word-timed lyrics always win). Applies to both in-app and floating lyrics.",
     "liveLyricsChip": "Live lyrics chip",
-    "liveLyricsChipHint": "Allow notifications in system settings. Android may show lyrics in a regular notification instead of a status bar chip.",
+    "liveLyricsChipHint": "Allow notifications in Android settings. Without a status bar chip, lyrics appear in a regular notification.",
+    "hideLyricsHint": "Hide or restore active floating and live lyrics without changing either switch.",
     "lyricColors": "Lyric colors and background",
     "lyricColorsHint": "Expand to adjust colors and opacity",
     "fontSize": "Lyric size",
@@ -339,6 +345,7 @@
   },
   "comments": {
     "title": "Track comments",
+    "jumpTo": "Jump to {time}",
     "recommended": "Recommended",
     "hot": "Popular",
     "latest": "Latest",
@@ -408,7 +415,7 @@
     "cacheHint": "Saved playlist records and audio; only tracks with complete audio caches can play offline.",
     "playlistSummary": "{count} track records · Cached playlist",
     "deletePlaylist": "Remove offline playlist",
-    "deleteHint": "Remove “{name}” from the offline list? Cached audio, artwork, lyrics and your cloud playlist stay intact, and current playback keeps going.",
+    "deleteHint": "Remove “{name}” from the offline library and clear unused cached artwork? Shared artwork, audio, lyrics and your cloud playlist will stay. Playback will continue.",
     "deleted": "Offline playlist removed; audio cache and online playlist retained",
     "onlinePlaylists": "Online playlists",
     "snapshotSystem": "No internet connection · Showing offline snapshot",
@@ -652,7 +659,8 @@
   },
   "library": {
     "sidebar": "Music sidebar",
-    "openSidebar": "Open local music sidebar",
+    "openSidebar": "Open music sidebar",
+    "sidebarManage": "Manage music",
     "closeSidebar": "Close sidebar",
     "netease": "NetEase playlists",
     "chooseFolder": "Choose folder",
@@ -1118,7 +1126,7 @@
     "playNext": "Play next",
     "appendQueue": "Append to queue",
     "retry": "Retry",
-    "quickSubtitle": "Podcasts & shows",
+    "quickSubtitle": "Browse shows",
     "backToList": "All radio shows",
     "playFirst": "Play episodes",
     "playNow": "Play now",

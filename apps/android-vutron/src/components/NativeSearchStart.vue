@@ -11,7 +11,6 @@ const props = defineProps<{ category: VutronSearchCategory }>()
 const emit = defineEmits<{ submit: [] }>()
 const store = useAndroidShellStore()
 const preview = inject(navigationPreviewKey, false)
-const keywords = computed(() => store.searchKeywords)
 const suggestions = computed(() => {
   if (!store.onlineAvailable) return []
   const { artists, playlists, albums, dailyTracks } = store.homeData
@@ -19,10 +18,6 @@ const suggestions = computed(() => {
     : props.category === 'artists' ? artists : dailyTracks
   const list = seeds.length ? seeds : artists.length ? artists : playlists
   return list.slice(0, 6)
-})
-const recent = computed(() => {
-  const query = keywords.value.trim().normalize('NFKC').toLowerCase()
-  return store.recentSearches.filter(term => term.normalize('NFKC').toLowerCase().includes(query))
 })
 function searchFor(term: string) {
   if (preview) return
@@ -32,19 +27,16 @@ function searchFor(term: string) {
 </script>
 
 <template>
-  <div class="search-start">
-    <button v-if="keywords.trim()" class="search-term" type="button" @click="searchFor(keywords)">
-      <OriginalIcon name="search" /><span>{{ $t('mobile.mobile150.searchTerm', { term: keywords.trim() }) }}</span>
-    </button>
-    <section v-if="recent.length">
+  <div v-if="!store.searchKeywords.trim()" class="search-start">
+    <section v-if="store.recentSearches.length">
       <header><h3>{{ $t('mobile.mobile150.recentSearch') }}</h3>
-        <button v-if="!keywords.trim()" type="button" class="text-button" :disabled="preview" @click="store.recentSearches = []">{{ $t('mobile.mobile150.clear') }}</button>
+        <button type="button" class="text-button" :disabled="preview" @click="store.recentSearches = []">{{ $t('mobile.mobile150.clear') }}</button>
       </header>
       <div class="search-recent">
-        <button v-for="term in recent" :key="term" type="button" @click="searchFor(term)">{{ term }}</button>
+        <button v-for="term in store.recentSearches" :key="term" type="button" @click="searchFor(term)">{{ term }}</button>
       </div>
     </section>
-    <section v-if="!keywords.trim() && suggestions.length">
+    <section v-if="suggestions.length">
       <header><h3>{{ $t('mobile.mobile150.trySearching') }}</h3></header>
       <div class="search-suggestions">
         <button v-for="item in suggestions" :key="item.id" type="button" @click="searchFor(item.name)">
@@ -77,7 +69,7 @@ function searchFor(term: string) {
   overflow: hidden;
 }
 .search-suggestions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 2px 18px; }
-.search-term, .search-suggestions button {
+.search-suggestions button {
   display: flex;
   gap: 12px;
   width: 100%;
@@ -94,7 +86,7 @@ function searchFor(term: string) {
 .search-start .original-icon { font-size: 17px; color: var(--muted); }
 .search-suggestions .search-arrow { font-size: 15px; margin-left: auto; }
 .search-suggestions img { width: 44px; height: 44px; border-radius: 10px; object-fit: cover; }
-.search-suggestions span:not(.original-icon), .search-term span:not(.original-icon) {
+.search-suggestions span:not(.original-icon) {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;

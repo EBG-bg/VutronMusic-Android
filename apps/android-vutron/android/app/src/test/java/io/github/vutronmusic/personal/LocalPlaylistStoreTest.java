@@ -9,7 +9,11 @@ import org.junit.rules.TemporaryFolder;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileFilter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -53,7 +57,76 @@ public class LocalPlaylistStoreTest {
         JSONObject reloaded = LocalPlaylistStore.list(root).getJSONObject(0);
         assertEquals(imported.getString("id"), reloaded.getString("id"));
         assertEquals(row.getLong("id"), reloaded.getJSONArray("localTracks").getJSONObject(0).getLong("id"));
+        assertEquals(row.getLong("id"), LocalPlaylistStore.tracks(root, imported.getString("id")).getJSONObject(0).getLong("id"));
         assertEquals(1, LocalPlaylistStore.tracks(root).length());
+    }
+
+    @Test public void readsOnlyTheExactVisibleBundleIncludingLegacyNames() throws Exception {
+        File root = temporary.newFolder("legacy");
+        File visible = temporary.newFolder("legacy", "旧歌单 1");
+        File hidden = temporary.newFolder("legacy", ".importing-1");
+        File broken = temporary.newFolder("legacy", "broken");
+        JSONObject manifest = new JSONObject().put("tracks", new JSONArray().put(
+                new JSONObject().put("onlineOnly", true).put("neteaseId", 42)));
+        LibraryFiles.writeJson(new File(visible, "manifest.json"), manifest);
+        LibraryFiles.writeJson(new File(hidden, "manifest.json"), manifest);
+        Files.write(new File(broken, "manifest.json").toPath(), "invalid".getBytes(StandardCharsets.UTF_8));
+        File noListing = new File(root.getPath()) {
+            @Override public File[] listFiles(FileFilter filter) { throw new AssertionError("Read an unrelated bundle"); }
+        };
+        JSONArray tracks = LocalPlaylistStore.tracks(noListing, "bundle:旧歌单 1");
+        assertEquals(1, tracks.length());
+        assertEquals(42, tracks.getJSONObject(0).getLong("id"));
+        assertEquals("bundle:旧歌单 1", tracks.getJSONObject(0).getString("localPlaylistId"));
+        for (String id : new String[]{null, "旧歌单 1", "restored:旧歌单 1", "bundle:", "bundle:missing",
+                "bundle:broken", "bundle:.importing-1", "bundle:../legacy/旧歌单 1", "bundle:旧歌单 1/",
+                "bundle:旧歌单 1\\..\\旧歌单 1", "bundle:旧歌单 1\0"}) {
+            assertNull(id, LocalPlaylistStore.tracks(noListing, id));
+        }
+        assertEquals(1, LocalPlaylistStore.summaries(root).length());
+        assertTrue(new File(broken, "manifest.json").isFile());
+    }
+
+    @Test public void summaryCountsTheSamePlayableEntriesAsDetailsAndRetainsEmptyBundles() throws Exception {
+        File root = temporary.newFolder("summaries");
+        File music = temporary.newFolder("summaries", "b");
+        File empty = temporary.newFolder("summaries", "a");
+        File audio = new File(music, "song.mp3");
+        Files.write(audio.toPath(), new byte[]{1});
+        Files.write(new File(root, "outside.mp3").toPath(), new byte[]{2});
+        JSONArray rows = new JSONArray().put(JSONObject.NULL).put("invalid")
+                .put(new JSONObject().put("fileName", "song.mp3"))
+                .put(new JSONObject().put("file", "song.mp3"))
+                .put(new JSONObject().put("fileName", "../outside.mp3"))
+                .put(new JSONObject().put("fileName", "missing.mp3").put("onlineOnly", true).put("neteaseId", 6))
+                .put(new JSONObject().put("onlineOnly", true).put("neteaseId", 0))
+                .put(new JSONObject().put("onlineOnly", true).put("neteaseId", 7));
+        LibraryFiles.writeJson(new File(music, "manifest.json"), new JSONObject()
+                .put("name", "Original").put("description", "Imported").put("createTime", 123L)
+                .put("tracks", rows).put("trackCount", 100).put("localTracks", rows));
+        LibraryFiles.writeJson(new File(empty, "manifest.json"), new JSONObject().put("tracks", new JSONArray()));
+        JSONArray summaries = LocalPlaylistStore.summaries(root);
+        assertEquals(2, summaries.length());
+        JSONObject first = summaries.getJSONObject(0), second = summaries.getJSONObject(1);
+        assertEquals("bundle:a", first.getString("id"));
+        assertEquals("桌面本地歌单", first.getString("name"));
+        assertEquals("", first.getString("description"));
+        assertEquals(0, first.getLong("createTime"));
+        assertEquals(0, first.getInt("trackCount"));
+        assertEquals(0, LocalPlaylistStore.tracks(root, "bundle:a").length());
+        Set<String> fields = new HashSet<>();
+        second.keys().forEachRemaining(fields::add);
+        assertEquals(Set.of("id", "name", "description", "createTime", "trackCount", "isLocalBundle"), fields);
+        assertEquals("bundle:b", second.getString("id"));
+        assertEquals("Original", second.getString("name"));
+        assertEquals("Imported", second.getString("description"));
+        assertEquals(123L, second.getLong("createTime"));
+        assertTrue(second.getBoolean("isLocalBundle"));
+        assertEquals(3, second.getInt("trackCount"));
+        assertEquals(3, LocalPlaylistStore.tracks(root, "bundle:b").length());
+        Files.delete(audio.toPath());
+        assertEquals(1, LocalPlaylistStore.summaries(root).getJSONObject(1).getInt("trackCount"));
+        assertEquals(1, LocalPlaylistStore.tracks(root, "bundle:b").length());
     }
 
     @Test public void acceptsOriginalFileAliasAndExplicitRemoteIdentity() throws Exception {

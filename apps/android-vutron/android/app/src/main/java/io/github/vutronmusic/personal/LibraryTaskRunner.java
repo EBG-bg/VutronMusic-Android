@@ -16,6 +16,7 @@ final class LibraryTaskRunner {
         volatile boolean cancelled, committing;
         volatile Thread thread;
         volatile int done, total;
+        final java.util.Set<String> removedPlaylists = java.util.concurrent.ConcurrentHashMap.newKeySet();
         final Consumer<JSObject> changed;
         Task(String kind, Consumer<JSObject> changed) { this.kind = kind; this.changed = changed; }
         JSObject state() { return new JSObject().put("kind", kind).put("running", true).put("cancelled", cancelled).put("cancellable", !committing).put("done", done).put("total", total); }
@@ -41,6 +42,14 @@ final class LibraryTaskRunner {
         });
     }
     synchronized JSObject state() { return active == null ? new JSObject().put("running", false).put("kind", "").put("done", 0).put("total", 0) : active.state(); }
+    /** A removal supersedes only an overlapping save of that playlist. A new task may restore it explicitly. */
+    synchronized void playlistRemoved(String key) {
+        if (active != null && "cachePlaylists".equals(active.kind)) active.removedPlaylists.add(key);
+    }
+    static void requirePlaylist(String key) throws java.io.IOException {
+        Task task = CURRENT.get();
+        if (task != null && task.removedPlaylists.contains(key)) throw new java.io.IOException("该离线歌单已移除，请重新保存");
+    }
     synchronized void cancel() {
         if (active == null) return;
         synchronized (active) {

@@ -36,8 +36,8 @@ final class LocalTrackStore {
         catch (JSONException e) { return new JSONArray(); }
     }
 
-    static synchronized void saveFolderIndex(Context context, JSONArray songs) {
-        saveFolderIndex(context,songs,new java.util.HashSet<>(context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
+    static synchronized JSONArray saveFolderIndex(Context context, JSONArray songs) {
+        return saveFolderIndex(context,songs,new java.util.HashSet<>(context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
                 .getStringSet("folder_scan_failed_ids",java.util.Collections.emptySet())));
     }
     static synchronized void saveScan(Context context,FolderScanResult scan) {
@@ -47,7 +47,7 @@ final class LocalTrackStore {
         for(int i=0;i<scan.warnings.length();i++) failed.add(scan.warnings.optJSONObject(i).optString("folderId"));
         saveFolderIndex(context,scan.merge(loadFolderIndex(context)),failed);
     }
-    private static void saveFolderIndex(Context context, JSONArray songs,java.util.Set<String> failed) {
+    private static JSONArray saveFolderIndex(Context context, JSONArray songs,java.util.Set<String> failed) {
         LibraryTaskRunner.checkCancelled();
         boolean complete=failed.isEmpty();
         JSONArray filtered = filterExcluded(songs, exclusions(context));
@@ -57,6 +57,7 @@ final class LocalTrackStore {
                 .putBoolean("folder_scan_incomplete",!complete).putLong("folder_scan_retry_after",complete?0:System.currentTimeMillis()+300000)
                 .putStringSet("folder_scan_failed_ids",failed)
                 .commit()) throw new IllegalStateException("本地索引保存失败");
+        return filtered;
     }
 
     /** A CUE track shares its file URI with all other tracks on that disc. */

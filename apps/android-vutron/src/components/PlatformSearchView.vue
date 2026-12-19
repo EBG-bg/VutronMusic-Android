@@ -2,7 +2,7 @@
 import { computed, inject } from 'vue'
 import type { PlatformSearch, PlatformSearchRow } from '../composables/platformSearch'
 import { navigationPreviewKey } from '../composables/navigationPreview'
-import OriginalIcon from './OriginalIcon.vue'
+import SearchInput from './SearchInput.vue'
 import WindowedTrackList from './WindowedTrackList.vue'
 import PlatformSearchResult from './PlatformSearchResult.vue'
 
@@ -18,13 +18,11 @@ const resultKey = (row: PlatformSearchRow) => row.key
 </script>
 
 <template>
-  <div class="platform-search-view" :inert="preview">
-    <form class="remote-search-box" @submit.prevent="!preview && search.submit()">
-      <span><OriginalIcon name="search" /></span>
-      <input v-model="keywords" type="search" enterkeyhint="search" autocomplete="off" :aria-label="$t('mobile.shellUi.searchMusic')"
-        :placeholder="$t(search.single?.pluginId === 'bilibili' ? 'mobile.searchPlatforms.videoPlaceholder' : 'mobile.searchPlatforms.placeholder')" />
-      <button type="submit" :disabled="busy || !keywords.trim()">{{ $t('nav.search') }}</button>
-    </form>
+  <div v-if="search.offline || search.selected.length" class="platform-search-view" :inert="preview">
+    <SearchInput v-model="keywords" :scope-key="search.scopeKey" :netease="search.selected.includes('netease')"
+      :offline="search.offline" :items="search.rows" :busy="busy" @submit="search.submit()"
+      :placeholder="$t(search.offline ? 'mobile.searchPlatforms.offlinePlaceholder'
+        : search.single?.pluginId === 'bilibili' ? 'mobile.searchPlatforms.videoPlaceholder' : 'mobile.searchPlatforms.placeholder')" />
     <slot name="extra" />
     <div v-if="search.submitted" class="search-result-heading" role="status">
       <b>“{{ search.submitted }}”</b>
@@ -72,8 +70,6 @@ const resultKey = (row: PlatformSearchRow) => row.key
   box-shadow: none;
 }
 .platform-search-view .load-more-button:is(:focus-visible, :active, [data-original-feedback]) { background: var(--accent-soft); }
-.remote-search-box button { color: var(--on-accent); }
-.remote-search-box button:disabled { opacity: 1; background: transparent; color: var(--muted); }
 .platform-status, .platform-error { margin: 8px 0; color: var(--muted); font-size: .8125rem; line-height: 1.5; overflow-wrap: anywhere; }
 .platform-status { text-align: center; }
 .platform-error { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 12px; border-radius: var(--radius-control); background: var(--surface); }

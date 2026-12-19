@@ -15,6 +15,7 @@ The original [LICENSE](LICENSE) is preserved verbatim. Individual third-party co
 | Capacitor core and Android | 7.6.9 | MIT, Drifty Co., `legal/licenses/frontend/` |
 | Capacitor App plugin | 7.1.2 | MIT, Ionic, `legal/licenses/frontend/` |
 | ZXing Core (QR code generation) | 3.5.3 | Apache-2.0, `legal/licenses/ZXing-*`; repository notice may describe modules not present in the APK |
+| OkHttp and Okio (anonymous suggestions and connectivity checks) | OkHttp 4.12.0, Okio 3.6.0 | Apache-2.0, Square, Inc. OkHttp's [Public Suffix List](https://publicsuffix.org/list/public_suffix_list.dat) data is covered by MPL-2.0. See `legal/licenses/MPL-2.0.txt` and the retained OkHttp notice in `legal/licenses/maven/`. |
 | Java Native Access, including native dispatch | 5.17.0 | Apache-2.0 option of `Apache-2.0 OR LGPL-2.1-or-later`; `legal/licenses/native-runtime/JNA-*` |
 | Java API / NIO backports | desugar_jdk_libs_nio 2.1.5 | GPL v2 with the Classpath Exception and retained per-file terms; `legal/licenses/java-compat/`; source and build materials in `vendor/java-compat/` |
 | AndroidX / Kotlin standard library / coroutines / Cordova / small Android transitives | Exact resolved coordinates in `legal/gradle-runtime-dependencies.txt` | Apache-2.0; retained artifact notices under `legal/licenses/maven/`, plus Kotlin/Cordova notice files |

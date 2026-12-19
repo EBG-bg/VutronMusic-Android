@@ -144,7 +144,40 @@ final class PluginPlaylistCache {
     }
 
     static void remove(Context context, String key) throws Exception {
-        remove(root(context), key, currentOwners(context));
+        PlaylistArtwork artwork = new PlaylistArtwork();
+        File directory = root(context);
+        Map<String, Owner> owners = currentOwners(context);
+        synchronized (LOCK) {
+            try {
+                Snapshot removed = read(directory, key, owners);
+                artwork.pluginImage(removed.header, true);
+                for (int i = 0; i < removed.rows.length(); i++) {
+                    JSONObject row = removed.rows.getJSONObject(i);
+                    if (visible(row, owners)) artwork.pluginImage(row, true);
+                }
+            } catch (Exception unreadable) {
+                // A valid owned header is sufficient to remove a broken snapshot, never to reclaim its images.
+                remove(directory, key, owners);
+                PlaylistArtwork.keepUncertainImages(unreadable);
+                return;
+            }
+            remove(directory, key, owners);
+            if (artwork.empty()) return;
+            try {
+                File[] remaining = directory.listFiles(file -> file.getName().endsWith(".snapshot"));
+                if (remaining == null) throw new IOException("Cannot inspect remaining plugin playlist snapshots");
+                for (File file : remaining) {
+                    // Hidden accounts and disabled plugins may still rely on a shared cached image.
+                    try (InputStream input = open(file)) {
+                        Snapshot kept = readSnapshot(input, readHeader(input, file.getName().substring(0, 64)));
+                        artwork.pluginImage(kept.header, false);
+                        for (int i = 0; i < kept.rows.length(); i++) artwork.pluginImage(kept.rows.getJSONObject(i), false);
+                    }
+                    if (artwork.empty()) return;
+                }
+                artwork.release(context);
+            } catch (Exception unreadable) { PlaylistArtwork.keepUncertainImages(unreadable); }
+        }
     }
 
     static void remove(File directory, String key, Map<String, Owner> owners) throws Exception {
