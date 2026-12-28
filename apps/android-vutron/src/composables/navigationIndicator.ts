@@ -1,4 +1,4 @@
-import { computed, nextTick, onBeforeUnmount, shallowRef, watch, type Ref } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, shallowRef, watch, type Ref } from 'vue'
 
 /** Measure on layout changes, then interpolate cached button geometry during a drag. */
 export function useNavigationIndicator(root: Readonly<Ref<HTMLElement | undefined>>, position: Readonly<Ref<number>>, count: Readonly<Ref<number>>) {
@@ -6,7 +6,9 @@ export function useNavigationIndicator(root: Readonly<Ref<HTMLElement | undefine
   let observer: ResizeObserver | undefined
   let disposed = false
   function measure() {
-    geometry.value = [...root.value?.querySelectorAll<HTMLElement>(':scope > button') ?? []]
+    // A parked preview has zero-sized buttons. Keep the last real geometry.
+    if (!root.value?.isConnected || !root.value.clientWidth) return
+    geometry.value = [...root.value.querySelectorAll<HTMLElement>(':scope > button')]
       .map(button => ({ x: button.offsetLeft, y: button.offsetTop, width: button.offsetWidth, height: button.offsetHeight }))
   }
   // A large font can turn a tab strip into a scroller. Move only the strip,
@@ -41,6 +43,7 @@ export function useNavigationIndicator(root: Readonly<Ref<HTMLElement | undefine
     const lerp = (key: keyof typeof before) => before[key] + (after[key] - before[key]) * part
     return { width: `${lerp('width')}px`, height: `${lerp('height')}px`, transform: `translate3d(${lerp('x')}px,${lerp('y')}px,0)` }
   })
+  onActivated(measure)
   onBeforeUnmount(() => { disposed = true; observer?.disconnect() })
   return style
 }

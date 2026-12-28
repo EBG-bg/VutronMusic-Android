@@ -1,11 +1,12 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch, type CSSProperties, type ObjectDirective, type Ref } from 'vue'
 
 /** Move only the mounted surface on each drag frame. Leave transitions own the outgoing element. */
-export function bindSwipeStyle(read: () => CSSProperties): ObjectDirective<HTMLElement> {
+export function bindSwipeStyle(read: () => CSSProperties, active?: (element: HTMLElement) => boolean): ObjectDirective<HTMLElement> {
   const stops = new WeakMap<HTMLElement, () => void>()
   return {
     beforeMount(element) {
-      stops.set(element, watch(read, (next, previous) => {
+      stops.set(element, watch(() => !active || active(element) ? read() : undefined, (next, previous) => {
+        if (!next) return
         for (const name in previous) if (!(name in next)) element.style.removeProperty(name)
         for (const [name, value] of Object.entries(next)) {
           if (value !== previous?.[name as keyof CSSProperties]) element.style.setProperty(name, value)

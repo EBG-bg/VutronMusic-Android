@@ -172,9 +172,9 @@ async function checkSeamlessFooter(page, touch, out, go, libraryElements) {
       'A completed seamless scrub leaves no stale transition surfaces')
   }
   async function backToHome() {
-    // The search fixture can restore a deep scroll position, with the header off screen.
-    const back = await point(page, '.header-back', .5)
-    await page.touchscreen.tap(back.x, back.y)
+    // A restored search may start below the header. Hit the actual button
+    // once it is on screen and stable, even if a scroll offset changes.
+    await page.locator('.header-back').tap()
     await atRest(0)
     assert.equal(await page.evaluate(() => window.featureHarness.store.canNavigateBack), false, 'One continuous drag adds one history entry')
   }
@@ -199,9 +199,15 @@ async function checkSeamlessFooter(page, touch, out, go, libraryElements) {
   await held(.3, 'home-held')
   const library = page.locator('.page-frame > [data-peek-tab="library"]')
   const preview = await paneGeometry(library, libraryElements)
+  const firstLibrary = await library.locator('.library-pane').elementHandle()
   const live = page.locator('.page-frame > [data-slide-active]')
   await held(.6, 'library-held')
   assertPaneHandoff(preview, await paneGeometry(live, libraryElements))
+  await held(.32)
+  assert.ok(await library.locator('.library-pane').evaluate((node, first) => node === first, firstLibrary),
+    'Reversing across the same seam reuses the existing library preview')
+  await firstLibrary.dispose()
+  await held(.6)
   await held(.8, 'library-edge')
   await held(1.3)
   const leaving = await paneGeometry(live, libraryElements)
@@ -250,6 +256,43 @@ async function checkSeamlessFooter(page, touch, out, go, libraryElements) {
   await finishProbe()
   await page.evaluate(() => import('/src/platform/motion.ts').then(module => { module.motionPreference.value = 'full' }))
   await page.setViewportSize(viewport)
+  await settle(page, 'library')
+
+  // Crossing a seam and reversing must keep a scrolled library in view.
+  await page.evaluate(() => {
+    const store = window.featureHarness.store
+    window.savedPlaylists = store.playlists
+    store.playlists = Array.from({ length: 96 }, (_, i) => ({ id: 4600 + i, name: 'Deep playlist ' + i, trackCount: 2 }))
+  })
+  const visibleRow = node => {
+    const items = [...node.querySelectorAll('.playlist-item')]
+    const first = items.find(item => item.getBoundingClientRect().bottom > 0)
+    return { key: first?.dataset.playlistKey, top: first?.getBoundingClientRect().top, count: items.length }
+  }
+  await live.locator('.playlist-item').nth(54).evaluate(item =>
+    window.scrollTo({ top: window.scrollY + item.getBoundingClientRect().top + 10, behavior: 'instant' }))
+  await settle(page, 'library')
+  const deep = await live.evaluate(visibleRow)
+  assert.ok(deep.key && deep.count > 54 && deep.top < 0)
+  const assertDeep = async node => {
+    const current = await node.evaluate(visibleRow)
+    assert.equal(current.key, deep.key, 'Deep preview shows the same first card')
+    assert.ok(current.count <= 24 && Math.abs(current.top - deep.top) < 2, JSON.stringify({ deep, current }))
+  }
+  await go('home')
+  await probeFooter(page); await begin(0); await held(.33)
+  await assertDeep(library)
+  await held(.7); await assertDeep(live)
+  await held(.3); await assertDeep(library)
+  await held(.7); await touch.end(); await atRest(1)
+  await finishProbe()
+  assert.deepEqual(await live.evaluate(visibleRow), deep, 'Release restores the full list and scroll position')
+  assert.ok(await live.evaluate(node => !node.inert))
+  await page.evaluate(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' })
+    window.featureHarness.store.playlists = window.savedPlaylists
+    delete window.savedPlaylists
+  })
 }
 async function run(page, session, out) {
   const touch = touchDriver(page, session), results = []

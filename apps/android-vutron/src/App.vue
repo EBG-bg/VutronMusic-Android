@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { buildInfo } from './platform/buildInfo'
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, toRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowReactive, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core'
@@ -41,6 +41,7 @@ import { createPageTransition } from './composables/pageTransition'
 import { bindSwipeStyle, finishNavigationSwipeEnter, useMainNavigationSwipe } from './composables/mainNavigationSwipe'
 import NavigationPreview from './components/NavigationPreview.vue'
 import NavigationPeek from './components/NavigationPeek.vue'
+import PrimaryNavigationDeck from './components/PrimaryNavigationDeck.vue'
 import NativeHomeView from './components/NativeHomeView.vue'
 import LibraryHeader from './components/LibraryHeader.vue'
 import LibraryPane from './components/LibraryPane.vue'
@@ -140,7 +141,7 @@ const mainNavigationTab = computed(() => store.activeTab === 'about' ? 'settings
 const navIndex = computed(() => mainTabs.value.indexOf(mainNavigationTab.value as never))
 const bottomNavigation = ref<HTMLElement>()
 const pageFrame = ref<HTMLElement>()
-const homeShelfPositions: HomeShelfPositions = new Map()
+const homeShelfPositions = shallowReactive<HomeShelfPositions>(new Map())
 watch(() => store.profile?.userId, () => homeShelfPositions.clear(), { flush: 'sync' })
 const transitionHeight = ref<number>()
 const trackMenuSurface = ref<{ handleBack(): boolean }>()
@@ -425,8 +426,6 @@ const navIndicatorStyle = useNavigationIndicator(bottomNavigation,
   computed(() => navigationScrub.dragging.value ? navIndex.value : primarySwipe.position.value ?? navIndex.value),
   computed(() => mainTabs.value.length))
 const vNavPosition = bindSwipeStyle(() => navigationScrub.indicatorStyle.value ?? navIndicatorStyle.value)
-const vPagePosition = bindSwipeStyle(() => primarySwipe.style.value)
-const vPeekPosition = bindSwipeStyle(() => primarySwipe.peekStyle.value)
 // A short directional hold is enough to warm one real search page, but a
 // jitter across the center should not send requests for both directions.
 watch([() => navigationSwipe.neighbor.value, swipeContext], ([category, context], _, onCleanup) => {
@@ -1175,21 +1174,25 @@ function previewSeek(event: Event) {
         </LibrarySidebarPanel>
       </Teleport>
       <div ref="pageFrame" class="page-frame swipe-deck" :style="{ minHeight: transitionHeight === undefined ? undefined : transitionHeight + 'px' }" @pointerdown="startContentPointer" @touchstart.passive="startContentSwipe" @touchmove="moveContentSwipe" @touchend="endContentSwipe" @touchcancel="cancelContentSwipe" @click.capture="clickContentSwipe" @dragstart.capture="dragContentSwipe">
-      <Transition name="swipe-peek" :css="!reducedMotion && !primarySwipe.scrubbing.value" @before-leave="primarySwipe.hideCommittedPeek">
-        <NavigationPeek v-if="primarySwipe.neighbor.value" v-peek-position :data-peek-tab="primarySwipe.neighbor.value">
-          <MusicSourceSwitcher v-if="pageSourceSwitcher && !musicSources.selected.value && primarySwipe.neighbor.value === 'home'" v-bind="pageSourceSwitcher" />
-          <NativeHomeView v-if="!musicSources.selected.value && primarySwipe.neighbor.value === 'home'" :hero-index="heroIndex" :shelf-positions="homeShelfPositions" :mixed-supported="mixedSupported" :bilibili-available="bilibiliPluginAvailable" :bilibili-enabled="bilibiliEnabled" />
-          <template v-else-if="!musicSources.selected.value && primarySwipe.neighbor.value === 'library'">
+      <PrimaryNavigationDeck :scope="JSON.stringify([store.profile?.userId, musicSources.selectionKey.value, store.localOnly, platformSearch.scopeKey])"
+        :enabled="seamlessNavigationScrub && store.hasAccess && !store.loginVisible && !musicSources.selected.value"
+        :current="store.activeTab" :tabs="mainTabs" :swipe="primarySwipe" :transition-name="transitionName"
+        :stage-key="sourcePage ? store.activeTab : pageKey" :page-key="pageKey" @before-leave="preserveTransitionSpace"
+        @before-enter="pageTransition.enter" @enter="preparePageEnter" @after-enter="finishPageTransition">
+        <template #preview="{ tab }">
+          <MusicSourceSwitcher v-if="pageSourceSwitcher && !musicSources.selected.value && tab === 'home'" v-bind="pageSourceSwitcher" />
+          <NativeHomeView v-if="!musicSources.selected.value && tab === 'home'" :hero-index="heroIndex" :shelf-positions="homeShelfPositions" :mixed-supported="mixedSupported" :bilibili-available="bilibiliPluginAvailable" :bilibili-enabled="bilibiliEnabled" />
+          <template v-else-if="!musicSources.selected.value && tab === 'library'">
             <MusicSourceSwitcher v-if="sourceSwitcher" v-bind="sourceSwitcher" />
             <section class="page library-page">
               <LibraryHeader :library-mode="peekLibraryMode" :mixed-supported="mixedSupported" :manage-sources="!sourceSwitcher" />
               <LibraryPane :library-mode="peekLibraryMode" :query="query" :filter="libraryQuery" :local-batch-actions="localBatchActions" :cache-batch-actions="cacheBatchActions" />
             </section>
           </template>
-          <NativeSearchPreview v-else-if="nativeSearch && primarySwipe.neighbor.value === 'search'" :preview-category="peekSearchCategory" :items="store.searchCategory === 'tracks' ? visibleSearchTracks : visibleSearchResults" :more-results="moreSearchResults">
+          <NativeSearchPreview v-else-if="nativeSearch && tab === 'search'" :preview-category="peekSearchCategory" :items="store.searchCategory === 'tracks' ? visibleSearchTracks : visibleSearchResults" :more-results="moreSearchResults">
             <SearchPlatforms :search="platformSearch" />
           </NativeSearchPreview>
-          <section v-else-if="primarySwipe.neighbor.value === 'search' && platformSearch.aggregate" class="page search-page">
+          <section v-else-if="tab === 'search' && platformSearch.aggregate" class="page search-page">
             <div class="section-heading"><div><h2>{{ $t('mobile.shellUi.searchMusic') }}</h2></div></div>
             <SearchPlatforms :search="platformSearch" />
             <PlatformSearchView :search="platformSearch">
@@ -1198,13 +1201,10 @@ function previewSeek(event: Event) {
               </template>
             </PlatformSearchView>
           </section>
-          <PlayerNavigationPreview v-else-if="primarySwipe.neighbor.value === 'player'" :track="currentTrack" :cover="currentCover" :speed="playbackTuning.speed" :lyrics="peekPlayerLyrics" />
-          <AppSettingsView preview v-else-if="primarySwipe.neighbor.value === 'settings'" />
-          <NavigationPreview v-else :tab="primarySwipe.neighbor.value" :source-name="musicSources.selected.value?.name" />
-        </NavigationPeek>
-      </Transition>
-      <Transition :name="transitionName" :css="!reducedMotion && !primarySwipe.scrubbing.value" @before-leave="preserveTransitionSpace" @before-enter="pageTransition.enter" @enter="preparePageEnter" @after-enter="finishPageTransition">
-      <div :key="sourcePage ? store.activeTab : pageKey" class="page-stage" data-slide-active :data-page-key="pageKey" :data-swiping="primarySwipe.holding.value || primarySwipe.scrubbing.value ? '' : undefined" v-page-position>
+          <PlayerNavigationPreview v-else-if="tab === 'player'" :track="currentTrack" :cover="currentCover" :speed="playbackTuning.speed" :lyrics="peekPlayerLyrics" />
+          <AppSettingsView preview v-else-if="tab === 'settings'" />
+          <NavigationPreview v-else :tab="tab" :source-name="musicSources.selected.value?.name" />
+        </template>
       <template v-if="sourcePage">
         <MusicSourceSwitcher v-if="activeSourceSwitcher && (!integratedSourceVisible || !pluginViewState.isDetail)"
           v-bind="activeSourceSwitcher" @select="switchPageSource" @manage="enterPlugins" />
@@ -1337,8 +1337,7 @@ function previewSeek(event: Event) {
       <AppAboutView v-else-if="store.activeTab === 'about'" />
       <AppSettingsView :preview="primarySwipe.scrubbing.value" v-else @request-login="requestOnlineLogin" @local-mode="enterLocalMode" @open-offline="openLibrarySection('offline')" @open-plugins="enterPlugins" />
 
-      </div>
-      </Transition>
+      </PrimaryNavigationDeck>
       </div>
       <PlaybackErrorNotice ref="playbackErrorNotice" :visible="showPlaybackError" @login="requestOnlineLogin" @offline="openLibrarySection('offline')" @source-settings="openPlaybackSourceSettings" />
       <Transition name="notice-fade"><AppErrorNotice v-if="store.error && !store.loginVisible && !playbackErrorNotice?.showing" :message="store.error" :offline="store.hasAccess" :retry="reloadErrorPage" @close="store.error = ''" @login="requestOnlineLogin" @folders="store.pickMusicFolder" @storage="navigateTo('settings')" @offline="openLibrarySection('offline')" /></Transition>

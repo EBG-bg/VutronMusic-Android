@@ -53,7 +53,7 @@ sh scripts/build-mobile.sh Debug mobile
 
 ## 版本与 Release 签名
 
-当前源码构建 `1.5.1`（`versionCode 111`）。发布标签为 `mobile-v1.5.1`，安装包为 `Vutron-Music-Mobile-1.5.1-arm64.apk`，另附同名 `.sha256` 文件。预览版 `1.5.0-preview.1` 仍可从对应 Release 获取。
+当前源码构建 `1.5.1`（`versionCode 112`）。发布标签为 `mobile-v1.5.1`，安装包为 `Vutron-Music-Mobile-1.5.1-arm64.apk`，另附同名 `.sha256` 文件。预览版 `1.5.0-preview.1` 仍可从对应 Release 获取。
 
 实际身份由 `package.json`、`mobile-release.json` 与构建入口生成，并由 Gradle 校验。不要只修改显示文字或手工替换网页中的版本号。
 

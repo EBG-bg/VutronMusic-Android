@@ -2,9 +2,11 @@
 import { provide } from 'vue'
 import { navigationPreviewKey } from '../composables/navigationPreview'
 
+withDefaults(defineProps<{ tab?: string; inline?: boolean }>(), { tab: '' })
 provide(navigationPreviewKey, true)
 </script>
 
 <template>
-  <div class="swipe-peek" inert aria-hidden="true"><slot /></div>
+  <slot v-if="inline" :tab="tab" />
+  <div v-else class="swipe-peek" inert aria-hidden="true"><slot :tab="tab" /></div>
 </template>

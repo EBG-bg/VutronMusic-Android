@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, inject, nextTick, onActivated, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAndroidShellStore } from '../stores/androidShell'
 import type { VutronTrack } from '../platform/vutronPlugin'
@@ -79,12 +79,14 @@ const bilibiliSubtitle = computed(() => {
     ? store.bilibiliProfile.nickname
     : t('mobile.bilibili.quickReady')
 })
-onMounted(() => {
+function restoreShelves() {
   for (const shelf of shelves()) {
     const position = props.shelfPositions.get(shelf.dataset.homeShelf!)
-    if (position) shelf.scrollTo({ left: position.left, behavior: 'instant' })
+    if (position || shelf.scrollLeft) shelf.scrollTo({ left: position?.left ?? 0, behavior: 'instant' })
   }
-})
+}
+onMounted(restoreShelves)
+if (preview) onActivated(restoreShelves)
 onBeforeUnmount(() => {
   if (preview || shelfOwner !== store.profile?.userId) return
   for (const shelf of shelves()) {

@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, inject, onMounted, onUnmounted, ref, toRef, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, onUnmounted, ref, toRef, TransitionGroup, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePlaylistOrder, type PlaylistEntry } from '../composables/playlistOrdering'
 import { moveTrackKey } from '../composables/localTrackOrdering'
 import { useProgressiveTracks } from '../composables/libraryPresentation'
-import { playlistView } from '../platform/libraryLayout'
+import { playlistColumns, playlistView } from '../platform/libraryLayout'
 import CoverImage from './CoverImage.vue'
 import PluginArtwork from './PluginArtwork.vue'
 import OriginalIcon from './OriginalIcon.vue'
@@ -12,8 +12,8 @@ import LibraryLayoutControls from './LibraryLayoutControls.vue'
 import AppSelect from './AppSelect.vue'
 import TrackListPager from './TrackListPager.vue'
 import { reducedMotion } from '../platform/motion'
-import { navigationPreviewKey } from '../composables/navigationPreview'
-import { playlistSortHints } from '../platform/interfacePreferences'
+import { navigationPreviewKey, playlistViewportKey } from '../composables/navigationPreview'
+import { fontScale, playlistSortHints } from '../platform/interfacePreferences'
 const props = withDefaults(defineProps<{ entries: PlaylistEntry[]; scope: string; query?: string; loading?: boolean; removable?: boolean }>(), { query: '' })
 defineSlots<{ actions?: () => unknown; 'row-actions'?: (props: { item: PlaylistEntry; placement: 'list' | 'card' }) => unknown }>()
 const emit = defineEmits<{ open: [key: string]; remove: [key: string] }>()
@@ -21,11 +21,47 @@ const { t } = useI18n()
 const preview = inject(navigationPreviewKey, false)
 const { mode, ordered, commit, restore } = usePlaylistOrder(toRef(props, 'entries'), toRef(props, 'scope'))
 const sortModes = ['original', 'name', 'created', 'recent', 'custom'] as const
-const filtered = computed(() => ordered.value.filter(item => item.name.toLocaleLowerCase().includes(props.query.toLocaleLowerCase())))
-const { visible, hasMore, showMore } = useProgressiveTracks(filtered, [toRef(props, 'scope'), toRef(props, 'query'), mode])
+const filtered = computed(() => {
+  const term = props.query.toLocaleLowerCase()
+  return term ? ordered.value.filter(item => item.name.toLocaleLowerCase().includes(term)) : ordered.value
+})
+const viewport = inject(playlistViewportKey, undefined)
+const pageScope = computed(() => JSON.stringify(['playlists', props.scope, props.query, mode.value]))
+const layoutScope = computed(() => JSON.stringify([pageScope.value, playlistView.value, playlistColumns.value, fontScale.value]))
+const { visible, hasMore, showMore } = useProgressiveTracks(filtered, [toRef(props, 'scope'), toRef(props, 'query'), mode],
+  !preview && viewport ? pageScope : undefined)
 const editing = ref(false)
 const canDrag = computed(() => mode.value === 'custom' && editing.value && !props.query && !props.loading)
 const list = ref<HTMLElement>(), message = ref('')
+const previewLimit = 24
+const saved = computed(() => {
+  const area = preview && viewport?.value
+  return area && area.scope === layoutScope.value && filtered.value[area.start]?.key === area.key ? area : undefined
+})
+// Record the row intersecting the top edge, even for multi-column cards of
+// different heights. No scroll handler or retained playlist array is needed.
+if (!preview && viewport) onBeforeUnmount(() => {
+  const grid = list.value?.firstElementChild
+  if (!grid?.isConnected) return
+  const cells = grid.children
+  const box = grid.getBoundingClientRect()
+  if (cells.length <= previewLimit || box.top >= 0 || !box.height) {
+    if (viewport.value?.scope === layoutScope.value) viewport.value = undefined
+    return
+  }
+  const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').length
+  let low = 0, high = Math.ceil(cells.length / columns)
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (cells[mid * columns]!.getBoundingClientRect().top <= 0) low = mid + 1
+    else high = mid
+  }
+  const start = Math.max(0, low - 1) * columns
+  const key = visible.value[start]?.key
+  if (!key) return
+  viewport.value = { scope: layoutScope.value, start, key, count: visible.value.length,
+    padding: cells[start]!.getBoundingClientRect().top - box.top, height: box.height }
+})
 const drag = ref<{ key: string; pointer: number; x: number; y: number; sx: number; sy: number; active: boolean; anchor: string; after: boolean; width:number; grabX:number; grabY:number }>()
 const draggedItem = computed(() => drag.value?.active ? props.entries.find(item => item.key === drag.value?.key) : undefined)
 const previewKeys = computed(() => {
@@ -33,7 +69,10 @@ const previewKeys = computed(() => {
   return state?.active && state.anchor ? moveTrackKey(ordered.value.map(item => item.key), state.key, state.anchor, state.after) : undefined
 })
 const displayed = computed(() => {
-  if (preview) return visible.value.slice(0, 24)
+  if (preview) {
+    const start = saved.value?.start ?? 0
+    return filtered.value.slice(start, Math.min(start + previewLimit, saved.value?.count ?? previewLimit))
+  }
   if (!previewKeys.value) return visible.value
   const entries = new Map(visible.value.map(item => [item.key,item]))
   return previewKeys.value.flatMap(key => entries.has(key) ? [entries.get(key)!] : [])
@@ -142,8 +181,12 @@ onUnmounted(() => { cancel(); document.removeEventListener('keydown', escape, tr
     <div v-if="editing" class="playlist-edit-tools"><button type="button" class="secondary-button playlist-finish-order" @click="finishEditing"><OriginalIcon name="check" />{{ $t('mobile.ordering.finishSort') }}</button><button type="button" class="text-button" @click="restoreOriginal">{{ $t('mobile.ordering.restore') }}</button><button v-if="drag?.active" type="button" class="text-button" @click="cancel">{{ $t('mobile.management.cancel') }}</button></div>
     <div v-if="editing&&playlistSortHints" class="local-order-hint playlist-sort-hint"><span>{{ $t(query ? 'mobile.ordering.clearFilter' : playlistView === 'list' ? 'mobile.refinements.dragList' : 'mobile.refinements.dragCards') }}</span><button type="button" class="icon-button" :aria-label="$t('mobile.ordering.dismissSortHint')" @click="playlistSortHints=false"><OriginalIcon name="close" /></button></div>
     <p v-if="message" class="setting-note" role="status">{{ message }}</p>
-    <div ref="list" class="playlist-list" @pointermove="move" @touchmove="touchMove" @pointerup="finish" @pointercancel="cancel" @lostpointercapture="cancel">
-    <TransitionGroup name="playlist-reorder" tag="div" class="playlist-grid" :class="{ 'custom-playlists': canDrag }" :css="!reducedMotion">
+    <div ref="list" class="playlist-list" :style="saved ? { paddingTop: saved.padding + 'px', minHeight: saved.height + 'px' } : undefined"
+      @pointermove="move" @touchmove="touchMove" @pointerup="finish" @pointercancel="cancel" @lostpointercapture="cancel">
+    <!-- Only animate reordering in the live grid. Removed cards must leave
+         layout immediately, and moving an inert preview isn't a reorder. -->
+    <component :is="preview ? 'div' : TransitionGroup" class="playlist-grid" :class="{ 'custom-playlists': canDrag }"
+      v-bind="preview ? {} : { moveClass: 'playlist-reorder-move', tag: 'div', css: false }">
       <div v-for="item in displayed" :key="item.key" class="playlist-item" :data-playlist-key="item.key" :class="{ 'playlist-moving': drag?.active && drag.key === item.key, 'playlist-anchor': drag?.anchor === item.key }">
         <button class="playlist-card" type="button" @click="open(item.key)" @pointerdown="down($event,item)" @contextmenu.prevent>
           <span class="cover-wrap"><PluginArtwork v-if="item.coverPluginId && item.cover" :plugin-id="item.coverPluginId" :account-scope="item.coverAccountScope" :uri="item.cover" :source-context="item.coverSourceContext" :size="playlistView === 'list' ? 'small' : 'auto'" /><CoverImage v-else-if="item.cover || item.remoteCover" :src="item.cover" :remote-src="item.remoteCover" :size="playlistView === 'list' ? 'small' : 'auto'" alt="" /><span v-else class="cover-fallback"><OriginalIcon name="library" /></span><span class="cover-play"><OriginalIcon name="play" /></span></span>
@@ -154,7 +197,7 @@ onUnmounted(() => { cancel(); document.removeEventListener('keydown', escape, tr
         <slot v-else-if="!editing" name="row-actions" :item="item" :placement="playlistView === 'list' ? 'list' : 'card'" />
       </div>
       <div v-if="!displayed.length" key="empty" class="empty-state"><OriginalIcon name="empty" />{{ $t(loading ? 'mobile.ordering.loading' : 'mobile.ordering.noMatches') }}</div>
-    </TransitionGroup></div><TrackListPager :more="hasMore" :label="$t('mobile.library.morePlaylists')" @more="showMore" />
+    </component></div><TrackListPager :more="hasMore" :label="$t('mobile.library.morePlaylists')" @more="showMore" />
     <Teleport to="body"><Transition name="playlist-floating" :css="!reducedMotion">
       <div v-if="drag?.active && draggedItem" class="playlist-drag-preview" :class="{ 'playlist-preview-list': playlistView === 'list' }" :style="{ width:drag.width + 'px', transform:`translate3d(${drag.x-drag.grabX}px, ${drag.y-drag.grabY}px, 0)` }" aria-hidden="true">
         <div class="playlist-card"><span class="cover-wrap"><PluginArtwork v-if="draggedItem.coverPluginId && draggedItem.cover" :plugin-id="draggedItem.coverPluginId" :account-scope="draggedItem.coverAccountScope" :uri="draggedItem.cover" :source-context="draggedItem.coverSourceContext" eager /><CoverImage v-else-if="draggedItem.cover || draggedItem.remoteCover" :src="draggedItem.cover" :remote-src="draggedItem.remoteCover" loading="eager" alt="" /><span v-else class="cover-fallback"><OriginalIcon name="library" /></span></span><span class="playlist-copy"><b>{{ draggedItem.name }}</b><small>{{ draggedItem.subtitle || $t('mobile.common.tracks', { count: draggedItem.count }) }}</small></span></div>

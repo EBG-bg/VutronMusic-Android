@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="T">
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onActivated, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { MeasuredTrackHeights, peekWindowedPreview, readWindowedViewState, saveWindowedViewState, type WindowedScrollPosition } from '../composables/windowedTracks'
 import { navigationPreviewKey } from '../composables/navigationPreview'
 import { createScrollMotion, scrollBookmarks } from '../composables/scrollMotion'
@@ -217,23 +217,23 @@ if (!preview) watch([() => props.items, () => props.itemKey, () => props.estimat
 }, { immediate: true })
 watch(() => props.scrollTarget, () => { if (target) bindTarget() }, { flush: 'post' })
 watch(() => props.restoreReady, ready => { if (ready) void restoreCachedPosition(); else restoreRevision++ })
+async function positionPreview() {
+  // An idle preview has no layout. Measure again when it rejoins the document,
+  // after the destination restores its scroll position.
+  const token = ++restoreRevision
+  await nextTick()
+  if (disposed || token !== restoreRevision || !root.value?.isConnected || root.value.closest('[hidden]')) return
+  const top = Math.max(0, -root.value.getBoundingClientRect().top)
+  const deep = top > props.estimatedHeight * 4 && props.items.length > 24
+  const saved = deep && props.stateKey ? peekWindowedPreview(props.stateKey) : undefined
+  const start = deep ? Math.max(0, Math.min(props.items.length - 1, Math.floor(top / props.estimatedHeight)) - 3) : 0
+  const next = saved && saved.start < props.items.length && Math.abs(saved.scroll - top) <= props.estimatedHeight * 3
+    ? saved : { start, padding: start * props.estimatedHeight }
+  if (next.start !== previewWindow.value.start || next.padding !== previewWindow.value.padding) previewWindow.value = next
+}
+if (preview) onActivated(positionPreview)
 onMounted(async () => {
-  if (preview) {
-    // A footer drag can replace the active page in this same patch. Wait for
-    // its enter hook to restore document scroll before choosing adjacent rows.
-    await nextTick()
-    if (disposed) return
-    const top = Math.max(0, -(root.value?.getBoundingClientRect().top ?? 0))
-    if (top > props.estimatedHeight * 4 && props.items.length > 24) {
-      const saved = props.stateKey ? peekWindowedPreview(props.stateKey) : undefined
-      if (saved && saved.start < props.items.length && Math.abs(saved.scroll - top) <= props.estimatedHeight * 3) previewWindow.value = saved
-      else {
-        const start = Math.max(0, Math.min(props.items.length - 1, Math.floor(top / props.estimatedHeight)) - 3)
-        previewWindow.value = { start, padding: start * props.estimatedHeight }
-      }
-    }
-    return
-  }
+  if (preview) return positionPreview()
   mounted = true
   observer = new ResizeObserver(measure)
   for (const row of elements.values()) observer.observe(row)
