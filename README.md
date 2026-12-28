@@ -3,7 +3,7 @@
   <h1>🎵 Vutron Music - Mobile</h1>
   <p>基于 <a href="https://github.com/stark81/VutronMusic">VutronMusic</a> 的非官方 Android 音乐播放器，支持在线音乐库、跨来源整合歌单、本机文件与离线播放。</p>
   <p>
-    <a href="https://github.com/EBG-bg/VutronMusic-Android/releases/latest"><img src="https://img.shields.io/badge/Release-v1.5.0-2ea44f?style=flat-square" alt="Release v1.5.0" /></a>
+    <a href="https://github.com/EBG-bg/VutronMusic-Android/releases/latest"><img src="https://img.shields.io/badge/Release-v1.5.1-2ea44f?style=flat-square" alt="Release v1.5.1" /></a>
     <img src="https://img.shields.io/badge/Android-6.0%2B%20(ARM64)-3ddc84?style=flat-square" alt="Android 6.0+ ARM64" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2B%20LGPL--3.0--only-blue?style=flat-square" alt="License" /></a>
   </p>
@@ -20,6 +20,8 @@
 > 本项目与上游作者及各音乐平台均无官方隶属或背书关系，不提供任何音乐资源、账号或平台会员权益。
 
 ## 📌 用前须知
+
+本项目将在 **1.5.1** 发布后暂停更新。新功能与内容请期待 **Spark_Music** 上线。
 
 本移植为纯 vibe-coding 项目，移植代码 by 6.1sol，检查与建议、改进 by deepseek v4.1 1214、6.3 astra和我自己。
 
@@ -59,6 +61,8 @@
 
 ## 📖 使用说明
 
+- **听歌记录**可在「设置 → 播放与歌词」打开「同步网易云听歌记录」。默认关闭，从下一首起只同步当前主账号在线收听的网易云官方歌曲，不补传历史。是否计入年报由网易云决定。
+- **评论草稿**保存在本机。回到同一账号、同一来源的评论区即可接着写，回复对象也会保留。最近 32 份草稿可自动恢复，也可手动清空。
 - **额外音乐来源**：在设置的“管理音乐来源”开启来源后，可从侧栏或顶部切换。酷狗默认可直接扫码；Emby、Jellyfin、Navidrome 需要自己的服务器和账号。各来源能力及音频、歌词、评论差异见[来源兼容说明](docs/PLUGIN_COMPATIBILITY.md)。
 - **歌单封面**：整合歌单、Bilibili 收藏夹及已启用的插件歌单均支持自动封面展示，也可从手机本地选图替换或随时恢复为自动封面；自定义封面仅保存在本机并随备份导出，不会修改远端歌单，也支持离线修改。
 - **本机与离线**：本机音乐只读取授权目录，“从应用移除”不会删除手机原音频。网络歌曲与电台节目需完整缓存后才能离线播放；桌面歌单包使用[配套导出工具](tools/README.md)生成。
@@ -69,7 +73,7 @@
 
 如需提前体验尚未进入正式版的功能，可在「设置 → 检查更新」中选择「检查预览版」。预览版可能包含仍在调整的功能；默认通道为正式版。
 
-**试用前请先在「备份与恢复」导出备份，保存到应用外。** 当前预览版 `1.5.0-preview.1`（versionCode 92）可直接升级至正式版 `1.5.0`（versionCode 105）。如果后续预览版的构建号高于正式版，Android 无法覆盖降级，需先备份，再卸载应用重装；卸载会清除应用数据。
+**试用前请先在「备份与恢复」导出备份，保存到应用外。** 预览版 `1.5.0-preview.1`（版本码 92）和正式版 `1.5.0`（版本码 105）均可直接升级至正式版 `1.5.1`（版本码 111）。Android 无法直接覆盖安装版本码更低的包，卸载会清除应用数据。
 
 <a id="faq"></a>
 

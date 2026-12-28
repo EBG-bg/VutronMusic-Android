@@ -151,6 +151,8 @@ final class PlaybackSleepPlan {
     boolean expires(long now) { return active()&&"duration".equals(mode)&&now>=deadline; }
     long remainingMs(long now) { return "duration".equals(mode)?Math.max(0,deadline-now):0; }
     boolean finalTrack() { return byTrack()&&remainingTracks==1; }
+    boolean needsTrackPosition() { return fadeSeconds > 0 && finalTrack(); }
+    boolean needsWallClock() { return active() && "duration".equals(mode); }
     PlaybackSleepPlan completed() {
         return !byTrack()?this:remainingTracks<=1?none():new PlaybackSleepPlan(mode,0,remainingTracks-1,fadeSeconds,fadeWindowMs,trackKey,afterDeadline,queueToken,shufflePending,roundSize);
     }

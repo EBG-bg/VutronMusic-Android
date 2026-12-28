@@ -206,6 +206,7 @@ final class PortableAccounts {
             }
             if (main != null) {
                 transaction.beforePreferences(prefs(context, "session"), java.util.List.of("iv", "data"));
+                NeteaseListenSync.forgetLogin(NeteaseListenSync.preferences(context), transaction);
                 SessionStore.save(context, main.getString("cookie"));
                 JSONObject user = main.getJSONObject("profile");
                 transaction.preferences(prefs(context, "vutron_user"), Map.of("profile", user.toString()));

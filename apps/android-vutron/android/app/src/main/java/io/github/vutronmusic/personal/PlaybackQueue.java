@@ -18,6 +18,8 @@ final class PlaybackQueue {
 
     static final class Snapshot {
         final String token;
+        // Rows are owned by the queue. Edits replace the affected array and share its
+        // unchanged rows. Copy incoming tracks and any preview a caller may modify.
         final JSONArray songs;
         final JSONArray upNext;
         final boolean insertedPlaying;
@@ -54,24 +56,20 @@ final class PlaybackQueue {
         }
         Snapshot at(int position) { return copy(songs, position, upNext, position == index && insertedPlaying); }
         Snapshot appendNext(JSONObject supplied) throws Exception {
-            JSONArray pending = new JSONArray(upNext.toString());
-            pending.put(copyTrack(supplied));
-            return copy(songs, index, pending, insertedPlaying);
+            return insert(upNext.length(), true, supplied);
         }
         Snapshot appendTail(JSONObject supplied) throws Exception {
-            JSONArray updated = new JSONArray(songs.toString());
-            updated.put(copyTrack(supplied));
-            return copy(updated, index, upNext, insertedPlaying);
+            return insert(songs.length(), false, supplied);
         }
         Snapshot consumeNext(int selected) throws Exception {
             if (selected < 0 || selected >= upNext.length()) throw new IllegalArgumentException("插队歌曲索引无效");
             JSONArray updated = new JSONArray();
             int target = index + 1;
             for (int row = 0; row < songs.length(); row++) {
-                if (row == target) updated.put(safeCopy(upNext.getJSONObject(selected)));
-                updated.put(safeCopy(songs.getJSONObject(row)));
+                if (row == target) updated.put(upNext.getJSONObject(selected));
+                updated.put(songs.getJSONObject(row));
             }
-            if (target >= songs.length()) updated.put(safeCopy(upNext.getJSONObject(selected)));
+            if (target >= songs.length()) updated.put(upNext.getJSONObject(selected));
             return copy(updated, target, without(upNext, selected), true);
         }
         Snapshot next(int mode, boolean automatic, int randomChoice) throws Exception {
@@ -103,7 +101,9 @@ final class PlaybackQueue {
         }
         Snapshot clearNext() { return copy(songs, index, new JSONArray(), insertedPlaying); }
         Snapshot appendMany(JSONArray tracks, boolean next) throws Exception {
-            JSONArray destination = new JSONArray((next ? upNext : songs).toString());
+            JSONArray existing = next ? upNext : songs;
+            JSONArray destination = new JSONArray();
+            for (int i = 0; i < existing.length(); i++) destination.put(existing.getJSONObject(i));
             for (int i = 0; i < tracks.length(); i++) destination.put(copyTrack(tracks.getJSONObject(i)));
             return next ? copy(songs, index, destination, insertedPlaying) : copy(destination, index, upNext, insertedPlaying);
         }
@@ -220,11 +220,28 @@ final class PlaybackQueue {
         return row;
     }
 
-    private static JSONObject safeCopy(JSONObject input) throws Exception { return new JSONObject(input.toString()); }
+    private static JSONObject safeCopy(JSONObject input) throws org.json.JSONException {
+        JSONObject result = new JSONObject();
+        for (java.util.Iterator<String> keys = input.keys(); keys.hasNext();) {
+            String key = keys.next();
+            result.put(key, copyValue(input.opt(key)));
+        }
+        return result;
+    }
+
+    private static Object copyValue(Object value) throws org.json.JSONException {
+        if (value instanceof JSONObject object) return safeCopy(object);
+        if (value instanceof JSONArray items) {
+            JSONArray copy = new JSONArray();
+            for (int i = 0; i < items.length(); i++) copy.put(copyValue(items.opt(i)));
+            return copy;
+        }
+        return value == null ? JSONObject.NULL : value;
+    }
 
     private static JSONArray without(JSONArray source, int selected) throws Exception {
         JSONArray result = new JSONArray();
-        for (int row = 0; row < source.length(); row++) if (row != selected) result.put(safeCopy(source.getJSONObject(row)));
+        for (int row = 0; row < source.length(); row++) if (row != selected) result.put(source.getJSONObject(row));
         return result;
     }
 

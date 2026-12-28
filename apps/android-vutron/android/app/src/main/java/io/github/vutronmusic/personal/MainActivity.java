@@ -84,7 +84,7 @@ public class MainActivity extends BridgeActivity {
     @SuppressWarnings("deprecation")
     private void applySystemAppearance(boolean dark) {
         android.view.Window window = getWindow();
-        int background = dark ? android.graphics.Color.rgb(34, 34, 34) : android.graphics.Color.WHITE;
+        int background = dark ? android.graphics.Color.rgb(20, 21, 25) : android.graphics.Color.rgb(246, 248, 252);
         // Capacitor keeps system-bar/cutout margins around the WebView. The
         // native surface behind those margins must also follow the page theme.
         window.getDecorView().setBackgroundColor(background);

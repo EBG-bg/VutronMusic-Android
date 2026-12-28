@@ -48,6 +48,7 @@ import javax.crypto.spec.SecretKeySpec;
 public final class NeteaseApi {
     private static final String WEB = "https://music.163.com";
     private static final String API = "https://interface.music.163.com";
+    private static final String LISTEN_PATH = "/api/feedback/weblog";
     private static final String WEB_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
             + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
     private static final String APP_UA = "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)";
@@ -804,6 +805,29 @@ public final class NeteaseApi {
         return response;
     }
 
+    /** api-enhanced 4.36.1 public/docs/home.md specifies seconds. scrobble.js forwards time unchanged. */
+    void reportListen(long trackId, long sourceId, long listenedMillis, boolean wifi) throws IOException {
+        long seconds = java.util.concurrent.TimeUnit.MILLISECONDS.toSeconds(listenedMillis);
+        if (trackId <= 0 || sourceId <= 0 || seconds <= 0) throw new IOException("听歌记录无效");
+        String source = "id=" + sourceId;
+        JSONObject start = json("id", trackId, "type", "song", "mainsite", "1", "mainsiteWeb", "1", "content", source);
+        JSONObject play = json("id", trackId, "sourceId", sourceId, "time", seconds, "type", "song",
+                "source", "list", "download", 0, "wifi", wifi ? 1 : 0, "mainsite", "1", "mainsiteWeb", "1",
+                "content", source, "end", "playend");
+        listenEvent("startplay", start);
+        listenEvent("play", play);
+    }
+
+    private void listenEvent(String action, JSONObject info) throws IOException {
+        String logs = new JSONArray().put(json("action", action, "json", info)).toString();
+        requireSuccess(request(LISTEN_PATH, json("logs", logs), false), "同步听歌记录");
+    }
+
+    static String requestAddress(String path, boolean weapi) {
+        if (!weapi && LISTEN_PATH.equals(path)) return "https://clientlog.music.163.com/eapi/feedback/weblog";
+        return (weapi ? WEB + "/weapi/" : API + "/eapi/") + path.substring(5);
+    }
+
     private JSONObject request(String path, JSONObject payload, boolean weapi) throws IOException {
         return request(path, payload, weapi, this::mergeResponseCookies);
     }
@@ -826,6 +850,7 @@ public final class NeteaseApi {
             synchronized (this) {
                 effective = new LinkedHashMap<>(cookies);
             }
+            if (LISTEN_PATH.equals(path)) effective.put("os", "osx");
             putDefault(effective, "os", "pc");
             putDefault(effective, "osver", "Microsoft-Windows-10-Professional-build-19045-64bit");
             putDefault(effective, "appver", "3.1.17.204416");
@@ -887,7 +912,7 @@ public final class NeteaseApi {
                 }
                 requestCookies = cookieHeader(headerCookies);
             }
-            String address = (weapi ? WEB + "/weapi/" : API + "/eapi/") + path.substring(5);
+            String address = requestAddress(path, weapi);
             requireOnline();
             connection = (HttpURLConnection) new URL(address).openConnection();
             connection.setConnectTimeout(5000);

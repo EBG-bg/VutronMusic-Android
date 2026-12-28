@@ -922,6 +922,13 @@ public final class AudioCache {
         String volumeKey = PlaybackVolume.trackKey(song);
         if (!volumeKey.isEmpty()) saved.put("trackVolumeKey", volumeKey);
         if (song.optLong("neteaseId", 0) > 0) saved.put("neteaseId", song.optLong("neteaseId"));
+        // A cache row can later be selected without its original playlist context.
+        for (String key : new String[]{"guestCatalog", "manualLocalAudio", "matchedLocalAudio"})
+            if (song.optBoolean(key)) saved.put(key, true);
+        for (String key : new String[]{"radioId", "radioProgramId", "albumId"}) {
+            long value = song.optLong(key);
+            if (value > 0) saved.put(key, value);
+        }
         for (String key : new String[]{"name", "title", "artist", "metadataTitle"}) {
             if (song.opt(key) instanceof String) saved.put(key, text(song.optString(key), 500));
         }

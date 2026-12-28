@@ -11,18 +11,20 @@ import OriginalIcon from './OriginalIcon.vue'
 import ScrollReturn from './ScrollReturn.vue'
 import { useCommentViewport } from '../composables/commentViewport'
 import SheetDragHandle from './SheetDragHandle.vue'
+import CommentComposer from './CommentComposer.vue'
 
 const viewportStyle = useCommentViewport()
 const props = defineProps<{ plugin: MusicPlugin; item: PluginItem; contentType: 'track' | 'playlist' | 'album' | 'mv'; localOnly: boolean; returnFocus?: HTMLElement }>()
 const emit = defineEmits<{ close: [] }>(), { t } = useI18n()
-const sheet = ref<HTMLElement>(), composer = ref<HTMLTextAreaElement>()
+const sheet = ref<HTMLElement>(), composer = ref<InstanceType<typeof CommentComposer>>()
 const rows = ref<PluginComment[]>([]), total = ref(0), loading = ref(false), busy = ref(false), error = ref(''), more = ref(true)
 const tabs = ref<{name: string; code: string | number; active?: boolean}[]>([]), selectedTab = ref<string | number>('推荐')
-const context = ref<PluginContext>({}), text = ref(''), reply = ref<PluginComment>()
+const context = ref<PluginContext>({})
 const floors = reactive<Record<string, {rows: PluginComment[]; context: PluginContext; more: boolean; open: boolean; loading: boolean; error: string}>>({})
 const actualPlugin=ref(props.plugin),actualItem=ref(props.item),sourceFixed=ref(false)
 const enabled = computed(() => actualPlugin.value.enabled && (!props.localOnly || actualPlugin.value.type === 'local'))
 const caps = computed(() => actualPlugin.value.capabilities?.comment)
+const draftKey = computed(() => JSON.stringify(['plugin', actualPlugin.value.id, actualPlugin.value.accountScope || '', props.contentType, String(actualItem.value.id)]))
 let generation = 0, disposed = false
 const valid = (token: number) => token === generation && !disposed
 const message = (cause: unknown) => cause instanceof Error ? cause.message : t('mobile.plugins.failed')
@@ -82,19 +84,24 @@ async function like(row: PluginComment) {
   } catch (cause) { if (valid(token)) error.value = message(cause) }
   finally { busy.value = false }
 }
-async function send(action: 'sub' | 'reply' | 'del', row?: PluginComment) {
-  if (busy.value) return
-  if (action !== 'del' && (!text.value.trim() || Array.from(text.value).length > 140)) return
-  const requestGeneration=generation
-  if (action === 'del' && await askAction({title:t('mobile.comments.delete'),message:t('mobile.comments.deleteHint'),confirmLabel:t('mobile.comments.delete'),cancelLabel:t('mobile.management.cancel')}) !== 'confirm') return
-  if(requestGeneration!==generation)return
-  busy.value = true; error.value = ''; const token = generation
+async function send(action: 'sub' | 'reply' | 'del', row?: Pick<PluginComment, 'id'>, text = '') {
+  if (busy.value || !sourceFixed.value || !enabled.value) return false
+  const token = generation
+  if (action === 'del' && await askAction({title:t('mobile.comments.delete'),message:t('mobile.comments.deleteHint'),confirmLabel:t('mobile.comments.delete'),cancelLabel:t('mobile.management.cancel')}) !== 'confirm') return false
+  if (!valid(token) || busy.value) return false
+  busy.value = true
+  error.value = ''
   try {
-    await call('submitAComment', pluginParams(actualItem.value.sourceContext,{id:actualItem.value.id,type:props.contentType,t:action,comment:text.value.trim(),commentId:row?.id}))
-    if (!valid(token)) return
-    text.value = ''; reply.value = undefined; await load(true)
-  } catch (cause) { if (valid(token)) error.value = message(cause) }
-  finally { busy.value = false }
+    await call('submitAComment', pluginParams(actualItem.value.sourceContext, {
+      id: actualItem.value.id, type: props.contentType, t: action, commentId: row?.id,
+      ...(action === 'del' ? {} : { comment: text.trim() }),
+    }))
+    if (valid(token)) await load(true)
+    return true
+  } catch (cause) {
+    if (valid(token)) error.value = message(cause)
+    return false
+  } finally { busy.value = false }
 }
 function showQuote(quoted: PluginComment["beReplied"], owner: PluginComment, self?: PluginComment) {
   if (!quoted) return false
@@ -102,10 +109,10 @@ function showQuote(quoted: PluginComment["beReplied"], owner: PluginComment, sel
   if (id) return id !== String(owner.id) && (!self || id !== String(self.id))
   return !(quoted.nickname === owner.user.nickname && quoted.content === owner.content)
 }
-function replyTo(row: PluginComment) { reply.value = row; void nextTick(()=>composer.value?.focus({ preventScroll: true })) }
+function replyTo(row: PluginComment) { composer.value?.replyTo({ id: row.id, nickname: row.user.nickname }) }
 async function initialize() {
   ++generation; rows.value = []; context.value = {}; more.value = true; error.value = ''; loading.value = true;sourceFixed.value=false;total.value=0
-  actualPlugin.value=props.plugin;actualItem.value=props.item;tabs.value=[];reply.value=undefined;text.value=''
+  actualPlugin.value=props.plugin;actualItem.value=props.item;tabs.value=[]
   for(const key of Object.keys(floors))delete floors[key]
   const token = generation
   try {
@@ -142,7 +149,7 @@ async function initialize() {
 useModalFocus(sheet,{close:()=>emit('close'),enabled:()=>!actionDialog.value,returnFocus:()=>props.returnFocus})
 useModalIsolation(sheet)
 useSheetDrag(sheet,{close:()=>emit('close'),enabled:()=>!actionDialog.value})
-watch(()=>[props.plugin.id,props.item.id,props.localOnly],initialize,{immediate:true})
+watch(() => [props.plugin.id, props.plugin.accountScope, props.item.id, props.contentType, props.localOnly], initialize, { immediate: true })
 onUnmounted(()=>{disposed=true;++generation})
 </script>
 <template>
@@ -160,10 +167,13 @@ onUnmounted(()=>{disposed=true;++generation})
     <p v-if="loading" class="setting-note">{{ $t('mobile.plugins.loading') }}</p><p v-else-if="!rows.length&&!error" class="setting-note">{{ $t('mobile.comments.empty') }}</p><div class="plugin-comment-actions"><span class="setting-note">{{ rows.length }} / {{ total }}</span><button v-if="more" type="button" class="text-button" :disabled="loading" @click="load()">{{ $t('mobile.plugins.loadMore') }}</button></div>
     <div class="comment-dock">
       <ScrollReturn :target="sheet" :key="JSON.stringify([plugin.id, item.id, selectedTab])" />
-      <form v-if="caps?.submit&&enabled" class="plugin-comment-composer" @submit.prevent="send(reply?'reply':'sub',reply)"><button v-if="reply" type="button" class="text-button" @click="reply=undefined">{{ $t('mobile.comments.replyTo',{name:reply.user.nickname}) }}</button><textarea ref="composer" v-model="text" rows="2" :aria-label="$t('mobile.comments.content')" :placeholder="$t('mobile.comments.draft')" :disabled="busy" /><div><small>{{ Array.from(text).length }}/140</small><button type="submit" class="secondary-button" :disabled="busy||!text.trim()||Array.from(text).length>140">{{ $t('mobile.comments.send') }}</button></div></form>
+      <CommentComposer v-if="sourceFixed && caps?.submit && enabled" :key="draftKey" ref="composer"
+        class="plugin-comment-composer" :draft-key="draftKey" :busy="busy"
+        :submit="(text, reply) => send(reply ? 'reply' : 'sub', reply, text)" />
     </div>
   </section></div></Teleport>
 </template>
 <style scoped>
-.plugin-comments-layer { position:fixed; inset: auto 0 0; height: 100dvh; z-index:140; display:flex; align-items:flex-end; justify-content:center; padding-top:max(12px,env(safe-area-inset-top)); background:rgb(0 0 0 / 38%); }.plugin-comments-sheet { width:min(100%,640px); max-height: 90%; overflow:auto; overscroll-behavior:contain; padding:16px max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left)); border-radius:12px 12px 0 0; color:var(--ink); background:var(--color-body-bg); box-shadow:0 -4px 16px rgb(0 0 0 / 12%); animation:plugin-comment-enter var(--motion-panel,320ms) ease both; }.plugin-comments-sheet header { display:flex; align-items:center; justify-content:space-between; gap:12px; }.plugin-comments-sheet header>div { min-width:0; flex:1; }.plugin-comments-sheet h3 { margin:0; font-size:calc(18px * var(--ui-font-scale,1)); }.plugin-comments-sheet header p { color:var(--muted); overflow-wrap:anywhere; }.plugin-comment-tabs,.plugin-comment-actions { display:flex; flex-wrap:wrap; align-items:center; gap:5px; }.plugin-comment-tabs .selected { background:var(--accent-soft); }.plugin-comment-row { padding:14px 0; border-bottom:1px solid var(--line); content-visibility:auto; contain-intrinsic-size:auto 150px; }.plugin-comment-row>b { font-size:calc(13px * var(--ui-font-scale,1)); }.plugin-comment-row>small { margin-left:10px; color:var(--muted); }.plugin-comment-row p,.plugin-comment-row blockquote { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.65; user-select:text; font-size:calc(14px * var(--ui-font-scale,1)); }.plugin-comment-row blockquote { padding:10px; margin:8px 0; background:var(--surface); border-radius:8px; }.plugin-comment-floor { display:grid; grid-template-rows:0fr; opacity:0; transition:grid-template-rows var(--motion-state) ease,opacity var(--motion-state) ease; }.plugin-comment-floor.expanded { grid-template-rows:1fr; opacity:1; }.plugin-comment-floor>div { overflow:hidden; min-height:0; }.plugin-comment-floor section { padding:12px; border-radius:10px; background:var(--surface); margin-top:8px; }.plugin-comment-floor article { content-visibility:auto; contain-intrinsic-size:auto 90px; }.plugin-comment-floor article+article { border-top:1px solid var(--line); padding-top:10px; }.plugin-comment-composer { padding-top:10px; background:var(--color-body-bg); border-top:1px solid var(--line); }.plugin-comment-composer textarea { width:100%; box-sizing:border-box; min-height:70px; max-height:160px; resize:vertical; padding:10px; border:1px solid var(--line); border-radius:8px; color:var(--ink); background:var(--surface); font:inherit; }.plugin-comment-composer>div { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:8px; }@keyframes plugin-comment-enter { from { opacity:0;transform:translateY(22px); } to { opacity:1;transform:none; } }html[data-motion='reduced'] .plugin-comments-sheet { animation:none; }html[data-motion='reduced'] .plugin-comment-floor { transition:none; }
+.plugin-comments-layer { position:fixed; inset: auto 0 0; height: 100dvh; z-index:140; display:flex; align-items:flex-end; justify-content:center; padding-top:max(12px,env(safe-area-inset-top)); background:rgb(0 0 0 / 38%); }.plugin-comments-sheet { width:min(100%,640px); max-height: 90%; overflow:auto; overscroll-behavior:contain; padding:16px max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left)); border-radius:12px 12px 0 0; color:var(--ink); background:var(--color-body-bg); box-shadow:0 -4px 16px rgb(0 0 0 / 12%); animation:plugin-comment-enter var(--motion-panel,320ms) ease both; }.plugin-comments-sheet header { display:flex; align-items:center; justify-content:space-between; gap:12px; }.plugin-comments-sheet header>div { min-width:0; flex:1; }.plugin-comments-sheet h3 { margin:0; font-size:calc(18px * var(--ui-font-scale,1)); }.plugin-comments-sheet header p { color:var(--muted); overflow-wrap:anywhere; }.plugin-comment-tabs,.plugin-comment-actions { display:flex; flex-wrap:wrap; align-items:center; gap:5px; }.plugin-comment-tabs .selected { background:var(--accent-soft); }.plugin-comment-row { padding:14px 0; border-bottom:1px solid var(--line); content-visibility:auto; contain-intrinsic-size:auto 150px; }.plugin-comment-row>b { font-size:calc(13px * var(--ui-font-scale,1)); }.plugin-comment-row>small { margin-left:10px; color:var(--muted); }.plugin-comment-row p,.plugin-comment-row blockquote { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.65; user-select:text; font-size:calc(14px * var(--ui-font-scale,1)); }.plugin-comment-row blockquote { padding:10px; margin:8px 0; background:var(--surface); border-radius:8px; }.plugin-comment-floor { display:grid; grid-template-rows:0fr; opacity:0; transition:grid-template-rows var(--motion-state) ease,opacity var(--motion-state) ease; }.plugin-comment-floor.expanded { grid-template-rows:1fr; opacity:1; }.plugin-comment-floor>div { overflow:hidden; min-height:0; }.plugin-comment-floor section { padding:12px; border-radius:10px; background:var(--surface); margin-top:8px; }.plugin-comment-floor article { content-visibility:auto; contain-intrinsic-size:auto 90px; }.plugin-comment-floor article+article { border-top:1px solid var(--line); padding-top:10px; }
+@keyframes plugin-comment-enter { from { opacity:0;transform:translateY(22px); } to { opacity:1;transform:none; } }html[data-motion='reduced'] .plugin-comments-sheet { animation:none; }html[data-motion='reduced'] .plugin-comment-floor { transition:none; }
 </style>

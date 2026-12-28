@@ -25,23 +25,27 @@ if (!preview) watch([() => props.scope, () => props.playlistKey], async ([scope,
 }, { immediate: true })
 const current = computed(() => store.playback.track?.playlistOrderScope === props.scope
   && store.playback.track?.playlistVolumeKey === props.playlistKey ? store.playback : undefined)
-const bookmark = computed(() => current.value ? {
-  trackId: current.value.track?.neteaseId || current.value.trackId,
-  cueTrackNo: current.value.track?.cueTrackNo || 0, position: current.value.position,
-  localEntryKey: current.value.track?.source === 'plugin-snapshot' ? current.value.track.localEntryKey : undefined
-} : saved.value)
+// Position changes every poll. Only the recording identity can move the list match.
+const position = computed(() => (current.value ?? saved.value)?.position ?? 0)
+const trackId = computed(() => current.value ? current.value.track?.neteaseId || current.value.trackId : saved.value?.trackId)
+const cueTrackNo = computed(() => (current.value ? current.value.track : saved.value)?.cueTrackNo || 0)
+const localEntryKey = computed(() => {
+  if (!current.value) return saved.value?.localEntryKey
+  return current.value.track?.source === 'plugin-snapshot' ? current.value.track.localEntryKey : undefined
+})
 const track = computed(() => {
-  const point = bookmark.value
-  if (!point?.trackId) return
-  const matches = (row: VutronTrack) => !row.missingLocal && (!store.localOnly || !row.onlineOnly)
-    && (row.neteaseId || row.id) === point.trackId && (row.cueTrackNo || 0) === (point.cueTrackNo || 0)
-  if (!point.localEntryKey) return props.tracks.find(matches)
+  const id = trackId.value
+  if (!id) return
+  const offline = store.localOnly, cue = cueTrackNo.value, entry = localEntryKey.value
+  const matches = (row: VutronTrack) => !row.missingLocal && (!offline || !row.onlineOnly)
+    && (row.neteaseId || row.id) === id && (row.cueTrackNo || 0) === cue
+  if (!entry) return props.tracks.find(matches)
   // A refreshed offline snapshot can move a track. Continue by recording only
   // if a single playable occurrence remains, never by an unrelated row index.
   let fallback: VutronTrack | undefined, duplicate = false
   for (const row of props.tracks) {
     if (row.source !== 'plugin-snapshot' || !matches(row)) continue
-    if (row.localEntryKey === point.localEntryKey) return row
+    if (row.localEntryKey === entry) return row
     if (fallback) duplicate = true
     else fallback = row
   }
@@ -53,13 +57,13 @@ async function resume() {
   busy.value = true
   try {
     if (current.value) { store.navigateTo('player'); if (!current.value.playing) await store.resume() }
-    else await store.play(track.value, props.playlistKey, props.tracks, Math.max(0, bookmark.value?.position || 0))
+    else await store.play(track.value, props.playlistKey, props.tracks, Math.max(0, position.value))
   } finally { busy.value = false }
 }
 </script>
 <template>
   <button v-if="track" type="button" class="playlist-continue-button secondary-button" :disabled="busy" @click="resume">
-    <OriginalIcon name="play" /><span><b>{{ $t('mobile.playbackReview.continue') }}</b><small>{{ $t('mobile.playbackReview.continueHint', { name: track.name, time: formatTime(bookmark?.position || 0) }) }}</small></span>
+    <OriginalIcon name="play" /><span><b>{{ $t('mobile.playbackReview.continue') }}</b><small>{{ $t('mobile.playbackReview.continueHint', { name: track.name, time: formatTime(position) }) }}</small></span>
   </button>
 </template>
 <style scoped>

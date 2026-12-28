@@ -52,7 +52,8 @@ function visibleQuotes(replies: VutronComment["replies"], owner: VutronComment, 
   })
 }
 function date(time: number) { return time > 0 ? new Date(time).toLocaleDateString() : '' }
-function replyTo(row: VutronComment) { composer.value?.replyTo(row) }
+const draftKey = computed(() => JSON.stringify(['netease', account.value, target.value.targetType, target.value.targetId]))
+function replyTo(row: VutronComment) { composer.value?.replyTo({ id: row.id, nickname: row.nickname }) }
 function collapseFloor(row: VutronComment,event: MouseEvent) {
   const trigger=(event.currentTarget as HTMLElement).closest('.comment-row')?.querySelector<HTMLButtonElement>('button[aria-controls]')
   thread.toggleFloor(row)
@@ -110,7 +111,8 @@ onUnmounted(() => { observer?.disconnect() })
       <div ref="sentinel" class="comment-more"><span v-if="loading">{{ $t('mobile.comments.loading') }}</span><button v-else-if="more && enabled && !expired" class="text-button" @click="thread.load()">{{ $t(comments.length >= MAX_AUTO_COMMENTS ? 'mobile.commentPerformance.continue' : 'mobile.comments.more') }}</button><span v-else-if="comments.length">{{ $t('mobile.comments.noMore') }}</span></div>
       <div class="comment-dock">
         <ScrollReturn :target="sheet" :key="JSON.stringify([account, target.targetId, sort])" />
-        <CommentComposer ref="composer" :enabled="enabled" :busy="busy" :expired="expired" :submit="thread.submit" />
+        <CommentComposer v-if="enabled && account" :key="draftKey" ref="composer" :draft-key="draftKey" :busy="busy" :expired="expired"
+          :submit="(text, reply) => thread.submit(reply ? 'reply' : 'add', text, reply && { id: String(reply.id) })" />
       </div>
     </section>
   </div>

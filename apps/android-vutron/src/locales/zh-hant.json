@@ -360,6 +360,8 @@
     "moreReplies": "更多樓層回覆",
     "noMore": "沒有更多評論",
     "draft": "寫評論（最多 140 字）",
+    "clearDraft": "清空草稿",
+    "draftUnavailable": "草稿無法儲存在本機，關閉前請複製內容。",
     "content": "評論內容",
     "send": "發表",
     "sending": "提交中…",
@@ -389,6 +391,9 @@
     "pitchFallback": "如果手機或音訊格式不支援變調，會自動回原調並盡量保留倍速。",
     "prefetch": "Wi-Fi 下預取下一首",
     "prefetchHint": "僅預取封面、歌詞和播放位址。",
+    "listenSync": "同步網易雲聽歌記錄",
+    "listenSyncHint": "從下一首起，僅同步主帳號在線上收聽的網易雲官方歌曲和時長。不補傳歷史，年報統計以網易雲為準。",
+    "listenSyncFailed": "無法確認同步狀態，請重試。",
     "cue": "CUE 第 {count} 軌 · {name}。暫不顯示整軌同名歌詞，以免時間錯位。"
   },
   "network": {

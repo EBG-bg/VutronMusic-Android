@@ -9,31 +9,26 @@ import java.util.*;
 /** Native NetEase writes and authoritative refreshes. No Node/plugin runtime is involved. */
 final class OnlineLibraryManager {
     private OnlineLibraryManager() { }
-    private static NeteaseApi api(Context context, String cookie) throws IOException {
+    private static void sameSession(Context context, SessionStore.Version login) throws IOException {
         LocalOnlyMode.requireOnline(context);
-        if (cookie.isEmpty()) throw new IOException("请先登录网易云");
-        return MusicConnectivity.netease(context, cookie, () -> !LocalOnlyMode.enabled(context) && cookie.equals(SessionStore.load(context)));
+        if (!login.current()) throw new IOException("登录状态已变化，请刷新后重试");
     }
-    private static void sameSession(Context context, String cookie) throws IOException {
-        LocalOnlyMode.requireOnline(context);
-        if (!cookie.equals(SessionStore.load(context))) throw new IOException("登录状态已变化，请刷新后重试");
-    }
-    static JSONObject liked(Context context) throws Exception {
-        String cookie = SessionStore.load(context); NeteaseApi api = api(context, cookie);
+    static JSONObject liked(Context context, SessionStore.Version login) throws Exception {
+        NeteaseApi api = MusicConnectivity.authenticated(context, login);
         long uid = api.profile().getLong("userId");
         JSONArray ids = new JSONArray(new ArrayList<>(api.likedTracks(uid)));
-        sameSession(context, cookie);
+        sameSession(context, login);
         return new JSONObject().put("userId", uid).put("likedIds", ids);
     }
-    static JSONObject read(Context context, long playlistId) throws Exception {
-        String cookie = SessionStore.load(context); NeteaseApi api = api(context, cookie);
+    static JSONObject read(Context context, SessionStore.Version login, long playlistId) throws Exception {
+        NeteaseApi api = MusicConnectivity.authenticated(context, login);
         long uid = api.profile().getLong("userId");
         JSONObject result = snapshot(api, uid, playlistId);
-        sameSession(context, cookie); cache(context, result);
+        sameSession(context, login); cache(context, result);
         return result;
     }
-    static JSONObject mutate(Context context, JSONObject options) throws Exception {
-        String cookie = SessionStore.load(context); NeteaseApi api = api(context, cookie);
+    static JSONObject mutate(Context context, SessionStore.Version login, JSONObject options) throws Exception {
+        NeteaseApi api = MusicConnectivity.authenticated(context, login);
         long uid = api.profile().getLong("userId"), pid = options.optLong("playlistId"), tid = options.optLong("trackId");
         String action = options.optString("action");
         long deleted = 0, created = 0;
@@ -49,7 +44,7 @@ final class OnlineLibraryManager {
             case "reorder": api.reorderPlaylistTracks(pid, options.optJSONArray("trackIds")); break;
             default: throw new IOException("歌单操作无效");
         }
-        sameSession(context, cookie);
+        sameSession(context, login);
         if (deleted > 0) try { PlaylistCache.removePlaylist(context, uid, deleted); }
         catch (IOException error) { Log.w("VutronOnlineLibrary", "Deleted playlist cache cleanup failed", error); }
         long refreshId = options.optLong("refreshPlaylistId");
@@ -57,10 +52,10 @@ final class OnlineLibraryManager {
         if (refreshId == deleted) refreshId = 0;
         try {
             JSONObject result = snapshot(api, uid, refreshId);
-            sameSession(context, cookie); cache(context, result);
+            sameSession(context, login); cache(context, result);
             return result.put("committed", true).put("deletedPlaylistId", deleted).put("createdPlaylistId", created);
         } catch (Exception refreshError) {
-            sameSession(context, cookie);
+            sameSession(context, login);
             return new JSONObject().put("userId", uid).put("committed", true).put("refreshFailed", true)
                     .put("deletedPlaylistId", deleted).put("createdPlaylistId", created)
                     .put("message", "操作已提交，但服务端数据刷新失败，请先重新同步，避免重复操作。" + String.valueOf(refreshError.getMessage()));

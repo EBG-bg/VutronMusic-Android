@@ -43,6 +43,14 @@ public final class SessionStore {
             }
         }
 
+        /** Open the session once on the worker. Queued work must not read a later login. */
+        String loadIfCurrent(Context context) throws java.io.IOException {
+            synchronized (SessionStore.class) {
+                if (!current()) throw new java.io.InterruptedIOException("登录状态已变化，请重试");
+                return SessionStore.load(context);
+            }
+        }
+
         String groupKey() {
             if (!hasData() && iv.isEmpty()) return "";
             try {

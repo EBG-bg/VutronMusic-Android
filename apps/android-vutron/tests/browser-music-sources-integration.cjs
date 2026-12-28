@@ -8,9 +8,9 @@ const { expect } = require('@playwright/test')
 async function settlePage(page) {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   await page.waitForFunction(() => {
-    const stage = document.querySelector('.page-stage')
-    return stage && ![...stage.classList].some(name => /-(enter|leave)-(active|from|to)$/.test(name))
-      && stage.getAnimations().every(animation => animation.playState === 'finished' || animation.playState === 'idle')
+    const stages = [...document.querySelectorAll('.page-stage, .source-page')]
+    return stages.length > 0 && stages.every(stage => ![...stage.classList].some(name => /-(enter|leave)-(active|from|to)$/.test(name))
+      && stage.getAnimations().every(animation => animation.playState === 'finished' || animation.playState === 'idle'))
   })
 }
 
@@ -83,11 +83,11 @@ async function integration(page, artifacts) {
   await page.locator('.collapse-player').click()
   await page.waitForFunction(() => {
     const stage = document.querySelector('.page-stage.page-back-enter-active')
-    return stage?.querySelector('.plugin-detail') && stage.getAnimations().some(animation => animation.transitionProperty === 'transform' && Number(animation.effect.getTiming().duration) > 1 && animation.currentTime < animation.effect.getTiming().duration)
+    return stage?.querySelector('.plugin-detail') && stage.getAnimations().some(animation => animation.animationName === 'swipe-persist-in' && animation.effect.getKeyframes().some(frame => frame.translate) && Number(animation.effect.getTiming().duration) > 1 && animation.currentTime < animation.effect.getTiming().duration)
   })
   await expect(page.locator('.plugin-detail')).toContainText('Alpha playlist')
   const rapidNavigation = await page.locator('.page-stage[data-slide-active]').evaluate(element => {
-    const animation = element.getAnimations().find(row => row.transitionProperty === 'transform')
+    const animation = element.getAnimations().find(row => row.animationName === 'swipe-persist-in')
     return { phase: element.className, time: animation?.currentTime, duration: animation?.effect.getTiming().duration }
   })
   assert.ok(rapidNavigation.phase.includes('page-back-enter-active') && rapidNavigation.time < rapidNavigation.duration, JSON.stringify(rapidNavigation))
@@ -351,7 +351,7 @@ async function main() {
   const packageInfo = JSON.parse(fs.readFileSync(path.join(app, 'package.json'), 'utf8').replace(/^\uFEFF/, ''))
   const releaseInfo = JSON.parse(fs.readFileSync(path.join(app, 'mobile-release.json'), 'utf8').replace(/^\uFEFF/, ''))
   const expectOfficial = process.env.VUTRON_EXPECT_OFFICIAL === '1' || !fs.existsSync(path.join(app, '_private/build-personal.json'))
-  const artifacts = path.resolve(app, '../../_analysis', expectOfficial ? 'mobile-' + packageInfo.version : 'music-sources-integration', 'music-sources')
+  const artifacts = process.env.VUTRON_TEST_ARTIFACTS || path.resolve(app, '../../_analysis', expectOfficial ? 'mobile-' + packageInfo.version : 'music-sources-integration', 'music-sources')
   fs.mkdirSync(artifacts, { recursive: true })
   const { createServer } = await import('vite')
   const server = await createServer({

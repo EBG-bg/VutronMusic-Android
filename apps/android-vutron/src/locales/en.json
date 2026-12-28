@@ -360,6 +360,8 @@
     "moreReplies": "More replies",
     "noMore": "No more comments",
     "draft": "Write a comment (up to 140 characters)",
+    "clearDraft": "Clear draft",
+    "draftUnavailable": "Draft could not be saved on this device. Copy it before closing.",
     "content": "Comment text",
     "send": "Post",
     "sending": "Submitting…",
@@ -389,6 +391,9 @@
     "pitchFallback": "if unsupported by this device or file, original pitch is kept while preserving speed where possible.",
     "prefetch": "Preload the next track on Wi-Fi",
     "prefetchHint": "Fetch artwork, lyrics and the stream URL only.",
+    "listenSync": "Sync listening history to NetEase",
+    "listenSyncHint": "From the next song, share official tracks and listening time with NetEase while online. Main account only. No past plays. NetEase decides what counts in your year in review.",
+    "listenSyncFailed": "Could not confirm sync status. Try again.",
     "cue": "CUE track {count} · {name}. Whole-recording lyric sidecars are skipped to avoid incorrect timing."
   },
   "network": {

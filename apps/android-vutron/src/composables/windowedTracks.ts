@@ -2,6 +2,7 @@ export interface WindowedScrollPosition { key: string | number; index: number; o
 type WindowedPreview = { start: number; padding: number; scroll: number }
 type WindowedViewState = { measured: Map<string | number, number>; position?: WindowedScrollPosition; preview?: WindowedPreview }
 const viewStates = new Map<string, WindowedViewState>()
+const maxRememberedHeights = 20_000
 export function readWindowedViewState(key: string) {
   const state = viewStates.get(key)
   if (state) { viewStates.delete(key); viewStates.set(key, state) }
@@ -9,10 +10,12 @@ export function readWindowedViewState(key: string) {
 }
 export function peekWindowedPreview(key: string) { return viewStates.get(key)?.preview }
 export function saveWindowedViewState(key: string, measured: ReadonlyMap<string | number, number>, position?: WindowedScrollPosition, preview?: WindowedPreview) {
-  const values = [...measured].slice(-20_000)
-  viewStates.delete(key); viewStates.set(key, { measured: new Map(values), position, preview })
+  const saved = new Map<string | number, number>()
+  let skip = measured.size - maxRememberedHeights
+  measured.forEach((height, id) => { if (skip-- <= 0) saved.set(id, height) })
+  viewStates.delete(key); viewStates.set(key, { measured: saved, position, preview })
   let count = [...viewStates.values()].reduce((total, state) => total + state.measured.size, 0)
-  while (viewStates.size > 24 || count > 20_000 && viewStates.size > 1) {
+  while (viewStates.size > 24 || count > maxRememberedHeights && viewStates.size > 1) {
     const first = viewStates.keys().next().value!
     count -= viewStates.get(first)!.measured.size; viewStates.delete(first)
   }
@@ -27,12 +30,15 @@ export interface WindowedTrackListHandle {
 
 /** Prefix heights keep scrolling and measurement updates logarithmic in library size. */
 export class MeasuredTrackHeights {
-  private tree: number[]
-  private values: number[]
+  private readonly tree: Float64Array
+  private readonly values: Float64Array
   constructor(readonly keys: readonly (string | number)[], estimate: number, measured: ReadonlyMap<string | number, number> = new Map()) {
-    this.values = keys.map(key => measured.get(key) ?? estimate)
-    this.tree = [0, ...this.values]
+    this.values = new Float64Array(keys.length)
+    this.tree = new Float64Array(keys.length + 1)
     for (let i = 1; i < this.tree.length; i++) {
+      const height = measured.size ? measured.get(keys[i - 1]!) ?? estimate : estimate
+      this.values[i - 1] = height
+      this.tree[i]! += height
       const parent = i + (i & -i)
       if (parent < this.tree.length) this.tree[parent]! += this.tree[i]!
     }

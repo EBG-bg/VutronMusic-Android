@@ -5,7 +5,7 @@ const vue = require('vue'), ts = require('typescript')
 function fixture({ native = true, stored = 'auto', systemDark = false, failure } = {}) {
   const source = fs.readFileSync(path.join(__dirname, '../src/platform/appearance.ts'), 'utf8')
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  const calls = [], warnings = [], listeners = new Map(), storage = new Map([['vutron:appearance', stored]])
+  const calls = [], warnings = [], themeColors = [], listeners = new Map(), storage = new Map([['vutron:appearance', stored]])
   const root = { dataset: {}, style: { setProperty() {} } }, module = { exports: {} }
   vm.runInNewContext(code, {
     module, exports: module.exports,
@@ -19,25 +19,28 @@ function fixture({ native = true, stored = 'auto', systemDark = false, failure }
       throw new Error(id)
     },
     localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k,v) => storage.set(k,v) },
-    document: { documentElement: root, createElement: () => ({ dataset: {} }), head: { append() {} }, querySelector: () => ({ setAttribute() {} }) },
+    document: { documentElement: root, createElement: () => ({ dataset: {} }), head: { append() {} }, querySelector: () => ({ setAttribute: (_name, value) => themeColors.push(value) }) },
     window: { matchMedia: () => ({ matches: systemDark, addEventListener: (name,fn) => listeners.set(name,fn) }) },
     console: { warn: (...args) => warnings.push(args) }
   })
-  return { api: module.exports, calls, warnings, listeners, root }
+  return { api: module.exports, calls, warnings, themeColors, listeners, root }
 }
 
 test('native system bars follow the resolved theme and ignore accent-only changes', async () => {
   const f = fixture()
   assert.deepEqual(f.calls,[{ dark: false }])
+  assert.deepEqual(f.themeColors, ['#f6f8fc'])
   f.api.accent.value = '#335eea'; await vue.nextTick()
   assert.equal(f.calls.length,1)
   f.api.appearance.value = 'dark'; await vue.nextTick()
   assert.deepEqual(f.calls,[{ dark: false },{ dark: true }])
+  assert.equal(f.themeColors.at(-1), '#141519')
   assert.equal(f.root.dataset.theme,'dark')
   f.listeners.get('change')({ matches: false }); await vue.nextTick()
   assert.equal(f.calls.length,2,'Explicit dark remains dark when the system changes')
   f.api.appearance.value = 'auto'; await vue.nextTick()
   assert.deepEqual(f.calls.at(-1),{ dark: false })
+  assert.equal(f.themeColors.at(-1), '#f6f8fc')
   f.listeners.get('change')({ matches: true }); await vue.nextTick()
   assert.deepEqual(f.calls.at(-1),{ dark: true })
 })

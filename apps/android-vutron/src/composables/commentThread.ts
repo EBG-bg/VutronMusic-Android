@@ -70,15 +70,17 @@ export function createCommentThread(target: Ref<VutronCommentTarget>, account: R
     catch (value) { if (token === generation) { row.liked = previous; row.likedCount = count; error.value = failure(value) } }
     finally { if (token === generation) busy.value = false }
   }
-  async function submit(action: 'add' | 'reply' | 'delete', text: string, row?: VutronComment) {
+  async function submit(action: 'add' | 'reply' | 'delete', text: string, row?: { id: string; userId?: string }) {
     if (!enabled.value || expired.value || busy.value) return false
     const content = text.trim()
     if (action !== 'delete' && (!content || Array.from(content).length > 140)) { error.value = t('mobile.runtimeText.commentLength'); return false }
     if (action === 'delete' && (!row || row.userId !== account.value)) return false
     const token = generation; busy.value = true; error.value = ''
     try {
-      await vutronPlugin.manageComment({ ...target.value, action, content, commentId: row?.id })
-      if (!valid(token)) return false
+      const result = await vutronPlugin.manageComment({ ...target.value, action, content, commentId: row?.id })
+      if (!result.committed) throw new Error(t('mobile.runtimeText.commentsFailed'))
+      // A confirmed post still consumes its draft if the sheet closed during the request.
+      if (!valid(token)) return true
       // Writes use authoritative refresh, including independent reply pagination.
       const refreshGeneration = generation + 1
       await load(true, true)

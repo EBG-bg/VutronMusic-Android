@@ -43,6 +43,7 @@ final class LocalOnlyMode {
         AndroidPluginManager.onNetworkPolicyChanged(context);
         AndroidPlaybackService.invalidatePrefetchForPolicyChange();
         if (enabled && (!previous || manual && !previousManual)) {
+            NeteaseListenSync.cancel();
             AudioCache.cancelNetworkDownloads();
             ArtworkCache.cancelNetworkDownloads();
             // A temporary outage must not release a buffered player or its cursor.

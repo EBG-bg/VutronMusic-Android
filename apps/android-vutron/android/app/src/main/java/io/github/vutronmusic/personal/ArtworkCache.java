@@ -42,6 +42,10 @@ final class ArtworkCache {
     private static final java.util.Set<HttpURLConnection> CONNECTIONS = new java.util.HashSet<>();
     private static final ArtworkTasks WORKER = ArtworkTasks.create();
     private static final java.util.concurrent.atomic.AtomicLong CACHE_REVISION = new java.util.concurrent.atomic.AtomicLong();
+    // File changes affect playback artwork but must not cancel unrelated pending downloads.
+    // Writers hold CACHE_LOCK. Readers on the playback bridge never wait for a disk scan.
+    private static volatile long contentVersion;
+    static long contentVersion() { return contentVersion; }
     // Display-only reuse when persistent caching is full/disabled. Account revisions
     // are part of owned keys; this bounded cache is never included in backups.
     private static final java.util.LinkedHashMap<String, DisplayImage> DISPLAY = new java.util.LinkedHashMap<>(16, .75f, true);
@@ -371,6 +375,7 @@ final class ArtworkCache {
             long size = staged.length();
             if (!fits(current.bytes, current.count, capacityMiB(context) * MIB, size)) return false;
             if (!BackupCacheArchive.moveNew(staged, context.getFilesDir(), DIRECTORY, name)) return false;
+            contentVersion++;
             usage = new Usage(current.bytes + size, current.count + 1);
             return true;
         }
@@ -379,6 +384,7 @@ final class ArtworkCache {
     /** Called after restoring externally prepared cached files. A normal write updates the inventory directly. */
     static void refreshUsage(Context context) {
         synchronized (CACHE_LOCK) {
+            contentVersion++;
             measuredRoot = null; usage = null;
             preferences(context).edit().remove(FULL_AT).remove(FULL_BYTES).apply();
         }
@@ -454,6 +460,7 @@ final class ArtworkCache {
             long size = partial.length();
             requireSpace(context, revision, key, size);
             if (!partial.renameTo(target)) throw new IOException("Artwork commit failed");
+            contentVersion++;
             Usage current = usage(context);
             usage = new Usage(current.bytes + size, current.count + 1);
         }

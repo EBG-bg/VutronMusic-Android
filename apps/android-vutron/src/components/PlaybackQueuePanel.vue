@@ -30,6 +30,13 @@ function keyedTracks(tracks: VutronTrack[]) {
 }
 const insertedTracks = computed(() => keyedTracks(store.playbackQueue.upNext))
 const playlistTracks = computed(() => keyedTracks(store.playbackQueue.tracks))
+const awaitingRows = computed(() => store.queueLoading && !playlistTracks.value.length)
+const playlistCount = computed(() => awaitingRows.value ? store.playback.queueCount ?? 0 : playlistTracks.value.length)
+const numberWidth = computed(() => String(playlistCount.value).length + 'ch')
+const rowHeight = 54
+// Reserve at most the panel height. Showing thousands of placeholders would defeat windowing.
+const pendingRows = computed(() => Math.min(Math.ceil(780 / rowHeight), playlistCount.value
+  + (insertedTracks.value.length ? 0 : store.playback.upNextCount ?? 0)))
 const queueItemKey = (item: { key: string }) => item.key
 const currentKey = computed(() => `${store.playback.queueToken ?? ''}:${playlistTracks.value[store.playbackQueue.index]?.key ?? ''}`)
 let manualScroll = false
@@ -64,8 +71,8 @@ watch(() => store.queueOpen, async open => {
 }, { flush: 'sync' })
 // Opening reads the latest native queue asynchronously. A newer current item must
 // replace the initial estimate without mounting all preceding tracks.
-watch(currentKey, async () => {
-  if (!store.queueOpen || manualScroll) return
+watch(() => store.queueOpen ? currentKey.value : undefined, async (_, previous) => {
+  if (previous === undefined || !store.queueOpen || manualScroll) return
   await nextTick()
   if (store.queueOpen && !manualScroll) await locateCurrent(false)
 })
@@ -75,12 +82,12 @@ watch(currentKey, async () => {
     <div v-if="store.queueOpen" class="queue-layer" @click.self="store.queueOpen = false">
       <section ref="panel" class="queue-panel" role="dialog" aria-modal="true" :aria-label="$t('mobile.player.queue')" tabindex="-1" :inert="Boolean(actionDialog)">
         <SheetDragHandle @close="store.queueOpen = false" />
-        <header data-sheet-drag-handle><div><h2>{{ $t('mobile.player.queue') }}</h2><small>{{ $t('mobile.common.tracks', { count: store.playbackQueue.tracks.length }) }} · {{ [$t('mobile.player.listLoop'), $t('mobile.player.singleLoop'), $t('mobile.player.shuffle')][store.playbackQueue.mode] }}</small></div><button class="icon-button" type="button" :aria-label="$t('mobile.player.closeQueue')" @click="store.queueOpen = false"><OriginalIcon name="close" /></button>
+        <header data-sheet-drag-handle><div><h2>{{ $t('mobile.player.queue') }}</h2><small>{{ $t('mobile.common.tracks', { count: playlistCount }) }} · {{ [$t('mobile.player.listLoop'), $t('mobile.player.singleLoop'), $t('mobile.player.shuffle')][store.playbackQueue.mode] }}</small></div><button class="icon-button" type="button" :aria-label="$t('mobile.player.closeQueue')" @click="store.queueOpen = false"><OriginalIcon name="close" /></button>
           <ScrollReturn :target="scrollPanel" :key="store.playback.queueToken" @jump="markManual" />
           <button class="queue-locate" type="button" :disabled="store.playbackQueue.index < 0" @click="locateCurrent()"
             :title="$t('mobile.player.locateCurrent')" :aria-label="$t('mobile.player.locateCurrent')"><LocateFixed :size="20" aria-hidden="true" /></button>
         </header>
-        <div ref="scrollPanel" class="queue-scroll" @wheel.passive="markManual" @touchmove.passive="markManual" @keydown="markManual">
+        <div ref="scrollPanel" class="queue-scroll" :style="{ '--queue-number-width': numberWidth }" @wheel.passive="markManual" @touchmove.passive="markManual" @keydown="markManual">
           <h3>{{ $t('mobile.common.playing') }}</h3>
           <Transition name="queue-current" mode="out-in"><p :key="store.playback.trackId" class="queue-current">{{ store.playback.title || $t('mobile.common.notPlaying') }}</p></Transition>
           <Transition name="queue-section">
@@ -91,11 +98,17 @@ watch(currentKey, async () => {
               </WindowedTrackList>
             </section>
           </Transition>
-          <div class="queue-section-title"><h3>{{ $t('mobile.player.playlist') }}</h3></div>
-          <WindowedTrackList ref="playlistList" :items="playlistTracks" :item-key="queueItemKey" :scroll-target="scrollPanel" :initial-index="initialQueueIndex" :initial-position="initialQueuePosition" :gap="0" :estimated-height="54" animate-changes class="queue-items">
+          <div class="queue-section-title">
+            <h3>{{ $t('mobile.player.playlist') }}</h3>
+            <small v-if="awaitingRows" role="status">{{ $t('mobile.ordering.loading') }}</small>
+          </div>
+          <div v-if="awaitingRows" class="queue-pending" aria-hidden="true" :style="{ '--queue-row-height': rowHeight + 'px' }">
+            <div v-for="i in pendingRows" :key="i" class="queue-placeholder" />
+          </div>
+          <WindowedTrackList v-else ref="playlistList" :items="playlistTracks" :item-key="queueItemKey" :scroll-target="scrollPanel" :initial-index="initialQueueIndex" :initial-position="initialQueuePosition" :gap="0" :estimated-height="rowHeight" animate-changes class="queue-items">
             <template #default="{ item: { track, index } }"><div class="queue-row" :class="{ current: index === store.playbackQueue.index }"><button type="button" class="queue-track" :aria-current="index === store.playbackQueue.index ? 'true' : undefined" @click="store.playQueueIndex(index)"><span class="queue-number">{{ index + 1 }}</span><span><b>{{ track.name }}</b><small>{{ track.artists?.join(' / ') }}</small></span></button><button type="button" class="icon-button" :aria-label="$t('mobile.player.removeTrack', { name: track.name })" @click="store.removeQueueTrack(index)"><OriginalIcon name="close" /></button></div></template>
           </WindowedTrackList>
-          <Transition name="queue-section"><p v-if="!playlistTracks.length" class="empty-state">{{ $t('mobile.library.noQueue') }}</p></Transition>
+          <Transition name="queue-section"><p v-if="!awaitingRows && !playlistTracks.length" class="empty-state">{{ $t('mobile.library.noQueue') }}</p></Transition>
         </div>
       </section>
     </div>
@@ -103,6 +116,11 @@ watch(currentKey, async () => {
 </template>
 
 <style scoped>
+.queue-placeholder { height: var(--queue-row-height); display: grid; align-content: center; gap: 7px; font-size: calc(11px * var(--ui-font-scale, 1)); margin-inline: calc(18px + max(22px, var(--queue-number-width))) 52px; }
+.queue-placeholder::before, .queue-placeholder::after { content: ''; height: 10px; width: 58%; border-radius: 5px; background: var(--line); }
+.queue-placeholder::after { height: 7px; width: 32%; opacity: .65; }
+.queue-placeholder:nth-child(3n+2)::before { width: 76%; }
+.queue-placeholder:nth-child(3n)::before { width: 46%; }
 .queue-items { position: relative; }
 .queue-panel > header { gap: 4px; }
 .queue-panel > header > div { margin-right: auto; min-width: 0; }

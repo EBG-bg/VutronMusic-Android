@@ -63,7 +63,7 @@ watch([appearance, accent, resolvedAppearance], () => {
   const rgb = [1, 3, 5].map(start => parseInt(accent.value.slice(start, start + 2), 16))
   root.style.setProperty('--on-accent', luminance(rgb) > 0.179 ? '#000' : '#fff')
   root.style.setProperty('--control-accent', controlAccent(rgb, resolvedAppearance.value === 'dark'))
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', resolvedAppearance.value === 'dark' ? '#222222' : '#ffffff')
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', resolvedAppearance.value === 'dark' ? '#141519' : '#f6f8fc')
   if (localStorage.getItem('vutron:appearance') !== appearance.value) localStorage.setItem('vutron:appearance', appearance.value)
   if (localStorage.getItem('vutron:accent') !== accent.value) localStorage.setItem('vutron:accent', accent.value)
 }, { immediate: true })

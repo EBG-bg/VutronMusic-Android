@@ -9,6 +9,7 @@ import UserBackupSettings from './UserBackupSettings.vue'
 import CacheSettings from './CacheSettings.vue'
 import SettingsSwitchRow from './SettingsSwitchRow.vue'
 import LyricOverlaySettings from './LyricOverlaySettings.vue'
+import NeteaseListenSettings from './NeteaseListenSettings.vue'
 import CollapsibleSettingsCard from './CollapsibleSettingsCard.vue'
 import SleepTimerSettings from './SleepTimerSettings.vue'
 import ProfileAvatar from './ProfileAvatar.vue'
@@ -17,6 +18,7 @@ import PlaybackSourcePolicySettings from './PlaybackSourcePolicySettings.vue'
 import { playlistSortHints } from '../platform/interfacePreferences'
 import { appNavigation } from '../composables/navigationGuard'
 
+defineProps<{ preview?: boolean }>()
 const store = useAndroidShellStore()
 const emit = defineEmits<{ requestLogin: []; localMode: []; openOffline: []; openPlugins: [] }>()
 
@@ -42,6 +44,7 @@ const emit = defineEmits<{ requestLogin: []; localMode: []; openOffline: []; ope
         <h3 class="settings-group-label">{{ $t('mobile.refinements.playbackGroup') }}</h3>
         <SleepTimerSettings />
         <LyricOverlaySettings />
+        <NeteaseListenSettings v-if="store.profile" :user-id="store.profile.userId" :preview="preview" />
         <h3 class="settings-group-label">{{ $t('mobile.experience.sourcesGroup') }}</h3>
         <button type="button" class="settings-card settings-source-link" @click="appNavigation.run(() => emit('openPlugins'))">
           <span class="settings-icon"><OriginalIcon name="explore" /></span><span>{{ $t('mobile.plugins.manageSources') }}</span><OriginalIcon name="down" class="settings-link-chevron" />

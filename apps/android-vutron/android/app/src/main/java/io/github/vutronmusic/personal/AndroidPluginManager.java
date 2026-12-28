@@ -226,7 +226,7 @@ final class AndroidPluginManager {
         if (expectedScope != null && !expectedScope.isEmpty()) request.put("expectedAccountScope", expectedScope);
         // Only foreground catalog reads are evidence here. The player reports
         // its final failure itself, and images, lyrics and polling are auxiliary.
-        boolean observe = NetworkReadScope.active() && !"local".equals(installed.optString("type"))
+        boolean observe = NetworkReadScope.observePluginFailure() && !"local".equals(installed.optString("type"))
                 && !"systemPing".equals(method) && !"getAccount".equals(method);
         MusicConnectivity.Request network = observe ? MusicConnectivity.capture(context) : null;
         JSONObject response;

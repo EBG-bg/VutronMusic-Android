@@ -101,16 +101,17 @@ final class PlaybackRequest {
         return toIntent(context, song, source, autoPlay, location).putExtra("usedPrefetchedSource", usedPrefetchedSource);
     }
 
-    static Intent prepareRecovery(Context context, JSONObject selected, boolean autoPlay, String cookie, String rejectedMatch) throws Exception {
+    static Intent prepareRecovery(Context context, JSONObject selected, boolean autoPlay,
+                                  SessionStore.Version login, String rejectedMatch) throws Exception {
         JSONObject song = new JSONObject(selected.toString());
         NeteasePlaybackPolicy.Gate account = () -> {
             LocalOnlyMode.requireOnline(context);
-            if (!cookie.equals(SessionStore.load(context))) throw new IOException("登录状态已变化，请重新播放");
+            if (!login.current()) throw new IOException("登录状态已变化，请重新播放");
         };
         long neteaseId = song.optLong("id");
         JSONObject location = NeteaseRadioLibrary.isProgram(song) ? NeteaseRadioLibrary.resolve(context, song, true)
                 : PluginMedia.isPlugin(song) ? PluginMedia.retryNetease(context, song, rejectedMatch)
-                : rejectedMatch.isEmpty() ? PlaybackSourceResolver.resolveCompatible(context, neteaseId, cookie, account)
+                : rejectedMatch.isEmpty() ? PlaybackSourceResolver.resolveCompatible(context, neteaseId, login.loadIfCurrent(context), account)
                 : PlaybackSourceResolver.resolveOtherMatch(context, neteaseId, rejectedMatch, account);
         song.put("playbackSource", location.optString("source", "netease"))
                 .put("playbackBitrate", location.optLong("br", location.optLong("bitrate", 0)))
@@ -184,6 +185,7 @@ final class PlaybackRequest {
         song.put("playbackSource", entry.source).put("playbackBitrate", entry.bitrate)
                 .put("playbackFormat", entry.format).put("playbackLossless", entry.lossless)
                 .put("playbackCached", true);
+        NeteaseListenSync.applyCachedOrigin(song, entry.song);
     }
 
     static JSONObject remembered(Context context) throws Exception {

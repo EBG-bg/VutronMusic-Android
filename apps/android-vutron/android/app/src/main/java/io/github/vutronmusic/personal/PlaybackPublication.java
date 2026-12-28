@@ -33,4 +33,10 @@ final class PlaybackPublication {
     }
 
     void checkpointSaved(long now) { checkpointAt = now; checkpointSaved = true; }
+
+    // Keep startup, buffering and idle-service housekeeping active. A paused, prepared
+    // player has no moving clock except for a deadline-based sleep timer.
+    static boolean needsProgressTick(boolean prepared, boolean playing, boolean requested, PlaybackSleepPlan timer) {
+        return !prepared || playing || requested || timer.needsWallClock();
+    }
 }

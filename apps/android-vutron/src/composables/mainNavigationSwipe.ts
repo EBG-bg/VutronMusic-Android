@@ -1,4 +1,23 @@
-import { computed, nextTick, onBeforeUnmount, ref, watch, type Ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch, type CSSProperties, type ObjectDirective, type Ref } from 'vue'
+
+/** Move only the mounted surface on each drag frame. Leave transitions own the outgoing element. */
+export function bindSwipeStyle(read: () => CSSProperties): ObjectDirective<HTMLElement> {
+  const stops = new WeakMap<HTMLElement, () => void>()
+  return {
+    beforeMount(element) {
+      stops.set(element, watch(read, (next, previous) => {
+        for (const name in previous) if (!(name in next)) element.style.removeProperty(name)
+        for (const [name, value] of Object.entries(next)) {
+          if (value !== previous?.[name as keyof CSSProperties]) element.style.setProperty(name, value)
+        }
+      }, { immediate: true, flush: 'post' }))
+    },
+    beforeUnmount(element) {
+      stops.get(element)?.()
+      stops.delete(element)
+    },
+  }
+}
 
 export interface HorizontalDrag {
   move(distance: number): void
@@ -218,9 +237,15 @@ export function useMainNavigationSwipe<T extends string>(
     if (cancelled) active.cancel()
     else active.finish()
     reset()
-    // A rollback replaces the held page in the same render, without an enter/leave pair.
-    if (cancelled) void nextTick(() => { if (!scrub) scrubbing.value = false })
-    else scrubbing.value = false
+    if (!cancelled) { scrubbing.value = false; return }
+    // Cancellation removes the preview immediately. Commit the reset with transitions
+    // still off, or a short drag can animate back across an already empty slot.
+    void nextTick(() => {
+      if (scrub) return
+      const pane = options.viewport?.()?.querySelector<HTMLElement>(':scope > [data-slide-active]')
+      if (pane) void getComputedStyle(pane).translate
+      scrubbing.value = false
+    })
   }
   watch([current, () => tabs.value.join('\0')], input.cancel, { flush: 'sync' })
   return { style, holding, position, releasedOffset, releasedDirection, offset, neighbor, travel, peekTop, peekStyle, hideCommittedPeek, prepareEnter, prepareLeave, scrubbing, beginProgrammatic, moveProgrammatic, finishProgrammatic, ...input }

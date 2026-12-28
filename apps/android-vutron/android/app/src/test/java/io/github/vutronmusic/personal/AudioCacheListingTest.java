@@ -156,6 +156,50 @@ public class AudioCacheListingTest {
         assertFalse(new File(root, "index.json").exists());
     }
 
+    @Test public void replacingPlaylistContextCannotTurnAnOldRadioCacheIntoAnOfficialSong() throws Exception {
+        JSONObject radio = new JSONObject().put("id", 55).put("playlistVolumeKey", "netease-radio:88");
+        AudioCache.Entry entry = add(55, 100, 7, radio);
+        JSONObject queued = new JSONObject().put("id", 55).put("playlistVolumeKey", "cache:all");
+        PlaybackRequest.cachedPlayback(queued, entry);
+        assertTrue(queued.getBoolean("cachedListenExcluded"));
+        assertFalse(NeteaseListenSync.eligible(queued.put("playbackSource", "netease"), false, false));
+        assertFalse(entry.song.has("cachedListenExcluded"));
+    }
+
+    @Test public void oldCachedPlaylistIsUsedOnlyForItsOwnerWithoutChangingQueueOrIndex() throws Exception {
+        JSONObject original = new JSONObject().put("id", 61).put("album", "Title only")
+                .put("playlistVolumeKey", "netease:71").put("playlistOrderScope", "netease:7");
+        AudioCache.Entry entry = add(61, 100, 7, original, "netease");
+        JSONObject queued = AudioCache.list(null).get(0).put("source", "cache").put("playlistVolumeKey", "cache:all");
+        queued.remove("playlistOrderScope");
+        String before = entry.song.toString();
+        PlaybackRequest.cachedPlayback(queued, entry);
+        assertTrue(NeteaseListenSync.eligible(queued, false, false));
+        assertEquals(71, NeteaseListenSync.sourceId(queued, "7:synthetic"));
+        assertEquals(0, NeteaseListenSync.sourceId(queued, "70:other"));
+        assertEquals("cache:all", queued.getString("playlistVolumeKey"));
+        assertFalse(queued.has("playlistOrderScope"));
+        assertEquals(before, entry.song.toString());
+        assertEquals(0, ((ReadTrackedFile) entry.file).contentPathReads);
+
+        queued.put("albumId", 62);
+        assertEquals(62, NeteaseListenSync.sourceId(queued, "7:synthetic"));
+        queued.put("playlistVolumeKey", "netease:91");
+        assertEquals(91, NeteaseListenSync.sourceId(queued, "7:synthetic"));
+    }
+
+    @Test public void cacheWithoutOwnerNeedsAnAlbumAndCannotReuseAStalePlaylist() throws Exception {
+        JSONObject original = new JSONObject().put("id", 61).put("playlistVolumeKey", "netease:71");
+        AudioCache.Entry entry = add(61, 100, 7, original, "netease");
+        JSONObject queued = new JSONObject().put("id", 61).put("playlistVolumeKey", "cache:all")
+                .put("cachedListenPlaylist", new JSONObject().put("id", 80).put("owner", 7));
+        PlaybackRequest.cachedPlayback(queued, entry);
+        assertEquals(0, NeteaseListenSync.sourceId(queued, "7:synthetic"));
+        original.put("al", new JSONObject().put("id", 62));
+        PlaybackRequest.cachedPlayback(queued, entry);
+        assertEquals(62, NeteaseListenSync.sourceId(queued, "7:synthetic"));
+    }
+
     @Test public void cacheQualityComesFromVerifiedEntryAndPluginIdentitySurvivesListing() throws Exception {
         JSONObject original = new JSONObject().put("id", 55).put("pluginId", "emby:home")
                 .put("pluginAccountScope", "account-a").put("pluginTrackId", "opaque-song")
@@ -176,6 +220,10 @@ public class AudioCacheListingTest {
     }
 
     private AudioCache.Entry add(long id, long cachedAt, long lastUsed, JSONObject song) throws Exception {
+        return add(id, cachedAt, lastUsed, song, "verified-provider");
+    }
+
+    private AudioCache.Entry add(long id, long cachedAt, long lastUsed, JSONObject song, String provider) throws Exception {
         File actual = new File(root, "track-" + id + "-00000000000000000000000000000000.audio");
         Files.write(actual.toPath(), audio);
         Constructor<AudioCache.Entry> constructor = AudioCache.Entry.class.getDeclaredConstructor(long.class,
@@ -186,7 +234,7 @@ public class AudioCacheListingTest {
         StringBuilder hash = new StringBuilder();
         for (byte value : digest) hash.append(String.format(java.util.Locale.ROOT, "%02x", value & 255));
         AudioCache.Entry entry = constructor.newInstance(id, new ReadTrackedFile(actual), song,
-                "verified-provider", 900000L, "flac", (long) audio.length, 10000L, true,
+                provider, 900000L, "flac", (long) audio.length, 10000L, true,
                 cachedAt, lastUsed, hash.toString(), AudioCache.QUALITY_POLICY);
         entries.put(id, entry);
         return entry;

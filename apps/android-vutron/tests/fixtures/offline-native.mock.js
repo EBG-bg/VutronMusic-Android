@@ -15,6 +15,8 @@ export const vutronPlugin={
   getLocalOnly:counted('getLocalOnly',status),
   setLocalOnly:counted('setLocalOnly',value=>{write('manual',value.manual??value.enabled);return status()}),
   getSession:counted('getSession',{loggedIn:true,profile:account}),
+  getNeteaseListenSync:counted('getNeteaseListenSync',({userId})=>({enabled:read('listen:'+userId,false)})),
+  setNeteaseListenSync:counted('setNeteaseListenSync',({userId,enabled})=>{write('listen:'+userId,enabled);return {enabled}}),
   createQrLogin:counted('createQrLogin',()=>{throw new Error('Unexpected QR login')}),
   loginWithCookie:counted('loginWithCookie',()=>{throw new Error('Unexpected login')}),
   restorePlayback:counted('restorePlayback',{restored:false}),

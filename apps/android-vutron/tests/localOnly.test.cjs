@@ -15,9 +15,9 @@ const cachedTrack = { id: 61, name: '离线歌曲', localUri: 'file:///cache/61.
 const cachedPlaylist = { id: 71, name: '离线歌单', trackCount: 1 }
 
 function deferred() {
-  let resolve
-  const promise = new Promise(done => { resolve = done })
-  return { promise, resolve }
+  let resolve, reject
+  const promise = new Promise((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
 }
 
 function fixture({ nativeMode = false, preference = false, sessionProfile, connected = true, handlers = {} } = {}) {
@@ -77,7 +77,8 @@ function fixture({ nativeMode = false, preference = false, sessionProfile, conne
   }
   for (const name of ['getSleepTimer', 'setSleepTimer', 'clearSleepTimer', 'retryConnectivity',
     'setTrackVolume', 'setPlaylistVolume', 'setLyricOffset', 'setCacheCapacity',
-    'appendToPlaybackQueue', 'addToPlayNext', 'removeQueueTrack', 'undoPlaybackQueue', 'playQueueIndex', 'queueMusicPlugin']) {
+    'appendToPlaybackQueue', 'addToPlayNext', 'removeQueueTrack', 'undoPlaybackQueue', 'playQueueIndex', 'queueMusicPlugin',
+    'playMixedPlaylist', 'playMusicPlugin']) {
     if (handlers[name]) native[name] = method(name, handlers[name])
   }
   const modules = new Map()
@@ -100,6 +101,7 @@ function fixture({ nativeMode = false, preference = false, sessionProfile, conne
     if (filename === path.join(appRoot, 'src/platform/vutronPlugin.ts')) return { vutronPlugin: native }
     if (filename === path.join(appRoot, 'src/plugins/bridge.ts')) return { musicPluginBridge: {
       listMusicPlugins: method('listMusicPlugins', () => ({ plugins: [] })),
+      playMusicPlugin: native.playMusicPlugin,
       callMusicPlugin: method('callMusicPlugin', () => { throw new Error('Unexpected plugin execution') })
     } }
     if (filename === path.join(appRoot, 'src/platform/motion.ts')) return motionStub
@@ -144,6 +146,150 @@ function assertLocalData(store) {
   assert.equal(store.overlaySettings.fontSize, 26)
   assert.equal(store.autoMatchSources, false)
 }
+
+test('batch queue actions check playlist membership once and keep URI, order and owner boundaries', async () => {
+  let reads = 0
+  const songs = Array.from({ length: 1000 }, (_, i) => ({ id: i + 1, name: 'Track ' + i, artists: ['Artist'] }))
+  const snapshot = () => ({ queueToken: 'batch', tracks: [], upNext: [], index: -1, mode: 0 })
+  const f = fixture({ sessionProfile: account, handlers: { addToPlayNext: snapshot, appendToPlaybackQueue: snapshot } })
+  try {
+    f.store.activeTab = 'playlist'
+    f.store.selectedPlaylist = { id: 42, name: 'Original playlist', cacheOwnerId: 123 }
+    f.store.tracks = songs.map(song => ({ ...song, get id() { reads++; return song.id } }))
+    const other = { ...songs[0], localUri: 'content://other/1', playlistVolumeKey: 'local:folder' }
+    const batch = [...songs].reverse().concat(other)
+    for (const [action, method] of [['append', 'appendToPlaybackQueue'], ['next', 'addToPlayNext']]) {
+      reads = 0
+      assert.equal(await f.store.queueTracks(batch, action), true)
+      const queued = f.argsFor(method).at(-1).tracks
+      assert.equal(queued.length, 1001)
+      assert.equal(queued[0].id, 1000)
+      assert.equal(queued[999].id, 1)
+      assert.equal(queued[999].playlistVolumeKey, 'netease:42')
+      assert.equal(queued[999].playlistOrderScope, 'netease:123')
+      assert.equal(queued[999].playlistOrderKey, '123:42')
+      assert.equal(queued[1000].playlistVolumeKey, 'local:folder')
+      assert.equal(queued[1000].playlistOrderKey, undefined)
+      assert.ok(reads <= 1000, 'Playlist id reads: ' + reads)
+    }
+  } finally { f.dispose() }
+})
+
+test('startup restores a queue summary and only the open panel asks for the five thousand rows', async () => {
+  const songs = Array.from({length:5000}, (_, i) => ({id:i+1, name:'Track ' + i, artists:['Artist']}))
+  const state = { trackId: 3018, track: songs[3017], queueToken: 'restored', queueIndex: 3017,
+    queueCount: songs.length, upNextCount: 0, mode: 2, position: 1000, playing: true }
+  const result = { queueToken:'restored', tracks:songs, index:3017, upNext:[], mode:2 }
+  let pending
+  const f = fixture({sessionProfile: account, handlers:{
+    getPlaybackState: () => ({...state}),
+    getPlaybackQueue: () => pending ? pending.promise : result
+  }})
+  try {
+    await f.store.restore()
+    f.store.stopPlaybackPolling()
+    assert.equal(f.store.playback.trackId, 3018)
+    assert.equal(f.store.playback.queueCount, 5000)
+    assert.equal(f.count('getPlaybackQueue'), 0)
+    pending = deferred()
+    const opening = f.store.showPlaybackQueue()
+    assert.equal(f.store.queueLoading, true)
+    state.position += 2000
+    await f.store.refreshPlaybackState()
+    assert.equal(f.count('getPlaybackQueue'), 1)
+    assert.equal(f.argsFor('getPlaybackQueue')[0].resolveArtwork, false)
+    pending.resolve(result)
+    await opening
+    assert.equal(f.store.queueLoading, false)
+    assert.equal(f.store.playbackQueue.tracks.length, 5000)
+    assert.equal(f.store.playbackQueue.index, 3017)
+    assert.equal(f.store.playback.position, 3000)
+    assert.equal(f.store.playbackQueue.tracks.filter(row => vue.isReactive(row)).length, 0)
+    let changedMode
+    const stop = vue.watch(() => f.store.playbackQueue.mode, mode => { changedMode = mode }, {flush:'sync'})
+    f.store.playbackQueue.mode = 1
+    stop()
+    assert.equal(changedMode, 1, 'The queue header still observes a mode change')
+  } finally { f.dispose() }
+})
+
+test('switching playback sources drops stale rows and ignores a late response after closing the queue', async () => {
+  let token = 'old', waiting
+  const snapshot = () => ({ queueToken: token, tracks: [token === 'old' ? localTrack : cachedTrack], upNext: [], index: 0, mode: 0 })
+  const f = fixture({ handlers: {
+    getPlaybackState: () => ({ trackId: snapshot().tracks[0].id, track: snapshot().tracks[0], queueToken: token,
+      queueIndex: 0, queueCount: 1, upNextCount: 0, mode: 0 }),
+    getPlaybackQueue: () => waiting ? waiting.promise : snapshot()
+  } })
+  try {
+    await f.store.restore()
+    f.store.stopPlaybackPolling()
+    await f.store.showPlaybackQueue()
+    assert.equal(f.store.playbackQueue.tracks[0].id, localTrack.id)
+    const old = snapshot()
+    waiting = deferred()
+    const late = f.store.showPlaybackQueue()
+    f.store.queueOpen = false
+    token = 'new'
+    await f.store.refreshPlaybackState()
+    assert.equal(f.store.playbackQueue.tracks.length, 0, 'Old songs should not be actionable while the new list is loading')
+    assert.equal(f.store.queueLoading, false)
+    assert.equal(f.count('getPlaybackQueue'), 2, 'No full list is needed while closed')
+    waiting.resolve(old)
+    await late
+    assert.equal(f.store.playbackQueue.tracks.length, 0)
+    waiting = deferred()
+    const opening = f.store.showPlaybackQueue()
+    assert.equal(f.store.queueLoading, true)
+    assert.equal(f.store.playbackQueue.index, -1)
+    waiting.resolve(snapshot())
+    await opening
+    assert.equal(f.store.playbackQueue.tracks[0].id, cachedTrack.id)
+    assert.equal(f.store.queueLoading, false)
+  } finally { f.dispose() }
+})
+
+test('radio, mixed and plugin playback only request the full queue while the panel is open', async () => {
+  let token = 'restored'
+  const f = fixture({ sessionProfile: account, handlers: {
+    getPlaybackState: () => ({ trackId: cachedTrack.id, track: cachedTrack, queueToken: token,
+      queueIndex: 0, queueCount: 1, upNextCount: 0, mode: 0 }),
+    getPlaybackQueue: () => ({ queueToken: token, tracks: [cachedTrack], upNext: [], index: 0, mode: 0 }),
+    play: () => { token = 'radio' },
+    playMixedPlaylist: () => { token = 'mixed' },
+    playMusicPlugin: () => { token = 'plugin' }
+  } })
+  try {
+    await f.store.restore()
+    f.store.stopPlaybackPolling()
+    const program = { id: 22, canAttemptPlayback: true, track: { ...cachedTrack, radioProgramId: 22 } }
+    await f.store.playNeteaseProgram(program)
+    assert.equal(f.store.playback.queueToken, 'radio')
+    f.store.selectedMixedPlaylist = { id: 'solo', revision: 1 }
+    await f.store.playMixedEntry('entry')
+    assert.equal(f.store.playback.queueToken, 'mixed')
+    f.store.bilibiliPlugin = { id: 'bilibili', accountScope: 'bili-a', enabled: true }
+    await f.store.playBilibiliTrack({ id: 'track', name: 'Song', pluginId: 'bilibili', playable: true })
+    assert.equal(f.store.playback.queueToken, 'plugin')
+    assert.equal(f.count('getPlaybackQueue'), 0)
+    await f.store.showPlaybackQueue()
+    assert.equal(f.count('getPlaybackQueue'), 1)
+    await f.store.playNeteaseProgram(program)
+    assert.equal(f.store.playbackQueue.queueToken, 'radio')
+    assert.equal(f.count('getPlaybackQueue'), 2, 'Switching while open reads the new queue exactly once')
+  } finally { f.dispose() }
+})
+
+test('legacy restore still loads the queue when the host has no queue counts', async () => {
+  const f = fixture({ handlers: {
+    getPlaybackQueue: () => ({ tracks:[localTrack], upNext:[], index:0, mode:0 })
+  } })
+  try {
+    await f.store.restore()
+    assert.equal(f.count('getPlaybackQueue'), 1)
+    assert.equal(f.store.playbackQueue.tracks[0].id, localTrack.id)
+  } finally { f.dispose() }
+})
 
 test('an open queue reuses only the matching response of the current edit', async () => {
   let token = 'queue-1', tracks = [cachedTrack, localTrack], upNext = [], removed
@@ -466,6 +612,67 @@ test('an open queue only fetches its full contents when queue state changes or a
   await f.store.play(localTrack, 'local:folder', [localTrack])
   assert.equal(f.count('getPlaybackQueue'), previous + 1)
   f.dispose()
+})
+
+test('steady progress needs one full track, and the same numeric ID can acquire a new cover or account', async () => {
+  let metadata = { id: 901, name: 'Track', artists: ['Artist'], pluginAccountScope: 'alpha', pluginId: 'fixture',
+    pluginTrackId: 'track-a', pluginSourceContext: { nested: ['fixture'] }, picLocalUri: 'file://cover-a' }
+  let revision = 'first', full = 0, position = 0, legacy = false
+  const f = fixture({ handlers: { getPlaybackState: options => {
+    const state = { trackId: 901, playing: true, position, duration: 180000, error: '' }
+    if (legacy) return { ...state, track: structuredClone(metadata) }
+    if (options?.knownTrackRevision === revision) return { ...state, trackRevision: revision }
+    full++
+    return { ...state, track: structuredClone(metadata), trackRevision: revision }
+  } } })
+  try {
+    await f.store.refreshPlaybackState()
+    const first = f.store.playback.track
+    for (let i = 0; i < 12; i++) {
+      position += 2000
+      await f.store.refreshPlaybackState()
+      assert.equal(f.store.playback.position, position)
+      assert.equal(f.store.playback.track, first)
+    }
+    assert.equal(full, 1)
+    metadata.picLocalUri = 'file://cover-b'; revision = 'new-cover'
+    await f.store.refreshPlaybackState()
+    assert.equal(f.store.playback.track.picLocalUri, 'file://cover-b')
+    metadata.pluginAccountScope = 'beta'; revision = 'different-account'
+    await f.store.refreshPlaybackState()
+    assert.equal(f.store.playback.track.pluginAccountScope, 'beta')
+    assert.notEqual(f.store.playback.track.pluginSourceContext, first.pluginSourceContext)
+    assert.equal(full, 3)
+    legacy = true; metadata.name = 'Older host'
+    await f.store.refreshPlaybackState()
+    assert.equal(f.store.playback.track.name, 'Older host')
+    assert.equal(f.store.playback.trackRevision, undefined)
+    legacy = false
+    await f.store.refreshPlaybackState()
+    assert.equal(full, 4)
+  } finally { f.dispose() }
+})
+
+test('a new play supersedes a slow poll, including its eventual error', async () => {
+  for (const reject of [false, true]) {
+    const old = deferred()
+    let reads = 0
+    const f = fixture({handlers: { getPlaybackState: () => ++reads === 1 ? old.promise
+      : { trackId: localTrack.id, track: localTrack, title: localTrack.name, position: 4200, playing: true, error: '' } }})
+    try {
+      const poll = f.store.refreshPlaybackState()
+      await f.store.refreshPlaybackState()
+      assert.equal(reads, 1, 'Two ordinary polls coalesce')
+      await f.store.play(localTrack, 'local:folder', [localTrack])
+      if (reject) old.reject(new Error('stale playback read'))
+      else old.resolve({ trackId: cachedTrack.id, track: cachedTrack, title: cachedTrack.name, position: 55 })
+      await poll
+      assert.equal(reads, 2)
+      assert.equal(f.store.playback.trackId, localTrack.id)
+      assert.equal(f.store.playback.position, 4200)
+      assert.equal(f.store.error, '')
+    } finally { f.dispose() }
+  }
 })
 
 test('progress polls preserve equal track branches while publishing live state and changed metadata', async () => {

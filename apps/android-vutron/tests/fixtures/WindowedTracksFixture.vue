@@ -2,6 +2,7 @@
 import { nextTick, onMounted, ref } from 'vue'
 import WindowedTrackList from '../../src/components/WindowedTrackList.vue'
 import PlaybackQueuePanel from '../../src/components/PlaybackQueuePanel.vue'
+import ScrollReturn from '../../src/components/ScrollReturn.vue'
 import type { WindowedTrackListHandle } from '../../src/composables/windowedTracks'
 import { useAndroidShellStore } from '../../src/stores/androidShell'
 const items = ref(Array.from({ length: 5000 }, (_, id) => ({ id, name: `Track ${id} ` + (id % 5 === 0 ? 'variable height wrapped title '.repeat(4) : 'short title') })))
@@ -20,6 +21,7 @@ onMounted(() => { (window as unknown as Record<string, unknown>).windowedHarness
     <WindowedTrackList v-if="shown" ref="list" :items="items" :item-key="key" :estimated-height="76" :pinned-index="pinned" :state-key="stateKey">
       <template #default="{ item, index }"><article class="fixture-track" :data-track="index"><button type="button">{{ item.name }}</button><small>{{ index }}</small><button type="button" class="fixture-action">More</button></article></template>
     </WindowedTrackList>
+    <ScrollReturn v-if="shown" page :key="stateKey" />
   </main>
   <PlaybackQueuePanel />
 </template>

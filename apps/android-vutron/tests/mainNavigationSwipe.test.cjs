@@ -110,8 +110,41 @@ function fixture(initial = 'library', options = {}) {
   const styleOffset = () => api.style.value['--page-swipe-x'] === 'none' ? 0 : parseFloat(api.style.value['--page-swipe-x'])
   function destroy() { cleanup.splice(0).forEach(callback => callback()); scope.stop() }
   function assertReleased() { assert.equal(api.holding.value,false); assert.equal(styleOffset(),0); assert.equal(api.position.value,undefined); assert.equal(document.count(),baseline.document); assert.equal(window.count(),baseline.window) }
-  return { api, root, claims, current, tabs, enabled, calls, document, window, baseline, event, touch, child, timers, styleOffset, assertReleased, destroy, advance(ms) { now += ms } }
+  return { api, bindSwipeStyle: module.exports.bindSwipeStyle, root, claims, current, tabs, enabled, calls, document, window, baseline, event, touch, child, timers, styleOffset, assertReleased, destroy, advance(ms) { now += ms } }
 }
+
+test('only changed positions are written, and a leaving page keeps its last frame', async () => {
+  const f = fixture()
+  const style = vue.shallowRef({ display: 'none' })
+  const binding = f.bindSwipeStyle(() => style.value)
+  const surface = () => {
+    const values = new Map([['--page-enter-start', '50px']]), writes = []
+    return { values, writes, style: {
+      setProperty(key, value) { values.set(key, value); writes.push(key) },
+      removeProperty(key) { values.delete(key); writes.push(key) },
+    } }
+  }
+  const page = surface(), next = surface()
+  binding.beforeMount(page)
+  assert.equal(page.values.get('display'), 'none')
+  style.value = { top: '8px', '--swipe-peek-x': '34px' }
+  await vue.nextTick()
+  assert.equal(page.values.has('display'), false)
+  page.writes.length = 0
+  style.value = { top: '8px', '--swipe-peek-x': '23px' }
+  style.value = { top: '8px', '--swipe-peek-x': '18px' }
+  await vue.nextTick()
+  assert.deepEqual(page.writes, ['--swipe-peek-x'])
+  assert.equal(page.values.get('--page-enter-start'), '50px')
+  binding.beforeMount(next)
+  style.value = { top: '8px', '--swipe-peek-x': '0px' }
+  binding.beforeUnmount(page)
+  await vue.nextTick()
+  assert.equal(page.values.get('--swipe-peek-x'), '18px')
+  assert.equal(next.values.get('--swipe-peek-x'), '0px')
+  binding.beforeUnmount(next)
+  f.destroy()
+})
 
 test('touch drags can start on ordinary buttons, role-button songs, normal playlist grids and player artwork', () => {
   for (const kind of ['button','song','playlist','cover']) {

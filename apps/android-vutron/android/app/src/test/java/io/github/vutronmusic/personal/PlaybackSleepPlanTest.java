@@ -5,6 +5,20 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class PlaybackSleepPlanTest {
+    @Test public void onlyAFadingFinalTrackNeedsMediaPositionReads() {
+        assertFalse(PlaybackSleepPlan.none().needsTrackPosition());
+        assertFalse(PlaybackSleepPlan.create("track", 0, 0, 0, 0, "one", false).needsTrackPosition());
+        PlaybackSleepPlan countdown = PlaybackSleepPlan.create("duration", 10_000, 0, 5, 0, "", false);
+        assertTrue(countdown.needsWallClock());
+        assertFalse(countdown.needsTrackPosition());
+        assertEquals(.5f, countdown.gain(7_500, 0, 0), .0001f);
+        PlaybackSleepPlan two = PlaybackSleepPlan.create("count", 0, 2, 5, 0, "one", false);
+        assertFalse(two.needsTrackPosition());
+        assertFalse(two.needsWallClock());
+        assertTrue(two.completed().needsTrackPosition());
+        assertFalse(two.completed().completed().needsTrackPosition());
+    }
+
     @Test public void legacyDeadlineAndNewRoundTripKeepWallClockExpiry() throws Exception {
         PlaybackSleepPlan legacy=PlaybackSleepPlan.read(null,8000);
         assertTrue(legacy.active());assertEquals(3000,legacy.remainingMs(5000));assertTrue(legacy.expires(8000));

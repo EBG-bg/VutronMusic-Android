@@ -10,25 +10,27 @@ final class NeteaseRadioLibrary {
     private NeteaseRadioLibrary() { }
     static final class Session {
         final Context context;
-        final String cookie;
+        final SessionStore.Version login;
         final long userId;
         final NeteaseApi api;
-        Session(Context context, long expectedUser) throws Exception {
+        Session(Context context, SessionStore.Version login, long expectedUser) throws Exception {
             this.context = context;
-            cookie = SessionStore.load(context);
+            this.login = login;
+            checkOwner();
+            String cookie = login.loadIfCurrent(context);
             String raw = context.getSharedPreferences("vutron_user", Context.MODE_PRIVATE).getString("profile", "");
             userId = raw.isEmpty() ? 0 : new JSONObject(raw).optLong("userId");
             if (userId <= 0 || cookie.isEmpty()) throw new IOException("RADIO_LOGIN_REQUIRED");
             if (expectedUser > 0 && expectedUser != userId) throw new IOException("RADIO_ACCOUNT_CHANGED");
             check();
-            api = MusicConnectivity.netease(context, cookie, () -> cookie.equals(SessionStore.load(context)) && !LocalOnlyMode.enabled(context));
+            api = MusicConnectivity.netease(context, cookie, () -> login.current() && !LocalOnlyMode.enabled(context));
         }
         void check() throws IOException {
             LocalOnlyMode.requireOnline(context);
             checkOwner();
         }
         void checkOwner() throws IOException {
-            if (!cookie.equals(SessionStore.load(context))) throw new IOException("RADIO_ACCOUNT_CHANGED");
+            if (!login.current()) throw new IOException("RADIO_ACCOUNT_CHANGED");
         }
     }
     static JSONObject summary(Context context, JSONObject value) throws Exception {
@@ -92,12 +94,13 @@ final class NeteaseRadioLibrary {
     }
     static boolean isProgram(JSONObject track) { return track != null && track.optLong("radioProgramId") > 0; }
     static JSONObject resolve(Context context, JSONObject track, boolean compatible) throws Exception {
-        String cookie = SessionStore.load(context);
+        SessionStore.Version login = SessionStore.version(context);
+        String cookie = login.loadIfCurrent(context);
         if (cookie.isEmpty()) throw new IOException("RADIO_LOGIN_REQUIRED");
         LocalOnlyMode.requireOnline(context);
-        NeteaseApi api = MusicConnectivity.unobservedApi(cookie, () -> cookie.equals(SessionStore.load(context)) && !LocalOnlyMode.enabled(context));
+        NeteaseApi api = MusicConnectivity.unobservedApi(cookie, () -> login.current() && !LocalOnlyMode.enabled(context));
         JSONObject result = compatible ? api.compatibleSongUrl(track.getLong("id")) : api.songUrl(track.getLong("id"));
-        if (!cookie.equals(SessionStore.load(context))) throw new IOException("RADIO_ACCOUNT_CHANGED");
+        if (!login.current()) throw new IOException("RADIO_ACCOUNT_CHANGED");
         // Programmes must not be matched to unrelated music on another platform.
         return EmbeddedSources.playable(context, PlaybackSourceResolver.fullTrack(result, "netease"));
     }

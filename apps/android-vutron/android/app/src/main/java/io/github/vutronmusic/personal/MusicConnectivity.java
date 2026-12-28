@@ -273,6 +273,14 @@ final class MusicConnectivity implements AutoCloseable {
     static NeteaseApi unobservedApi(String cookie, BooleanSupplier allowed) {
         return new NeteaseApi(cookie, () -> !unreachable() && allowed.getAsBoolean());
     }
+    // The transport checks its gate on every response chunk. Keep the keystore off that path.
+    static NeteaseApi authenticated(Context context, SessionStore.Version login) throws IOException {
+        LocalOnlyMode.requireOnline(context);
+        String cookie = login.loadIfCurrent(context);
+        if (cookie.isEmpty()) throw new IOException("请先登录网易云");
+        return netease(context, cookie, () -> !LocalOnlyMode.enabled(context) && login.current());
+    }
+
     static NeteaseApi netease(Context context, String cookie, BooleanSupplier allowed) {
         Context app = context.getApplicationContext();
         return unobservedApi(cookie, allowed).observeNetwork(() -> {

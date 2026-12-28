@@ -35,3 +35,33 @@ test('view measurements and anchors are scoped and bounded by total entries and 
   assert.equal(readWindowedViewState('view-0'), undefined)
   assert.equal(readWindowedViewState('view-24').position, undefined, 'Being above a list does not create a scroll-into-list anchor')
 })
+
+test('remembering a large list retains only the latest 20,000 measurements without aliasing live rows', () => {
+  const live = new Map(Array.from({ length: 25000 }, (_, i) => [i, 61.25 + i % 5]))
+  saveWindowedViewState('large', live)
+  live.clear()
+  const cached = readWindowedViewState('large').measured
+  assert.equal(cached.size, 20000)
+  assert.equal(cached.has(4999), false)
+  assert.equal(cached.get(5000), 61.25)
+  assert.equal(cached.get(24999), 65.25)
+})
+
+test('fractional heights locate exact boundaries after non-sequential row measurements', () => {
+  const keys = Array.from({ length: 137 }, (_, i) => 'track:' + i)
+  const heights = new MeasuredTrackHeights(keys, 64.25)
+  const actual = keys.map(() => 64.25)
+  for (let k = 0; k < keys.length; k++) {
+    const row = k * 47 % keys.length
+    actual[row] = 70 + k % 31 + .125
+    heights.update(row, actual[row])
+  }
+  let sum = 0
+  for (let i = 0; i < keys.length; i++) {
+    assert.equal(heights.indexAt(sum), i)
+    assert.equal(heights.offset(i), sum)
+    sum += actual[i]
+    assert.equal(heights.indexAt(sum - .01), i)
+  }
+  assert.equal(heights.total, sum)
+})

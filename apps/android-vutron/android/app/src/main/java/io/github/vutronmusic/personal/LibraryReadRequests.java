@@ -27,11 +27,11 @@ final class LibraryReadRequests {
         Group(String key) { this.key = key; }
         void progress(JSObject value, Progress publish) throws IOException {
             NetworkReadScope.check();
-            String serialized = value.toString();
             synchronized (LibraryReadRequests.this) {
+                // The batch is complete. Only requestToken differs between listeners.
                 for (var entry : callers.entrySet()) {
                     String token = entry.getValue().getString("requestToken", "");
-                    if (!token.isEmpty()) try { publish.send(token, new JSObject(serialized)); }
+                    if (!token.isEmpty()) try { publish.send(token, JSObject.fromJSONObject(value)); }
                     catch (org.json.JSONException invalid) { throw new IOException("Invalid playlist progress", invalid); }
                 }
             }

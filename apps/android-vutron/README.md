@@ -1,6 +1,6 @@
 # Vutron Music - Mobile Android
 
-Vutron Music - Mobile 的 Android 开发与构建说明。正式版为 [1.5.0](https://github.com/EBG-bg/VutronMusic-Android/releases/tag/mobile-v1.5.0)，当前预览版为 [1.5.0-preview.1](https://github.com/EBG-bg/VutronMusic-Android/releases/tag/mobile-v1.5.0-preview.1)。使用介绍、用前须知和发行状态见[仓库首页](../../README.md)，源码来源见[迁移说明](../../docs/MIGRATION.md)。
+Vutron Music - Mobile 的 Android 开发与构建说明。正式版为 [1.5.1](https://github.com/EBG-bg/VutronMusic-Android/releases/tag/mobile-v1.5.1)，历史预览版见 [1.5.0-preview.1](https://github.com/EBG-bg/VutronMusic-Android/releases/tag/mobile-v1.5.0-preview.1)。使用介绍、用前须知和发行状态见[仓库首页](../../README.md)，源码来源见[迁移说明](../../docs/MIGRATION.md)。
 
 ## 技术与目录
 
@@ -53,7 +53,7 @@ sh scripts/build-mobile.sh Debug mobile
 
 ## 版本与 Release 签名
 
-当前源码构建 `1.5.0`（`versionCode 105`）。发布标签为 `mobile-v1.5.0`，安装包为 `Vutron-Music-Mobile-1.5.0-arm64.apk`，另附同名 `.sha256` 文件。预览版 `1.5.0-preview.1` 仍可从对应 Release 获取。
+当前源码构建 `1.5.1`（`versionCode 111`）。发布标签为 `mobile-v1.5.1`，安装包为 `Vutron-Music-Mobile-1.5.1-arm64.apk`，另附同名 `.sha256` 文件。预览版 `1.5.0-preview.1` 仍可从对应 Release 获取。
 
 实际身份由 `package.json`、`mobile-release.json` 与构建入口生成，并由 Gradle 校验。不要只修改显示文字或手工替换网页中的版本号。
 
@@ -136,6 +136,10 @@ JSON 资料上限为 8 MiB，本机累计恢复资料上限为 64 MiB。缓存 Z
 本地 CUE 支持同目录、单音频 `FILE`，以 `INDEX 01` 创建虚拟曲目，保留整轨文件。分轨拥有独立进度、音量、排除项和队列身份。坏 CUE、缺文件、多 `FILE`、相对子目录或超限内容回退整轨；CUE 曲目暂不显示整轨同名歌词。目录文本暂存上限按 UTF-16 占用计 2 MiB，匹配后用真实时长完整解析，不重复解析整个目录。
 
 原生网易云入口提供歌曲评论；来源插件可按各自能力提供歌曲或其他实体评论、MV、FM 等，不能承诺全平台一致。评论按纯文本显示，原生歌曲评论每页 30 条，自动追加到 300 条后保留手动继续加载；楼层回复手动加载并可收起，不因收起丢失已载内容。
+
+评论和回复草稿按账号、来源和评论区分别保存在本机，最多保留最近 32 份。发送失败可以接着修改，发送成功只清除已提交的内容。草稿无法保存时，输入框旁会提示先复制文字。
+
+登录网易云主账号后，可在「设置 → 播放与歌词」开启「同步网易云听歌记录」。此选项默认关闭，重新登录或恢复账号后需重新开启。从下一首开始，在线收听的网易云官方歌曲达到时长条件后，应用会在播放结束或切歌时尝试同步。暂停、缓冲和拖动跳过的时间不计入收听时长，不补传历史。具体范围见[隐私说明](../../legal/PRIVACY.md)。
 
 播放页右上角提供 0.5–2.0× 倍速与音高控制，显示设定值及当前实际生效值；设备或编码不支持时解释兼容回退。歌词按实际速度推进，切后台等生命周期会提交尚未松手的改动。设置页不重复摆放这组播放控件。
 

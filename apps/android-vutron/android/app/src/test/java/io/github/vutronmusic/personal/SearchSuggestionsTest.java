@@ -78,6 +78,21 @@ public class SearchSuggestionsTest {
         assertTrue(guest.current());
     }
 
+    @Test public void aQueuedReadCannotOpenALaterSessionEvenWhenTheAccountIsRestored() {
+        Map<String, String> saved = new HashMap<>(Map.of("iv", "one", "data", "encrypted"));
+        var login = new SessionStore.Version(preferences(saved));
+        // No context is needed. The stale request must stop before accessing the keystore.
+        saved.put("iv", "after-login");
+        assertThrows(InterruptedIOException.class, () -> login.loadIfCurrent(null));
+        saved.clear();
+        assertThrows(InterruptedIOException.class, () -> login.loadIfCurrent(null));
+        var guest = new SessionStore.Version(preferences(saved));
+        saved.put("iv", "one");
+        saved.put("data", "encrypted");
+        assertTrue(login.current());
+        assertThrows(InterruptedIOException.class, () -> guest.loadIfCurrent(null));
+    }
+
     @Test public void unreadableStoredFieldsCannotKeepAnAuthenticatedReadAlive() {
         Map<String, Object> saved = new HashMap<>(Map.of("iv", "one", "data", "encrypted"));
         SharedPreferences prefs = preferences(saved);

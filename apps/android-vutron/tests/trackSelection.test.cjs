@@ -32,6 +32,26 @@ test('large-list selection count and all-selected state do not scan track metada
  assert.equal(state.selectedCount.value,5000);assert.equal(state.allSelected.value,true);assert.equal(keyReads,0)
  scope.stop()
 })
+test('idle selection skips incoming pages and a small selection stops at the last match',async()=>{
+ const scope=vue.effectScope(),rows=vue.shallowRef([]),all=Array.from({length:5000},(_,id)=>({id}))
+ let reads=0
+ const state=scope.run(()=>moduleObject.exports.useTrackSelection(rows,row=>{reads++;return String(row.id)},vue.ref('library')))
+ for(let size=1000;size<=5000;size+=1000){
+  rows.value=all.slice(0,size)
+  await vue.nextTick()
+  assert.equal(state.selected.value.length,0)
+ }
+ assert.equal(reads,0,'No row identity work when nothing is selected')
+ state.toggle(all[1]);state.toggle(all[4]);reads=0
+ rows.value=all.slice()
+ await vue.nextTick()
+ assert.equal(reads,5)
+ rows.value=all.slice(2)
+ await vue.nextTick()
+ assert.deepEqual([...state.keys.value],['4'])
+ assert.equal(state.selected.value[0],all[4])
+ scope.stop()
+})
 test('range controller survives appended pages but is replaced when the selection scope changes',async()=>{
  let loadCalls=0
  const scope=vue.effectScope(),rows=vue.ref([{id:'one'}]),owner=vue.ref('query:one'),state=scope.run(()=>moduleObject.exports.useTrackSelection(rows,row=>row.id,owner,async()=>{loadCalls++;return true}))

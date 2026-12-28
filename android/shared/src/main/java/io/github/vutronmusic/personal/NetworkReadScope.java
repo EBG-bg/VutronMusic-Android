@@ -5,16 +5,39 @@ import java.net.HttpURLConnection;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 
-/** Request-scoped cancellation, deliberately separate from playback and account mutations. */
+/** Request-scoped cancellation. Each independent read owns only its own connections. */
 public final class NetworkReadScope {
     private static final ThreadLocal<NetworkReadScope> CURRENT = new ThreadLocal<>();
     private static final java.util.concurrent.ExecutorService CLOSER = Executors.newFixedThreadPool(2, task -> {
         Thread thread = new Thread(task, "music-read-cancel"); thread.setDaemon(true); return thread;
     });
     private final Map<Object, Runnable> connections = new HashMap<>();
+    private final boolean playback;
     private volatile boolean cancelled;
+
+    public NetworkReadScope() { this(false); }
+    private NetworkReadScope(boolean playback) { this.playback = playback; }
+
+    /** Interrupting a worker alone does not unblock every HTTP read. Tie its connections
+     * to the same future that the playback service cancels on skip, timeout or teardown. */
+    static Future<?> submitPlayback(Executor executor, Runnable action) {
+        NetworkReadScope scope = new NetworkReadScope(true);
+        FutureTask<Void> task = new FutureTask<>(() -> scope.run(() -> {
+            action.run();
+            return null;
+        })) {
+            @Override protected void done() {
+                if (isCancelled()) scope.cancel();
+            }
+        };
+        executor.execute(task);
+        return task;
+    }
 
     public <T> T run(Callable<T> action) throws Exception {
         NetworkReadScope previous = CURRENT.get(); CURRENT.set(this);
@@ -34,6 +57,10 @@ public final class NetworkReadScope {
     }
 
     public static boolean active() { return CURRENT.get() != null; }
+    static boolean observePluginFailure() {
+        NetworkReadScope scope = CURRENT.get();
+        return scope != null && !scope.playback;
+    }
     public static void check() throws InterruptedIOException {
         NetworkReadScope scope = CURRENT.get();
         if (Thread.currentThread().isInterrupted() || scope != null && scope.cancelled)

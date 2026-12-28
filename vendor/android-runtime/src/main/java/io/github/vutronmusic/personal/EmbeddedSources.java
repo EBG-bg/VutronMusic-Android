@@ -564,6 +564,7 @@ public final class EmbeddedSources {
         ScheduledFuture<?> timeout = null;
         try {
             connection = openRelayGet(port, token, path, remaining);
+            NetworkReadScope.attach(connection);
             HttpURLConnection active = connection;
             timeout = DEADLINES.schedule(active::disconnect, remaining, TimeUnit.MILLISECONDS);
             int status = connection.getResponseCode();
@@ -591,7 +592,10 @@ public final class EmbeddedSources {
             throw new LocalTransportFailure(failure);
         } finally {
             if (timeout != null) timeout.cancel(false);
-            if (connection != null) connection.disconnect();
+            if (connection != null) {
+                NetworkReadScope.detach(connection);
+                connection.disconnect();
+            }
         }
     }
 

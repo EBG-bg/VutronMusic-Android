@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { isMotionReduced } from '../platform/motion'
 import { useI18n } from 'vue-i18n'
 import type { MusicPlugin } from '../plugins/protocol'
 import OriginalIcon from './OriginalIcon.vue'
@@ -25,6 +26,17 @@ const options = computed(() => [
   ...(props.discoverBilibili ? [{ value: 'discover:bilibili', label: t('mobile.bilibili.title'), disabled: false, discover: true }] : []),
 ])
 
+const strip = ref<HTMLElement>()
+function revealSelected(animate: boolean) {
+  const row = strip.value, selected = row?.querySelector('button.selected')
+  if (!row || !selected) return
+  const box = row.getBoundingClientRect(), item = selected.getBoundingClientRect()
+  if (item.left >= box.left && item.right <= box.right) return
+  row.scrollBy({ left: item.left - box.left - (box.width - item.width) / 2, behavior: animate && !isMotionReduced() ? 'smooth' : 'instant' })
+}
+onMounted(() => revealSelected(false))
+watch(() => props.modelValue, () => revealSelected(true), { flush: 'post' })
+
 function isSelected(value: string): boolean {
   if (value === 'native:library') return props.modelValue.startsWith('native:')
   return value === props.modelValue
@@ -34,7 +46,7 @@ function isSelected(value: string): boolean {
 <template>
   <section class="music-source-switcher" data-music-source-switcher>
     <div class="source-row">
-      <div class="source-strip" role="group" :aria-label="$t('mobile.plugins.sourceSelector')">
+      <div ref="strip" class="source-strip" role="group" :aria-label="$t('mobile.plugins.sourceSelector')">
         <button
           v-for="option in options"
           :key="option.value"

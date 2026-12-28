@@ -360,6 +360,8 @@
     "moreReplies": "更多楼层回复",
     "noMore": "没有更多评论",
     "draft": "写评论（最多 140 字）",
+    "clearDraft": "清空草稿",
+    "draftUnavailable": "草稿未能保存在本机，关闭前请复制内容。",
     "content": "评论内容",
     "send": "发表",
     "sending": "提交中…",
@@ -389,6 +391,9 @@
     "pitchFallback": "如果手机或音频格式不支持变调，会自动回原调并尽量保留倍速。",
     "prefetch": "Wi-Fi 下预取下一首",
     "prefetchHint": "仅预取封面、歌词和播放地址。",
+    "listenSync": "同步网易云听歌记录",
+    "listenSyncHint": "从下一首起，仅同步主账号在线收听的网易云官方歌曲和时长。不补传历史，年报统计以网易云为准。",
+    "listenSyncFailed": "无法确认同步状态，请重试。",
     "cue": "CUE 第 {count} 轨 · {name}。整轨同名歌词暂不显示，以免时间错位。"
   },
   "network": {

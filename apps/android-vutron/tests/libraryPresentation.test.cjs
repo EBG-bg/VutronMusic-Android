@@ -108,10 +108,10 @@ test('the actual queue component windows around a deep current track without mou
       if (name === '@lucide/vue') return require(name)
       if (name === '../stores/androidShell') return { useAndroidShellStore: () => store }
       if (name === '../composables/libraryPresentation') return libraryHelpers()
-      if (name === '../composables/windowedTracks') {
+      if (name === '../composables/windowedTracks' || name === '../composables/scrollMotion') {
         const helper = { exports: {} }
-        const source = ts.transpileModule(fs.readFileSync(path.resolve(__dirname, '../src/composables/windowedTracks.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-        vm.runInNewContext(source, { module: helper, exports: helper.exports })
+        const source = ts.transpileModule(fs.readFileSync(path.resolve(__dirname, '../src/composables', path.basename(name) + '.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+        vm.runInNewContext(source, { module: helper, exports: helper.exports, require: load })
         return helper.exports
       }
       if (name === '../composables/navigationPreview') return { navigationPreviewKey: Symbol('navigation-preview') }

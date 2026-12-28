@@ -3,7 +3,7 @@ export { watch } from 'vue'
 
 const picture = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect width="128" height="128" fill="#315c75"/></svg>')
 export const pollingProbe = {
-  artworkCalls: [], timerReads: 0, playbackReads: 0,
+  artworkCalls: [], timerReads: 0, playbackReads: 0, fullTracks: 0,
   deadline: Date.now() + 120000,
   state: {
     trackId: 901, title: 'Polling track', artist: 'Fixture artist', duration: 180000, position: 10000,
@@ -15,9 +15,19 @@ export const pollingProbe = {
     }
   }
 }
+let lastTrack, revision = 0
 export const vutronPlugin = {
   ...base,
-  async getPlaybackState() { pollingProbe.playbackReads++; return structuredClone(pollingProbe.state) },
+  async getPlaybackState(options) {
+    pollingProbe.playbackReads++
+    const { track, ...state } = pollingProbe.state
+    const current = JSON.stringify(track)
+    if (current !== lastTrack) { lastTrack = current; revision++ }
+    const trackRevision = String(revision)
+    if (options?.knownTrackRevision === trackRevision) return { ...state, trackRevision }
+    pollingProbe.fullTracks++
+    return { ...state, trackRevision, track: structuredClone(track) }
+  },
   async getSleepTimer() { pollingProbe.timerReads++; return { remainingMs: Math.max(0, pollingProbe.deadline-Date.now()), deadlineMs: pollingProbe.deadline } },
   async getLyrics() { return { lrc: '[00:01.000]Fixture lyrics' } }
 }

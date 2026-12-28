@@ -1,39 +1,55 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { ArrowUpToLine, Undo2 } from '@lucide/vue'
-import { reducedMotion } from '../platform/motion'
+import { createScrollMotion, scrollBookmarks, type ScrollBookmark } from '../composables/scrollMotion'
 
 const props = defineProps<{ target?: HTMLElement; page?: boolean }>()
 const emit = defineEmits<{ jump: [] }>()
 const scroller = () => props.page ? document.scrollingElement : props.target
+const scrollTarget = () => props.page && typeof window !== 'undefined' ? window : props.target
+const motion = createScrollMotion()
 const away = ref(false)
-const bookmark = ref<number>()
+const bookmark = shallowRef<ScrollBookmark>()
 const goingBack = computed(() => !away.value && bookmark.value !== undefined)
 const label = computed(() => goingBack.value ? 'mobile.mobile150.back' : 'mobile.mobile150.top')
 
-watch(() => props.page && typeof window !== 'undefined' ? window : props.target, (target, _, onCleanup) => {
-  if (!target) return
+watch(scrollTarget, (target, _, onCleanup) => {
   bookmark.value = undefined
+  if (!target) { away.value = false; return }
   function update() {
     const area = scroller()
     away.value = Boolean(area && area.scrollTop >= Math.max(180, area.clientHeight * .8))
   }
   update()
   target.addEventListener('scroll', update, { passive: true })
+  const interrupts = ['wheel', 'pointerdown', 'touchstart', 'keydown']
+  for (const event of interrupts) target.addEventListener(event, motion.cancel, { passive: true })
   window.addEventListener('resize', update)
   onCleanup(() => {
+    motion.cancel()
+    scrollBookmarks.delete(target)
+    for (const event of interrupts) target.removeEventListener(event, motion.cancel)
     target.removeEventListener('scroll', update)
     window.removeEventListener('resize', update)
   })
 }, { immediate: true, flush: 'post' })
 
-function jump() {
-  const area = scroller()
-  if (!area) return
-  const top = goingBack.value ? bookmark.value! : 0
-  bookmark.value = goingBack.value ? undefined : area.scrollTop
+async function jump() {
+  const area = scroller(), target = scrollTarget()
+  if (!area || !target) return
+  const from = area.scrollTop, back = goingBack.value ? bookmark.value : undefined
+  if (!back) {
+    const mark = { top: from, atEnd: area.scrollHeight - area.clientHeight - from <= 1, get moving() { return motion.active } }
+    bookmark.value = mark
+    scrollBookmarks.set(target, mark)
+  }
   emit('jump')
-  area.scrollTo({ top, behavior: reducedMotion.value ? 'instant' : 'smooth' })
+  const destination = () => back?.atEnd ? area.scrollHeight - area.clientHeight : back?.top ?? 0
+  const completed = await motion.start(from, destination, top => area.scrollTo({ top, behavior: 'instant' }))
+  if (completed && back && bookmark.value === back) {
+    scrollBookmarks.delete(target)
+    bookmark.value = undefined
+  }
 }
 </script>
 <template>

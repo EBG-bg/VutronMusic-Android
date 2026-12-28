@@ -38,7 +38,7 @@ import { usePageRefresh } from './composables/pageRefresh'
 import CollapsibleSettingsCard from './components/CollapsibleSettingsCard.vue'
 import ThumbRange from './components/ThumbRange.vue'
 import { createPageTransition } from './composables/pageTransition'
-import { finishNavigationSwipeEnter, useMainNavigationSwipe } from './composables/mainNavigationSwipe'
+import { bindSwipeStyle, finishNavigationSwipeEnter, useMainNavigationSwipe } from './composables/mainNavigationSwipe'
 import NavigationPreview from './components/NavigationPreview.vue'
 import NavigationPeek from './components/NavigationPeek.vue'
 import NativeHomeView from './components/NativeHomeView.vue'
@@ -421,7 +421,12 @@ watch([() => store.activeMusicSourceId, () => store.localOnly, () => store.profi
   subPageHistory.value = []
 }, { flush: 'sync' })
 watch(floatingNavigation, navigationScrub.cancel, { flush: 'sync' })
-const navIndicatorStyle = useNavigationIndicator(bottomNavigation, computed(() => primarySwipe.position.value ?? navIndex.value), computed(() => mainTabs.value.length))
+const navIndicatorStyle = useNavigationIndicator(bottomNavigation,
+  computed(() => navigationScrub.dragging.value ? navIndex.value : primarySwipe.position.value ?? navIndex.value),
+  computed(() => mainTabs.value.length))
+const vNavPosition = bindSwipeStyle(() => navigationScrub.indicatorStyle.value ?? navIndicatorStyle.value)
+const vPagePosition = bindSwipeStyle(() => primarySwipe.style.value)
+const vPeekPosition = bindSwipeStyle(() => primarySwipe.peekStyle.value)
 // A short directional hold is enough to warm one real search page, but a
 // jitter across the center should not send requests for both directions.
 watch([() => navigationSwipe.neighbor.value, swipeContext], ([category, context], _, onCleanup) => {
@@ -436,7 +441,6 @@ watch([() => primarySwipe.neighbor.value, () => primarySwipe.holding.value, () =
   const timer = setTimeout(() => store.warmSearchCategory(category), 100)
   onCleanup(() => clearTimeout(timer))
 })
-const pageSwipeStyle = primarySwipe.style
 const localSwipeStyle = computed(() => swipeContext.value !== 'main' ? navigationSwipe.style.value : {})
 watch(playerLyrics, (value, previous) => {
   if (store.activeTab === 'player') {
@@ -493,6 +497,7 @@ const pageSourceSwitcher = computed(() => {
   if (!sourceSwitcher.value) return
   return { ...sourceSwitcher.value, onlineAvailable: store.catalogAvailable, discoverBilibili: false }
 })
+const activeSourceSwitcher = computed(() => store.activeTab === 'home' ? pageSourceSwitcher.value : sourceSwitcher.value)
 const { headerRefreshLabel: nativeRefreshLabel, headerRefreshing: nativeRefreshing, refreshCurrentView: refreshNativeView } = usePageRefresh(store, libraryMode)
 const headerRefreshLabel = computed(() => aggregateSearch.value ? (platformSearch.submitted ? t('mobile.home.refresh') : '') : integratedSourceVisible.value
   ? (!store.manualLocalOnly && store.networkConnected || musicSources.selected.value?.type === 'local' ? t('mobile.plugins.refreshSource') : '')
@@ -562,6 +567,15 @@ const pageKey = computed(() => store.activeTab === 'search' ? 'search' : integra
     : store.activeTab === 'localCollection' ? `local:${store.selectedLocalCollection?.id}`
     : store.activeTab === 'plugins' ? `plugins:${store.activePluginId}`
     : store.activeTab === 'entity' ? `entity:${store.selectedEntity?.category}:${store.selectedEntity?.id}` : store.activeTab)
+// Only the content below the source strip moves when switching providers.
+const sourcePage = computed(() => store.activeTab === 'home' ||
+  store.activeTab === 'library' && (integratedSourceVisible.value || !store.selectedMixedPlaylist && !radioOpen.value))
+const sourceReverse = ref(false)
+watch(() => store.activeMusicSourceId, (id, previous) => {
+  const order = ['', ...musicSources.sources.value.map(source => source.id)]
+  const from = order.indexOf(previous), to = order.indexOf(id)
+  sourceReverse.value = from >= 0 && to >= 0 ? to < from : store.navigationDirection === 'back'
+})
 const transitionName = computed(() => mainTabTransition.value ? 'tab-' + mainTabTransition.value : store.activeTab === 'player' ? 'player-open' : store.navigationDirection === 'back' ? 'page-back' : 'page-forward')
 const currentTrack = computed<VutronTrack>(() => {
   const id = store.playback.trackId
@@ -736,9 +750,11 @@ function restorePageScroll() {
   window.scrollTo({ top: store.navigationScrollY, behavior: 'instant' as ScrollBehavior })
 }
 const pageTransition = createPageTransition(primarySwipe, () => transitionName.value === 'tab-previous' || transitionName.value === 'page-back')
+const sourceTransition = createPageTransition(primarySwipe, () => sourceReverse.value)
 function preserveTransitionSpace(element: Element) {
   if (element instanceof HTMLElement) element.style.setProperty('--page-leave-y', store.navigationScrollY - window.scrollY + 'px')
-  pageTransition.leave(element)
+  const transition = element.classList.contains('source-page') ? sourceTransition : pageTransition
+  transition.leave(element)
 }
 function preparePageEnter() { restorePageScroll() }
 function releaseTransitionSpace() {
@@ -1160,14 +1176,13 @@ function previewSeek(event: Event) {
       </Teleport>
       <div ref="pageFrame" class="page-frame swipe-deck" :style="{ minHeight: transitionHeight === undefined ? undefined : transitionHeight + 'px' }" @pointerdown="startContentPointer" @touchstart.passive="startContentSwipe" @touchmove="moveContentSwipe" @touchend="endContentSwipe" @touchcancel="cancelContentSwipe" @click.capture="clickContentSwipe" @dragstart.capture="dragContentSwipe">
       <Transition name="swipe-peek" :css="!reducedMotion && !primarySwipe.scrubbing.value" @before-leave="primarySwipe.hideCommittedPeek">
-        <NavigationPeek v-if="primarySwipe.neighbor.value" :style="primarySwipe.peekStyle.value" :data-peek-tab="primarySwipe.neighbor.value">
+        <NavigationPeek v-if="primarySwipe.neighbor.value" v-peek-position :data-peek-tab="primarySwipe.neighbor.value">
           <MusicSourceSwitcher v-if="pageSourceSwitcher && !musicSources.selected.value && primarySwipe.neighbor.value === 'home'" v-bind="pageSourceSwitcher" />
           <NativeHomeView v-if="!musicSources.selected.value && primarySwipe.neighbor.value === 'home'" :hero-index="heroIndex" :shelf-positions="homeShelfPositions" :mixed-supported="mixedSupported" :bilibili-available="bilibiliPluginAvailable" :bilibili-enabled="bilibiliEnabled" />
           <template v-else-if="!musicSources.selected.value && primarySwipe.neighbor.value === 'library'">
+            <MusicSourceSwitcher v-if="sourceSwitcher" v-bind="sourceSwitcher" />
             <section class="page library-page">
-              <LibraryHeader :library-mode="peekLibraryMode" :mixed-supported="mixedSupported" :manage-sources="!sourceSwitcher">
-                <MusicSourceSwitcher v-if="sourceSwitcher" v-bind="sourceSwitcher" />
-              </LibraryHeader>
+              <LibraryHeader :library-mode="peekLibraryMode" :mixed-supported="mixedSupported" :manage-sources="!sourceSwitcher" />
               <LibraryPane :library-mode="peekLibraryMode" :query="query" :filter="libraryQuery" :local-batch-actions="localBatchActions" :cache-batch-actions="cacheBatchActions" />
             </section>
           </template>
@@ -1184,20 +1199,44 @@ function previewSeek(event: Event) {
             </PlatformSearchView>
           </section>
           <PlayerNavigationPreview v-else-if="primarySwipe.neighbor.value === 'player'" :track="currentTrack" :cover="currentCover" :speed="playbackTuning.speed" :lyrics="peekPlayerLyrics" />
-          <AppSettingsView v-else-if="primarySwipe.neighbor.value === 'settings'" />
+          <AppSettingsView preview v-else-if="primarySwipe.neighbor.value === 'settings'" />
           <NavigationPreview v-else :tab="primarySwipe.neighbor.value" :source-name="musicSources.selected.value?.name" />
         </NavigationPeek>
       </Transition>
       <Transition :name="transitionName" :css="!reducedMotion && !primarySwipe.scrubbing.value" @before-leave="preserveTransitionSpace" @before-enter="pageTransition.enter" @enter="preparePageEnter" @after-enter="finishPageTransition">
-      <div :key="pageKey" class="page-stage" data-slide-active :data-page-key="pageKey" :data-swiping="primarySwipe.holding.value || primarySwipe.scrubbing.value ? '' : undefined" :style="pageSwipeStyle">
-      <MusicSourceSwitcher v-if="sourceSwitcher && store.activeTab === 'library' && integratedSourceVisible && !pluginViewState.isDetail" v-bind="sourceSwitcher" @select="selectMainSource" @manage="enterPlugins" />
-      <MusicSourceSwitcher v-else-if="pageSourceSwitcher && store.activeTab === 'home' && (!integratedSourceVisible || !pluginViewState.isDetail)" v-bind="pageSourceSwitcher" @select="switchPageSource" @manage="enterPlugins" />
-      <BilibiliLibraryView v-if="store.activeTab !== 'search' && integratedSourceVisible && isBilibiliSource" :key="'bili:' + store.activeTab" ref="pluginSurface" integrated :section="integratedSection" :local-only="store.manualLocalOnly || !store.networkConnected" @view-state="pluginViewState = $event" @back="handleBack" @manage="enterPlugins" @open-favorites="navigateTo('library')" />
-      <PluginLibraryView v-else-if="store.activeTab !== 'search' && integratedSourceVisible" :key="musicSources.selectionKey.value + ':' + store.activeTab" ref="pluginSurface" :plugin-id="store.activeMusicSourceId" integrated :section="integratedSection" :entry-edge="pluginEntryEdge?.tab === store.activeTab ? pluginEntryEdge.edge : undefined" :local-only="store.manualLocalOnly || !store.networkConnected" @consume-entry-edge="pluginEntryEdge = undefined" @view-state="pluginViewState = $event" @back="handleBack" @manage="enterPlugins" @open-source="openPluginSource" @play="playFromPlugin" @next="store.queuePlugin($event, 'next')" @append="store.queuePlugin($event, 'append')" @radio-trash="store.pluginRadioTrash" />
+      <div :key="sourcePage ? store.activeTab : pageKey" class="page-stage" data-slide-active :data-page-key="pageKey" :data-swiping="primarySwipe.holding.value || primarySwipe.scrubbing.value ? '' : undefined" v-page-position>
+      <template v-if="sourcePage">
+        <MusicSourceSwitcher v-if="activeSourceSwitcher && (!integratedSourceVisible || !pluginViewState.isDetail)"
+          v-bind="activeSourceSwitcher" @select="switchPageSource" @manage="enterPlugins" />
+        <div class="swipe-deck source-deck">
+          <Transition :name="sourceReverse ? 'surface-previous' : 'surface-next'" :css="!reducedMotion && !primarySwipe.scrubbing.value"
+            @before-leave="preserveTransitionSpace" @before-enter="sourceTransition.enter" @enter="preparePageEnter" @after-enter="finishPageTransition">
+            <div :key="pageKey" class="source-page swipe-surface" data-slide-active :data-page-key="pageKey">
+              <BilibiliLibraryView v-if="integratedSourceVisible && isBilibiliSource" :key="'bili:' + store.activeTab" ref="pluginSurface" integrated :section="integratedSection" :local-only="store.manualLocalOnly || !store.networkConnected" @view-state="pluginViewState = $event" @back="handleBack" @manage="enterPlugins" @open-favorites="navigateTo('library')" />
+              <PluginLibraryView v-else-if="integratedSourceVisible" :key="musicSources.selectionKey.value + ':' + store.activeTab" ref="pluginSurface" :plugin-id="store.activeMusicSourceId" integrated :section="integratedSection" :entry-edge="pluginEntryEdge?.tab === store.activeTab ? pluginEntryEdge.edge : undefined" :local-only="store.manualLocalOnly || !store.networkConnected" @consume-entry-edge="pluginEntryEdge = undefined" @view-state="pluginViewState = $event" @back="handleBack" @manage="enterPlugins" @open-source="openPluginSource" @play="playFromPlugin" @next="store.queuePlugin($event, 'next')" @append="store.queuePlugin($event, 'append')" @radio-trash="store.pluginRadioTrash" />
+              <NativeHomeView v-else-if="store.activeTab === 'home'" :hero-index="heroIndex" :shelf-positions="homeShelfPositions" :mixed-supported="mixedSupported" :bilibili-available="bilibiliPluginAvailable" :bilibili-enabled="bilibiliEnabled" @navigate="navigateTo" @refresh="refreshCurrentView" @hero="clickHero" @hero-select="selectHero" @hero-move="moveHero($event); startHeroRotation()" @menu="openTrackMenu($event)" @open-mixed="openLibrarySection('mixed')" @open-radio="openRadioFromSidebar" @open-bilibili="openBilibiliEntry" />
+              <section v-else class="page library-page">
+                <LibraryHeader :library-mode="libraryMode" :manage-sources="!sourceSwitcher" @manage="enterPlugins" :position="navigationSwipe.position.value" :swiping="navigationSwipe.holding.value" :mixed-supported="mixedSupported" @navigate="navigateSurface" @open-radio="openRadioFromSidebar" />
+                <div ref="localSwipeFrame" class="swipe-deck library-swipe-deck">
+                  <Transition name="swipe-peek" :css="!reducedMotion" @before-leave="navigationSwipe.hideCommittedPeek">
+                    <NavigationPeek v-if="libraryNeighbor" :style="navigationSwipe.peekStyle.value" :data-peek-tab="libraryNeighbor">
+                      <LibraryPane :library-mode="libraryNeighbor" :query="query" :filter="libraryQuery" :local-batch-actions="localBatchActions" :cache-batch-actions="cacheBatchActions" />
+                    </NavigationPeek>
+                  </Transition>
+                  <Transition :name="'surface-' + localTransition" :css="!reducedMotion" @before-leave="prepareLibraryPaneLeave" @before-enter="paneTransition.enter" @enter="restoreLibraryPaneScroll" @after-enter="finishNavigationSwipeEnter">
+                    <div :key="libraryMode" class="content-switch-stage swipe-surface" data-slide-active :style="localSwipeStyle" :data-swiping="navigationSwipe.holding.value ? '' : undefined">
+                      <LibraryPane ref="libraryPane" v-model:query="query" :filter="libraryQuery" :library-mode="libraryMode" :local-batch-actions="localBatchActions" :cache-batch-actions="cacheBatchActions" :run-batch="runNativeBatch" @menu="openTrackMenu" />
+                    </div>
+                  </Transition>
+                </div>
+              </section>
+            </div>
+          </Transition>
+        </div>
+      </template>
       <PluginManagerView v-else-if="store.activeTab === 'plugins' && !store.activePluginId" ref="pluginSurface" :local-only="store.manualLocalOnly || !store.networkConnected" :account-target="playbackAccountTarget" @consume-account-target="playbackAccountTarget = undefined" @open="openManagedLibrary" @back="store.navigateBack" />
       <BilibiliLibraryView v-else-if="isStandaloneBilibili" ref="pluginSurface" :local-only="store.manualLocalOnly || !store.networkConnected" @back="store.navigateBack" @manage="store.openPlugins()" />
       <PluginLibraryView v-else-if="store.activeTab === 'plugins'" :key="store.activePluginId" ref="pluginSurface" :plugin-id="store.activePluginId" :local-only="store.manualLocalOnly || !store.networkConnected" @back="store.navigateBack" @manage="store.openPlugins()" @open-source="openPluginSource" @play="playFromPlugin" @next="store.queuePlugin($event, 'next')" @append="store.queuePlugin($event, 'append')" @radio-trash="store.pluginRadioTrash" />
-      <NativeHomeView v-else-if="store.activeTab === 'home'" :hero-index="heroIndex" :shelf-positions="homeShelfPositions" :mixed-supported="mixedSupported" :bilibili-available="bilibiliPluginAvailable" :bilibili-enabled="bilibiliEnabled" @navigate="navigateTo" @refresh="refreshCurrentView" @hero="clickHero" @hero-select="selectHero" @hero-move="moveHero($event); startHeroRotation()" @menu="openTrackMenu($event)" @open-mixed="openLibrarySection('mixed')" @open-radio="openRadioFromSidebar" @open-bilibili="openBilibiliEntry" />
 
       <section v-else-if="store.activeTab === 'search'" class="page search-page">
         <template v-if="platformSearch.aggregate || !integratedSourceVisible || !pluginViewState.isDetail">
@@ -1249,24 +1288,7 @@ function previewSeek(event: Event) {
 
       <section v-else-if="store.activeTab === 'library'" class="page library-page">
         <MixedPlaylistView v-if="store.selectedMixedPlaylist" ref="mixedSurface" @back="handleBack" @menu="openTrackMenu" @open-sources="enterPlugins" />
-        <NeteaseRadioView v-else-if="radioOpen" ref="radioSurface" v-model:directory-scroll="radioDirectoryScroll" @back="handleBack" />
-        <template v-else>
-          <LibraryHeader :library-mode="libraryMode" :manage-sources="!sourceSwitcher" @manage="enterPlugins" :position="navigationSwipe.position.value" :swiping="navigationSwipe.holding.value" :mixed-supported="mixedSupported" @navigate="navigateSurface" @open-radio="openRadioFromSidebar">
-            <MusicSourceSwitcher v-if="sourceSwitcher" v-bind="sourceSwitcher" @select="selectMainSource" @manage="enterPlugins" />
-          </LibraryHeader>
-          <div ref="localSwipeFrame" class="swipe-deck library-swipe-deck">
-            <Transition name="swipe-peek" :css="!reducedMotion" @before-leave="navigationSwipe.hideCommittedPeek">
-              <NavigationPeek v-if="libraryNeighbor" :style="navigationSwipe.peekStyle.value" :data-peek-tab="libraryNeighbor">
-                <LibraryPane :library-mode="libraryNeighbor" :query="query" :filter="libraryQuery" :local-batch-actions="localBatchActions" :cache-batch-actions="cacheBatchActions" />
-              </NavigationPeek>
-            </Transition>
-            <Transition :name="'surface-' + localTransition" :css="!reducedMotion" @before-leave="prepareLibraryPaneLeave" @before-enter="paneTransition.enter" @enter="restoreLibraryPaneScroll" @after-enter="finishNavigationSwipeEnter">
-              <div :key="libraryMode" class="content-switch-stage swipe-surface" data-slide-active :style="localSwipeStyle" :data-swiping="navigationSwipe.holding.value ? '' : undefined">
-                <LibraryPane ref="libraryPane" v-model:query="query" :filter="libraryQuery" :library-mode="libraryMode" :local-batch-actions="localBatchActions" :cache-batch-actions="cacheBatchActions" :run-batch="runNativeBatch" @menu="openTrackMenu" />
-              </div>
-            </Transition>
-          </div>
-        </template>
+        <NeteaseRadioView v-else ref="radioSurface" v-model:directory-scroll="radioDirectoryScroll" @back="handleBack" />
       </section>
 
       <section v-else-if="store.activeTab === 'playlist' && store.selectedPlaylist" class="page playlist-detail-page">
@@ -1313,7 +1335,7 @@ function previewSeek(event: Event) {
       </section>
 
       <AppAboutView v-else-if="store.activeTab === 'about'" />
-      <AppSettingsView v-else @request-login="requestOnlineLogin" @local-mode="enterLocalMode" @open-offline="openLibrarySection('offline')" @open-plugins="enterPlugins" />
+      <AppSettingsView :preview="primarySwipe.scrubbing.value" v-else @request-login="requestOnlineLogin" @local-mode="enterLocalMode" @open-offline="openLibrarySection('offline')" @open-plugins="enterPlugins" />
 
       </div>
       </Transition>
@@ -1338,8 +1360,8 @@ function previewSeek(event: Event) {
         <button class="icon-button mini-queue" type="button" :aria-label="$t('mobile.player.queue')" aria-haspopup="dialog" @click="store.showPlaybackQueue()"><OriginalIcon name="list" /></button>
       </div>
       </Transition>
-      <nav ref="bottomNavigation" class="bottom-nav" :data-five-tabs="mainOnlineNavigation ? '' : undefined" :data-scrubbing="navigationScrub.dragging.value || primarySwipe.holding.value ? '' : undefined" :style="{ gridTemplateColumns: `repeat(${mainTabs.length}, minmax(0, 1fr))` }" :aria-label="$t('mobile.shellUi.mainNavigation')" @pointerdown="navigationScrub.start" @click.capture="navigationScrub.click">
-        <span class="bottom-nav-indicator" :style="navigationScrub.indicatorStyle.value ?? navIndicatorStyle" :class="{ hidden: navIndex < 0 }" aria-hidden="true"></span>
+      <nav ref="bottomNavigation" class="bottom-nav" :data-five-tabs="mainOnlineNavigation ? '' : undefined" :data-scrubbing="navigationScrub.dragging.value || primarySwipe.holding.value || primarySwipe.scrubbing.value ? '' : undefined" :style="{ gridTemplateColumns: `repeat(${mainTabs.length}, minmax(0, 1fr))` }" :aria-label="$t('mobile.shellUi.mainNavigation')" @pointerdown="navigationScrub.start" @click.capture="navigationScrub.click">
+        <span class="bottom-nav-indicator" v-nav-position :class="{ hidden: navIndex < 0 }" aria-hidden="true"></span>
         <SideNavItem v-if="mainOnlineNavigation" variant="mobile" type="button" :active="mainNavigationTab === 'home'" @click="navigateTo('home')"><span><OriginalIcon name="logo" /></span><small>{{ $t('nav.home') }}</small></SideNavItem>
         <SideNavItem variant="mobile" type="button" :active="mainNavigationTab === 'library'" @click="navigateTo('library')"><span><OriginalIcon name="library" /></span><small>{{ $t('nav.library') }}</small></SideNavItem>
         <SideNavItem v-if="mainOnlineNavigation || store.catalogAvailable" variant="mobile" type="button" :active="mainNavigationTab === 'search'" @click="navigateTo('search')"><span><OriginalIcon name="search" /></span><small>{{ $t('nav.search') }}</small></SideNavItem>

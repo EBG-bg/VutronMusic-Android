@@ -2,6 +2,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { MeasuredTrackHeights, peekWindowedPreview, readWindowedViewState, saveWindowedViewState, type WindowedScrollPosition } from '../composables/windowedTracks'
 import { navigationPreviewKey } from '../composables/navigationPreview'
+import { createScrollMotion, scrollBookmarks } from '../composables/scrollMotion'
 import { reducedMotion } from '../platform/motion'
 
 const props = withDefaults(defineProps<{
@@ -29,18 +30,20 @@ const elements = new Map<number, HTMLElement>()
 const animateRows = ref(false)
 let animationTimer: ReturnType<typeof setTimeout> | undefined
 let observer: ResizeObserver | undefined, target: Window | HTMLElement | undefined, frame = 0, disposed = false
-let scrollAnimation = 0, finishScroll: (() => void) | undefined
+const motion = createScrollMotion()
 let activeStateKey = '', mounted = false, pendingPosition: WindowedScrollPosition | undefined, restoreRevision = 0
 const windowed = computed(() => !preview && props.enabled && props.items.length > 60)
 const totalHeight = computed(() => { revision.value; return model.value.total })
-const range = computed(() => {
+const range = computed<{ start: number; end: number }>(previous => {
   revision.value
-  if (!windowed.value) return { start: 0, end: props.items.length }
-  return {
-    start: model.value.indexAt(Math.max(0, localTop.value - props.overscan)),
-    end: Math.min(props.items.length, model.value.indexAt(Math.max(0, localTop.value + viewportHeight.value + props.overscan)) + 1)
-  }
+  const start = windowed.value ? model.value.indexAt(Math.max(0, localTop.value - props.overscan)) : 0
+  const end = windowed.value
+    ? Math.min(props.items.length, model.value.indexAt(Math.max(0, localTop.value + viewportHeight.value + props.overscan)) + 1)
+    : props.items.length
+  // Sub-row scrolling does not change which slots need rendering.
+  return previous?.start === start && previous.end === end ? previous : { start, end }
 })
+const topPadding = computed(() => { revision.value; return model.value.offset(range.value.start) })
 const previewWindow = ref({ start: 0, padding: 0 })
 const rendered = computed(() => {
   if (preview) {
@@ -48,14 +51,19 @@ const rendered = computed(() => {
     return props.items.slice(start, start + 24).map((item, i) => ({ item, index: start + i,
       key: props.itemKey(item, start + i), before: i === 0 ? padding : 0, selectionRevision: props.selectionRevision ?? 0 }))
   }
-  revision.value
   const { start, end } = range.value, indices = Array.from({ length: Math.max(0, end - start) }, (_, i) => start + i)
   if (windowed.value) for (const index of [focusedIndex.value, props.pinnedIndex ?? -1]) {
     if (index >= 0 && index < props.items.length && (index < start || index >= end) && !indices.includes(index)) indices.push(index)
   }
-  indices.sort((a, b) => a - b)
-  return indices.map((index, i) => ({ index, item: props.items[index]!, key: props.itemKey(props.items[index]!, index), selectionRevision: props.selectionRevision ?? 0,
-    before: windowed.value ? model.value.offset(index) - model.value.offset(i ? indices[i - 1]! + 1 : 0) : 0 }))
+  const hasPinnedRows = indices.length > end - start
+  if (hasPinnedRows) { revision.value; indices.sort((a, b) => a - b) }
+  return indices.map((index, i) => {
+    const item = props.items[index]!
+    const afterPrevious = i ? indices[i - 1]! + 1 : 0
+    const before = index === afterPrevious ? 0 : hasPinnedRows
+      ? model.value.offset(index) - model.value.offset(afterPrevious) : topPadding.value
+    return { index, item, key: props.itemKey(item, index), selectionRevision: props.selectionRevision ?? 0, before }
+  })
 })
 const bottom = computed(() => {
   revision.value
@@ -75,15 +83,15 @@ function updateViewport() {
 function scheduleViewport() {
   if (!frame) frame = requestAnimationFrame(() => { frame = 0; updateViewport() })
 }
-function scroll(top: number, behavior: ScrollBehavior = 'instant') {
-  target?.scrollTo({ top, behavior: reducedMotion.value ? 'instant' : behavior })
-  if (behavior !== 'smooth' || reducedMotion.value) updateViewport()
+function scroll(top: number) {
+  target?.scrollTo({ top, behavior: 'instant' })
+  updateViewport()
 }
 async function scrollToIndex(index: number, options: { align?: 'start' | 'center' | 'end' | 'nearest'; behavior?: ScrollBehavior } = {}) {
   pendingPosition = undefined; restoreRevision++
   await nextTick()
   if (disposed || !props.items.length) return
-  cancelSmoothScroll()
+  motion.cancel()
   updateViewport()
   const row = Math.max(0, Math.min(index, props.items.length - 1)), start = model.value.offset(row), end = model.value.offset(row + 1)
   const align = options.align ?? 'nearest', top = localTop.value, height = viewportHeight.value
@@ -93,26 +101,10 @@ async function scrollToIndex(index: number, options: { align?: 'start' | 'center
     const offset = align === 'center' ? (first + last - height) / 2 : align === 'end' || align === 'nearest' && first > top ? last - height : first
     return listOrigin() + offset
   }
-  if (options.behavior !== 'smooth' || reducedMotion.value) { scroll(destination()); return }
-  const from = scrollOffset(), at = performance.now()
-  // Native smooth scrolling can be cancelled by correcting newly measured rows
-  // above it. Recompute the destination during this short shared-motion animation.
-  await new Promise<void>(resolve => {
-    finishScroll = resolve
-    const step = (now: number) => {
-      const progress = Math.min(1, (now - at) / 320), eased = 1 - (1 - progress) ** 3
-      scroll(from + (destination() - from) * eased)
-      if (progress < 1 && !reducedMotion.value) scrollAnimation = requestAnimationFrame(step)
-      else { scrollAnimation = 0; finishScroll = undefined; scroll(destination()); resolve() }
-    }
-    scrollAnimation = requestAnimationFrame(step)
-  })
+  if (options.behavior !== 'smooth') { scroll(destination()); return }
+  await motion.start(scrollOffset(), destination, scroll)
 }
-function cancelSmoothScroll() {
-  if (scrollAnimation) cancelAnimationFrame(scrollAnimation)
-  scrollAnimation = 0; finishScroll?.(); finishScroll = undefined
-}
-function interruptScroll() { cancelSmoothScroll(); pendingPosition = undefined; restoreRevision++ }
+function interruptScroll() { motion.cancel(); pendingPosition = undefined; restoreRevision++ }
 function setRow(element: unknown, index: number) {
   const previous = elements.get(index)
   if (previous === element) return
@@ -121,6 +113,10 @@ function setRow(element: unknown, index: number) {
 }
 function measure(entries: ResizeObserverEntry[]) {
   const anchor = model.value.indexAt(Math.max(0, localTop.value)), before = model.value.offset(anchor)
+  const bookmark = target && windowed.value ? scrollBookmarks.get(target) : undefined
+  const saved = bookmark && !bookmark.atEnd ? bookmark.top - listOrigin() : 0
+  const savedIndex = saved <= 0 ? 0 : saved >= model.value.total ? model.value.length : model.value.indexAt(saved)
+  const savedBefore = savedIndex ? model.value.offset(savedIndex) : 0
   let changed = false
   for (const entry of entries) {
     if (entry.target === root.value) { scheduleViewport(); continue }
@@ -131,7 +127,8 @@ function measure(entries: ResizeObserverEntry[]) {
   if (!changed) return
   revision.value++
   const delta = model.value.offset(anchor) - before
-  if (windowed.value && localTop.value > 0 && delta && !scrollAnimation) scroll(scrollOffset() + delta)
+  if (bookmark && savedIndex) bookmark.top += model.value.offset(savedIndex) - savedBefore
+  if (windowed.value && localTop.value > 0 && delta && !motion.active && !bookmark?.moving) scroll(scrollOffset() + delta)
 }
 function bindTarget() {
   target?.removeEventListener('scroll', scheduleViewport)
@@ -199,12 +196,15 @@ if (!preview) watch([() => props.items, () => props.itemKey, () => props.estimat
     if (previous) for (const [key, height] of previous.measured) measured.set(key, height)
     pendingPosition = previous?.position
   }
-  const keys = props.items.map(props.itemKey), retained = new Set(keys)
+  const keys = props.items.map(props.itemKey)
   if (props.animateChanges && (model.value.length || mounted) && (keys.length !== model.value.length || keys.some((key, index) => key !== model.value.keys[index]))) {
     animateRows.value = true; clearTimeout(animationTimer)
     animationTimer = setTimeout(() => { animateRows.value = false }, 260)
   }
-  for (const key of measured.keys()) if (!retained.has(key)) measured.delete(key)
+  if (measured.size) {
+    const retained = new Set(keys)
+    for (const key of measured.keys()) if (!retained.has(key)) measured.delete(key)
+  }
   model.value = new MeasuredTrackHeights(keys, props.estimatedHeight, measured)
   if (!target && (props.initialPosition || pendingPosition)) {
     const position = props.initialPosition ?? pendingPosition!
@@ -247,7 +247,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   rememberView(); restoreRevision++
   disposed = true; observer?.disconnect(); target?.removeEventListener('scroll', scheduleViewport)
-  target?.removeEventListener('wheel', interruptScroll); target?.removeEventListener('touchstart', interruptScroll); cancelSmoothScroll()
+  target?.removeEventListener('wheel', interruptScroll); target?.removeEventListener('touchstart', interruptScroll); motion.cancel()
   clearTimeout(animationTimer)
   window.removeEventListener('resize', scheduleViewport); if (frame) cancelAnimationFrame(frame)
 })
@@ -271,7 +271,7 @@ async function restoreScrollPosition(position: WindowedScrollPosition) {
 defineExpose({ scrollToIndex, refresh, indexAtClientY, captureScrollPosition, restoreScrollPosition })
 </script>
 <template>
-  <div ref="root" class="windowed-track-list" role="list" :style="{ '--windowed-gap': `${gap}px`, minHeight: windowed ? `${totalHeight}px` : undefined }" @focusin="focusIn" @focusout="focusOut" @keydown="keydown">
+  <div ref="root" class="windowed-track-list" role="list" :style="{ '--windowed-gap': `${gap}px`, '--track-number-width': String(items.length).length + 'ch', minHeight: windowed ? `${totalHeight}px` : undefined }" @focusin="focusIn" @focusout="focusOut" @keydown="keydown">
     <!-- Vue checks the move class independently of :css. Scrolling a window
          into place must not animate like a user reordering tracks. -->
     <TransitionGroup tag="div" :name="animateRows ? 'windowed-row' : undefined" :css="animateRows && !reducedMotion">

@@ -5,7 +5,10 @@ export interface TrackBatchAction { id: string; label: string; danger?: boolean 
 export function useTrackSelection<T>(items: Ref<readonly T[]>, key: (item: T) => string, scope: Ref<string>, loadMore?: () => Promise<boolean>) {
   const active = ref(false), keys = shallowRef(new Set<string>()), busy = ref(false), revision = ref(0)
   let generation = 0
-  const selected = computed(() => items.value.filter(item => keys.value.has(key(item))))
+  const selected = computed(() => {
+    const chosen = keys.value
+    return chosen.size ? items.value.filter(item => chosen.has(key(item))) : []
+  })
   const selectedCount = computed(() => keys.value.size)
   const orderedKeys = computed(() => items.value.map(key))
   const allSelected = computed(() => items.value.length > 0 && selectedCount.value === items.value.length)
@@ -26,8 +29,16 @@ export function useTrackSelection<T>(items: Ref<readonly T[]>, key: (item: T) =>
   }
   watch(scope, () => { generation++; active.value = false; keys.value = new Set(); busy.value = false }, { flush: 'sync' })
   watch(items, value => {
-    const available = new Set(value.map(key))
-    if ([...keys.value].some(id => !available.has(id))) keys.value = new Set([...keys.value].filter(id => available.has(id)))
+    if (!keys.value.size) return
+    // Appending another page usually retains every selection near the start.
+    const missing = new Set(keys.value)
+    for (const item of value) {
+      missing.delete(key(item))
+      if (!missing.size) return
+    }
+    const remaining = new Set(keys.value)
+    for (const id of missing) remaining.delete(id)
+    keys.value = remaining
   })
   // Keep the range controller stable while pages append. A scope change still replaces it and cancels the gesture.
   const range = computed<RangeSelection>(() => {

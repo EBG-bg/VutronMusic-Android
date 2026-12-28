@@ -11,16 +11,17 @@ module.exports=async({evaluate,wait,delay,root})=>{
   await wait("document.querySelector('.player-artwork .plugin-artwork img[data-artwork-state=loaded]')")
   await delay(250)
   const baseline=process.env.VUTRON_POLLING_BASELINE==='1'
-  const before=await evaluate('({artwork:pollingProbe.artworkCalls.length,timer:pollingProbe.timerReads,position:featureHarness.store.playback.position})')
+  const before=await evaluate('({artwork:pollingProbe.artworkCalls.length,timer:pollingProbe.timerReads,position:featureHarness.store.playback.position,fullTracks:pollingProbe.fullTracks})')
   for(let index=0;index<8;index++){
     await evaluate('(async()=>{pollingProbe.state.position+=2000;await featureHarness.store.refreshPlaybackState()})()')
     await delay(25)
   }
-  const after=await evaluate('({artwork:pollingProbe.artworkCalls.length,timer:pollingProbe.timerReads,position:featureHarness.store.playback.position,...pollChanges})')
+  const after=await evaluate('({artwork:pollingProbe.artworkCalls.length,timer:pollingProbe.timerReads,position:featureHarness.store.playback.position,fullTracks:pollingProbe.fullTracks,...pollChanges})')
   const result={baseline,samples:8,before,after,artworkBridgeCalls:after.artwork-before.artwork,timerBridgeCalls:after.timer-before.timer}
   assert.equal(after.position,before.position+16000,'Every native progress sample still reaches the UI')
   assert.equal(after.snapshot,8,'Changed progress updates every sample')
   assert.equal(after.track,baseline?8:0,'Unchanged track metadata preserves its identity')
+  assert.equal(after.fullTracks - before.fullTracks,baseline?8:0,'Progress does not transfer the full current track again')
   assert.equal(result.artworkBridgeCalls,baseline?8:0,'Progress-only polling does not resolve artwork again')
   assert.equal(result.timerBridgeCalls,baseline?8:0,'Non-settings progress polling does not read the sleep timer')
   if(!baseline){

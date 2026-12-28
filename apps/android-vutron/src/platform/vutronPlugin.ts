@@ -64,6 +64,7 @@ export interface VutronTrack {
   artistIds?: number[]
   guestCatalog?: boolean
   album?: string
+  albumId?: number
   localUri?: string
   localPath?: string
   neteaseId?: number
@@ -159,6 +160,8 @@ export interface VutronLyricOverlaySettings {
   temporaryHiddenRemainingMs?: number
 }
 export interface VutronPlaybackState {
+  /** A matching revision permits the host to omit an unchanged track on the next poll. */
+  trackRevision?: string
   abLoop?: VutronAbLoopState
   abLoopEnabled?: boolean
   loading?: boolean
@@ -275,6 +278,8 @@ export interface VutronMusicPlugin extends Plugin {
   getMusicPluginPlaylistProgress(options: { pluginId: string; accountScope?: string; playlistKey: string }): Promise<PluginPlaylistProgress>
   queueMusicPlugin(options: { pluginId: string; accountScope?: string; track?: PluginPlayback['track']; tracks?: PluginPlayback['track'][]; action: 'next' | 'append' }): Promise<VutronQueue>
   setSystemAppearance(options: { dark: boolean }): Promise<void>
+  getNeteaseListenSync(options: { userId: number }): Promise<{ enabled: boolean }>
+  setNeteaseListenSync(options: { userId: number; enabled: boolean }): Promise<{ enabled: boolean }>
   getPlaybackTuning(): Promise<VutronPlaybackTuning>
   updatePlaybackTuning(options: Partial<Pick<VutronPlaybackTuning, 'speed' | 'pitch' | 'prefetchWifi'>>): Promise<VutronPlaybackTuning>
   getComments(options: VutronCommentQuery): Promise<VutronCommentPage>
@@ -325,7 +330,7 @@ export interface VutronMusicPlugin extends Plugin {
   getPlaylistProgress?(options: { scope: string; playlistKey: string }): Promise<VutronPlaylistProgress>
   next(): Promise<void>
   previous(): Promise<void>
-  getPlaybackQueue?(): Promise<VutronQueue>
+  getPlaybackQueue?(options?: { resolveArtwork?: boolean }): Promise<VutronQueue>
   addToPlayNext?(options: { track?: VutronTrack; tracks?: VutronTrack[] }): Promise<VutronQueue>
   appendToPlaybackQueue?(options: { track?: VutronTrack; tracks?: VutronTrack[] }): Promise<VutronQueue>
   playQueueIndex?(options: { index: number; upNext?: boolean }): Promise<VutronQueue>
@@ -341,7 +346,7 @@ export interface VutronMusicPlugin extends Plugin {
   resume(): Promise<void>
   stop(): Promise<void>
   restorePlayback(): Promise<{ restored: boolean }>
-  getPlaybackState(): Promise<VutronPlaybackState>
+  getPlaybackState(options?: { knownTrackRevision: string }): Promise<VutronPlaybackState>
   seek?(options: { position: number }): Promise<void>
   getLyrics?(options: { trackId: number }): Promise<VutronLyricPayload>
   pickMusicFolder?(): Promise<{ uri?: string; name?: string }>

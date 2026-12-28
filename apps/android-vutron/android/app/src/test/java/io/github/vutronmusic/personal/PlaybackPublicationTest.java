@@ -4,6 +4,19 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class PlaybackPublicationTest {
+    @Test public void preparedPauseSleepsUntilPlaybackOrADeadlineRequiresTheClock() {
+        PlaybackSleepPlan none = PlaybackSleepPlan.none();
+        PlaybackSleepPlan count = PlaybackSleepPlan.create("count", 0, 1, 5, 0, "track", false);
+        PlaybackSleepPlan timed = PlaybackSleepPlan.create("duration", 60_000, 0, 0, 100, "", false);
+        assertFalse(PlaybackPublication.needsProgressTick(true, false, false, none));
+        assertFalse(PlaybackPublication.needsProgressTick(true, false, false, count));
+        assertTrue(PlaybackPublication.needsProgressTick(true, false, false, timed));
+        assertTrue(PlaybackPublication.needsProgressTick(true, false, false, timed.withEnding("playlist", false)));
+        assertTrue(PlaybackPublication.needsProgressTick(true, true, true, count));
+        assertTrue(PlaybackPublication.needsProgressTick(true, false, true, none));
+        assertTrue(PlaybackPublication.needsProgressTick(false, false, false, none));
+    }
+
     @Test public void progressDoesNotResendArtworkOrNotificationButChangesDo() {
         PlaybackPublication policy = new PlaybackPublication();
         Object cover = new Object();

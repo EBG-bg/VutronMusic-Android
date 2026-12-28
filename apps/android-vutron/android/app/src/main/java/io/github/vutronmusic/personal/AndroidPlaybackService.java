@@ -105,6 +105,8 @@ public final class AndroidPlaybackService extends Service {
     private boolean sleepStoppedAtTrackEnd;
     private Runnable segmentWatchdog, playerDeadline, urlDeadline;
     private Intent playerRequest;
+    private NeteaseListenSync.Listen listen;
+    private boolean listenStarted;
     private int generation;
     private boolean playing;
     private boolean desiredPlayback;
@@ -149,7 +151,7 @@ public final class AndroidPlaybackService extends Service {
     });
     private Future<?> prefetchTask;
     private String prefetchAttempt = "";
-    private String prefetchSession = "";
+    private SessionStore.Version prefetchSession;
     private final PrefetchedSourceRetry prefetchedRetry = new PrefetchedSourceRetry();
     private Bitmap artwork;
     private String artworkUrl = "";
@@ -168,14 +170,23 @@ public final class AndroidPlaybackService extends Service {
             checkSleepTimer();
             long now = SystemClock.elapsedRealtime();
             int position = sampleRemoteProgress(now);
+            if (listen != null && playing && !seeking && !buffering) sampleListen(now, position);
             maybeCachePlayingTrack(now);
-            if (publication.checkpointDue(now, playing && playerPrepared && !waitingForAudio() && !seeking)) {
-                persistPosition(); publish();
-            }
+            if (publication.checkpointDue(now, playing && playerPrepared && !waitingForAudio() && !seeking))
+                saveProgress(position, true);
             maybePrefetch(position);
-            if (progressHandler != null) progressHandler.postDelayed(this, 1000L);
+            progressTickerStarted = !destroyed && progressHandler != null
+                    && PlaybackPublication.needsProgressTick(playerPrepared, playing, desiredPlayback, sleepPlan);
+            if (progressTickerStarted) progressHandler.postDelayed(this, 1000L);
         }
     };
+
+    /** Focus gain and media-session callbacks can resume without a new start command. */
+    private void resumeProgressTicker() {
+        if (destroyed || progressTickerStarted || !playerPrepared || progressHandler == null) return;
+        progressTickerStarted = true;
+        progressHandler.postDelayed(progressTicker, 1000L);
+    }
 
     private final AudioManager.OnAudioFocusChangeListener focusListener = change -> {
         if (destroyed) return;
@@ -418,7 +429,10 @@ public final class AndroidPlaybackService extends Service {
             if (!service.destroyed) {
                 service.invalidatePrefetch();
                 service.persistPosition();
-                if (service.playing) {service.applyTuning();service.applyEffectiveVolume();service.refreshSleepFade();}
+                if (service.playing) {
+                    service.sampleListen(SystemClock.elapsedRealtime(), -1);
+                    service.applyTuning();service.applyEffectiveVolume();service.refreshSleepFade();
+                }
                 service.publish();
             }
             completed.run();
@@ -441,7 +455,7 @@ public final class AndroidPlaybackService extends Service {
     private void cancelPrefetchWork() {
         nextPrefetch.invalidate();
         if (prefetchTask != null) prefetchTask.cancel(true);
-        prefetchTask = null; prefetchAttempt = ""; prefetchSession = "";
+        prefetchTask = null; prefetchAttempt = ""; prefetchSession = null;
     }
 
     private final java.util.function.BooleanSupplier prefetchNetworkAllowed =
@@ -461,11 +475,12 @@ public final class AndroidPlaybackService extends Service {
             String attempt = queueToken + ":" + generation + ":" + key;
             prefetchAttempt = attempt;
             int revision = nextPrefetch.revision();
-            String cookie = SessionStore.load(this);
-            prefetchSession = cookie;
-            prefetchTask = prefetchWorker.submit(() -> {
+            // The resolver loads credentials on the worker only if a network fetch is needed.
+            SessionStore.Version session = SessionStore.version(this);
+            prefetchSession = session;
+            prefetchTask = NetworkReadScope.submitPlayback(prefetchWorker, () -> {
                 try {
-                    java.util.function.BooleanSupplier allowed = () -> revision == nextPrefetch.revision() && cookie.equals(SessionStore.load(this))
+                    java.util.function.BooleanSupplier allowed = () -> revision == nextPrefetch.revision() && session.current()
                             && PlaybackTuning.prefetch(this) && !LocalOnlyMode.enabled(this) && MusicConnectivity.wifi(this);
                     if (!allowed.getAsBoolean() || AudioCache.contains(this,selected.optLong("id"))
                             || LocalPlaybackResolver.match(this,selected) != null) return;
@@ -546,6 +561,7 @@ public final class AndroidPlaybackService extends Service {
 
     private void onSleepPlanChanged(PlaybackSleepPlan plan) {
         sleepPlan=plan;resetSleepFade();applyEffectiveVolume();
+        if (plan.needsWallClock()) resumeProgressTicker();
     }
 
     private void onSleepTimerCleared() {
@@ -785,7 +801,7 @@ public final class AndroidPlaybackService extends Service {
         cancelFavoriteRead();
         loadingFavorite = page;
         String token = queue.token;
-        favoriteTask = urlWorker.submit(() -> {
+        favoriteTask = NetworkReadScope.submitPlayback(urlWorker, () -> {
             try {
                 JSONObject result = page.read(() -> AndroidPluginManager.callScoped(this, "bilibili", "getPlaylistTracks", page.params(), page.account));
                 if (!Thread.currentThread().isInterrupted()) progressHandler.post(() -> applyFavoritePage(token, page, result));
@@ -837,7 +853,7 @@ public final class AndroidPlaybackService extends Service {
         final int token = ++generation;
         playing=false; desiredPlayback=true;
         beginUrlLookup(token, RESOLVE_TIMEOUT_MS, "radio_resolve"); publish();
-        urlTask=urlWorker.submit(() -> {
+        urlTask = NetworkReadScope.submitPlayback(urlWorker, () -> {
             try {
                 String id=previous.getString("pluginId");
                 String account=previous.getString("pluginAccountScope");
@@ -879,7 +895,9 @@ public final class AndroidPlaybackService extends Service {
         persistPosition();
         android.content.SharedPreferences saved = getSharedPreferences(PLAYBACK_PREFS, MODE_PRIVATE);
         JSONObject selected = queue.current();
-        final JSONObject prefetched = !LocalOnlyMode.enabled(this) && PlaybackTuning.prefetch(this) && MusicConnectivity.wifi(this) && prefetchSession.equals(SessionStore.load(this))
+        SessionStore.Version session = prefetchSession;
+        final JSONObject prefetched = !LocalOnlyMode.enabled(this) && PlaybackTuning.prefetch(this) && MusicConnectivity.wifi(this)
+                && session != null && session.current()
                 ? nextPrefetch.take(NextTrackPrefetch.key(selected),queue.token,SystemClock.elapsedRealtime()) : null;
         invalidatePrefetch();
         long id = selected.optLong("id");
@@ -913,7 +931,7 @@ public final class AndroidPlaybackService extends Service {
         loadArtwork(rememberedArtwork());
         publish();
         MusicConnectivity.Request network = MusicConnectivity.capture(this);
-        urlTask = urlWorker.submit(() -> {
+        urlTask = NetworkReadScope.submitPlayback(urlWorker, () -> {
             try {
                 Intent prepared = PlaybackRequest.prepare(this, selected, autoPlay,prefetched).putExtra("resumePosition", position);
                 progressHandler.post(() -> {
@@ -1102,13 +1120,15 @@ public final class AndroidPlaybackService extends Service {
                 if (destroyed || player != reporting || token != generation) return false;
                 if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START || what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
                     boolean began = !buffering && what == MediaPlayer.MEDIA_INFO_BUFFERING_START;
+                    boolean ended = buffering && what == MediaPlayer.MEDIA_INFO_BUFFERING_END;
+                    if (began) pauseListen();
                     buffering = what == MediaPlayer.MEDIA_INFO_BUFFERING_START;
+                    if (ended && playing && !seeking) resumeListen();
                     if (began) invalidatePrefetch();
                     resetSleepFade();applyEffectiveVolume();
                     if (buffering) cancelAbLoopWatchdog();
                     else {armAbLoopWatchdog(token);refreshSleepFade();}
-                    persistPosition();
-                    publish();
+                    persistAndPublish();
                 }
                 return false;
             });
@@ -1190,13 +1210,14 @@ public final class AndroidPlaybackService extends Service {
         }
         int position = segment.relative(nativePosition);
         if (result == RemotePlaybackProgress.Sample.ADVANCING) {
+            if (buffering && listen != null) listen.resume(now, position);
             buffering = false;
             if (!started) confirmPlaybackStart(generation, position);
         }
         if (wasWaiting != waitingForAudio()) {
             if (waitingForAudio()) { invalidatePrefetch(); cancelAbLoopWatchdog(); }
             else if (abLoopWatchdog == null) armAbLoopWatchdog(generation);
-            refreshSleepFade(); persistPosition(); publish();
+            refreshSleepFade(); saveProgress(position, true);
         }
         return position;
     }
@@ -1220,6 +1241,7 @@ public final class AndroidPlaybackService extends Service {
 
     private void failPlayer(Intent failedRequest, int token, PlaybackFailure failure, boolean sourceFailure, String observedRelay) {
         if (destroyed || token != generation || failedRequest != playerRequest) return;
+        listen = null;
         if (remotePlayback && failure.networkUnreachable && !isPluginMediaAttempt(failedRequest)) {
             MusicConnectivity.reportUnreachable(this, playerNetwork);
             publishError(failure);
@@ -1260,7 +1282,7 @@ public final class AndroidPlaybackService extends Service {
         beginUrlLookup(recoveryToken, retry ? PLUGIN_RECOVERY_TIMEOUT_MS : RELAY_DIAGNOSTIC_TIMEOUT_MS, fallback);
         MusicConnectivity.Request network = MusicConnectivity.capture(this);
         publish();
-        urlTask = urlWorker.submit(() -> {
+        urlTask = NetworkReadScope.submitPlayback(urlWorker, () -> {
             PlaybackFailure detailed = fallback;
             String relay = observedRelay;
             if (observedRelay.isEmpty()) {
@@ -1323,7 +1345,7 @@ public final class AndroidPlaybackService extends Service {
         if (playerPrepared) try { remembered = relativePosition(); } catch (IllegalStateException expiredPlayer) { }
         final int resumePosition = remembered;
         final boolean autoPlay = desiredPlayback;
-        final String cookie = SessionStore.load(this);
+        final SessionStore.Version login = SessionStore.version(this);
         cancelUrlTask(); invalidatePrefetch(); releasePlayer();
         final int retryToken = ++generation;
         playing = false;
@@ -1332,17 +1354,16 @@ public final class AndroidPlaybackService extends Service {
         saved.edit().putInt(LAST_POSITION,resumePosition).putInt("position",resumePosition)
                 .remove("error").remove("errorCode").remove("errorDetail").apply();
         publish();
-        urlTask = urlWorker.submit(() -> {
+        urlTask = NetworkReadScope.submitPlayback(urlWorker, () -> {
             try {
                 PluginMedia.requireOnline(this, selected);
-                if (!cookie.equals(SessionStore.load(this))) throw new java.io.IOException("登录状态已变化，请重新播放");
+                if (!login.current()) throw new java.io.IOException("登录状态已变化，请重新播放");
                 Intent fresh = (prefetched ? PlaybackRequest.prepare(this, selected, autoPlay)
-                        : PlaybackRequest.prepareRecovery(this, selected, autoPlay, cookie, alternate ? matchedSource : ""))
+                        : PlaybackRequest.prepareRecovery(this, selected, autoPlay, login, alternate ? matchedSource : ""))
                         .putExtra("resumePosition", resumePosition);
-                if (!cookie.equals(SessionStore.load(this))) throw new java.io.IOException("登录状态已变化，请重新播放");
                 progressHandler.post(() -> {
                     if (!finishUrlLookup(retryToken)) return;
-                    if (!cookie.equals(SessionStore.load(this))) { publishError("登录状态已变化，请重新播放"); return; }
+                    if (!login.current()) { publishError("登录状态已变化，请重新播放"); return; }
                     startTrack(fresh);
                 });
             } catch (Exception unavailable) {
@@ -1352,7 +1373,7 @@ public final class AndroidPlaybackService extends Service {
                     MusicConnectivity.reportUnreachable(this, unavailable, network);
                     boolean connected = MusicConnectivity.available(this);
                     if (alternate && unavailable instanceof EmbeddedSources.NoMatch && connected && !LocalOnlyMode.enabled(this)
-                            && SourceSettings.autoMatch(this) && cookie.equals(SessionStore.load(this)))
+                            && SourceSettings.autoMatch(this) && login.current())
                         publishError(PlaybackFailure.noOtherMatch(matchedSource, failure));
                     else if (prefetched || alternate) publishError(PlaybackFailure.from(unavailable, "resolve", true, connected));
                     else publishError(failure);
@@ -1368,6 +1389,7 @@ public final class AndroidPlaybackService extends Service {
         sleepStoppedAtTrackEnd=false;
         pendingSeekRelative = (int)Math.max(0, Math.min(Math.max(0, duration-1), relative));
         if (seeking) return;
+        pauseListen();
         remoteProgress.pause();
         buffering = false;
         try {
@@ -1379,7 +1401,7 @@ public final class AndroidPlaybackService extends Service {
             appliedSeekRelative = pendingSeekRelative;
             player.seekTo(segment.absolute(appliedSeekRelative));
             armSeekDeadline(generation);
-            persistPosition(); publish();
+            persistAndPublish();
         } catch (IllegalArgumentException | IllegalStateException invalid) {
             seeking = false;
             publishError(PlaybackFailure.of("seek"));
@@ -1389,7 +1411,7 @@ public final class AndroidPlaybackService extends Service {
     private void finishPreparedPlayback(int token) {
         if (destroyed || token != generation || player == null || !playerPrepared || seeking) return;
         if (!applyEffectiveVolume()) return;
-        if (!desiredPlayback) { playing = false; persistPosition(); publish(); return; }
+        if (!desiredPlayback) { playing = false; persistAndPublish(); return; }
         if (!requestFocus()) { publishError(PlaybackFailure.of("audio_focus")); return; }
         applyTuning();
         if(!applyEffectiveVolume())return;
@@ -1397,8 +1419,14 @@ public final class AndroidPlaybackService extends Service {
         if (remotePlayback && !remoteProgress.active())
             remoteProgress.start(SystemClock.elapsedRealtime(), Math.max(0, player.getCurrentPosition()));
         player.start(); playing = true;
+        resumeProgressTicker();
+        if (!listenStarted) {
+            listenStarted = true;
+            listen = NeteaseListenSync.begin(this, trackMetadata, duration, remotePlayback, !matcherSource(playerRequest).isEmpty());
+        }
+        if (!buffering) resumeListen();
         if (!remotePlayback) confirmPlaybackStart(token, relativePosition());
-        armSegmentWatchdog(token);armAbLoopWatchdog(token);refreshSleepFade(); persistPosition(); publish();
+        armSegmentWatchdog(token);armAbLoopWatchdog(token);refreshSleepFade(); persistAndPublish();
     }
 
     private void completeTrack(int token) {
@@ -1406,6 +1434,7 @@ public final class AndroidPlaybackService extends Service {
         if(abLoop.enabled){if(desiredPlayback&&playerPrepared)requestSeek((int)abLoop.startMs);return;}
         if (completedGeneration == token) return;
         completedGeneration = token;
+        finishListen(true);
         remoteProgress.stop();
         cancelPlayerDeadline(); cancelSegmentWatchdog();
         cancelAbLoopWatchdog();cancelSleepFade();
@@ -1488,18 +1517,23 @@ public final class AndroidPlaybackService extends Service {
 
     private void resetSleepFade(){
         cancelSleepFade();
-        trackFadeWindowMs=Math.min(sleepPlan.fadeSeconds*1000L,remainingTrackWallMs());
+        trackFadeWindowMs = sleepPlan.needsTrackPosition()
+                ? Math.min(sleepPlan.fadeSeconds * 1000L, remainingTrackWallMs()) : 0;
     }
 
     private float currentSleepGain(){
         if(!desiredPlayback||!playerPrepared||seeking||waitingForAudio())return 1f;
         if (sleepPlan.waitQueue() && queue != null && queue.continuation != null) return 1f;
-        return sleepPlan.gain(System.currentTimeMillis(),remainingTrackWallMs(),trackFadeWindowMs);
+        long remaining = sleepPlan.needsTrackPosition() ? remainingTrackWallMs() : 0;
+        return sleepPlan.gain(System.currentTimeMillis(), remaining, trackFadeWindowMs);
     }
 
     private void refreshSleepFade(){
         float next=currentSleepGain();
-        if(Math.abs(next-sleepGain)>.00001f){sleepGain=next;applyEffectiveVolume();}
+        if (Math.abs(next - sleepGain) > .00001f) {
+            sleepGain = next;
+            if (!applyEffectiveVolume(next)) return;
+        }
         if(next<1f&&sleepPlan.active()&&playing&&!waitingForAudio()&&!seeking&&!sleepFadeScheduled){
             sleepFadeScheduled=true;progressHandler.postDelayed(sleepFadeTick,50);
         }
@@ -1584,9 +1618,13 @@ public final class AndroidPlaybackService extends Service {
     }
 
     private boolean applyEffectiveVolume() {
+        return applyEffectiveVolume(currentSleepGain());
+    }
+
+    private boolean applyEffectiveVolume(float timerGain) {
         if (player == null || !playerPrepared) return true;
         float gain = PlaybackVolume.trackPercent(this, trackMetadata)
-                * PlaybackVolume.playlistPercent(this, trackMetadata) / 10000f * focusVolume * currentSleepGain();
+                * PlaybackVolume.playlistPercent(this, trackMetadata) / 10000f * focusVolume * timerGain;
         try {
             player.setVolume(gain, gain);
             return true;
@@ -1611,6 +1649,7 @@ public final class AndroidPlaybackService extends Service {
     }
 
     private void pause() {
+        pauseListen();
         waitingForFavorite = false;
         stableCachePlaybackSince = 0;
         pluginPreparation.cancel();
@@ -1642,7 +1681,7 @@ public final class AndroidPlaybackService extends Service {
         playing = false;
         desiredPlayback = false;
         applyEffectiveVolume();
-        persistPosition(); publish();
+        persistAndPublish();
     }
 
     private void resumeOrRestore() {
@@ -1662,7 +1701,7 @@ public final class AndroidPlaybackService extends Service {
         int token = ++generation;
         beginUrlLookup(token, RESOLVE_TIMEOUT_MS, "resolve"); publish();
         MusicConnectivity.Request network = MusicConnectivity.capture(this);
-        urlTask = urlWorker.submit(() -> {
+        urlTask = NetworkReadScope.submitPlayback(urlWorker, () -> {
             try {
                 Intent intent = PlaybackRequest.prepare(this, PlaybackRequest.remembered(this), true);
                 progressHandler.post(() -> {
@@ -1736,7 +1775,44 @@ public final class AndroidPlaybackService extends Service {
         stopForeground(true);
     }
 
+    private void resumeListen() {
+        if (listen == null) return;
+        try { listen.resume(SystemClock.elapsedRealtime(), relativePosition()); }
+        catch (IllegalStateException expired) { listen = null; }
+    }
+
+    private void sampleListen(long now, int sampledPosition) {
+        if (listen == null) return;
+        if (!listen.active()) { listen = null; return; }
+        try { listen.sample(now, sampledPosition >= 0 ? sampledPosition : relativePosition(), actualSpeed); }
+        catch (IllegalStateException expired) { listen = null; }
+    }
+
+    private void pauseListen() {
+        if (listen == null) return;
+        if (playing && !seeking && !buffering) sampleListen(SystemClock.elapsedRealtime(), -1);
+        if (listen != null) listen.pause();
+    }
+
+    private void finishListen(boolean completed) {
+        boolean captureFinalPosition = completed;
+        if (!captureFinalPosition && listen != null && playerPrepared && !seeking && !buffering && player != null) {
+            try { captureFinalPosition = player.isPlaying(); }
+            catch (IllegalStateException expired) { captureFinalPosition = false; }
+        }
+        if (captureFinalPosition && listen != null && playerPrepared && !seeking && !buffering) {
+            try { listen.finish(SystemClock.elapsedRealtime(), relativePosition(), actualSpeed); }
+            catch (IllegalStateException expired) { listen.finish(); }
+        } else {
+            pauseListen();
+            if (listen != null) listen.finish();
+        }
+        listen = null;
+        listenStarted = false;
+    }
+
     private void releasePlayer() {
+        finishListen(false);
         stableCachePlaybackSince = 0;
         AudioCache.cancelAutomaticExcept(0);
         if (playerPrepared && pluginStartedGeneration==generation && pluginEndedGeneration!=generation && PluginMedia.isPlugin(trackMetadata)) {
@@ -1760,6 +1836,7 @@ public final class AndroidPlaybackService extends Service {
     }
 
     private void publishError(PlaybackFailure failure) {
+        listen = null;
         cancelUrlTask();
         playing = false;
         desiredPlayback = false;
@@ -1771,22 +1848,29 @@ public final class AndroidPlaybackService extends Service {
     }
 
     /** Persist the current media position without requiring a UI event. */
-    private void persistPosition() {
+    private void persistPosition() { saveProgress(-1, false); }
+
+    private void persistAndPublish() { saveProgress(-1, true); }
+
+    // A periodic sample already has a relative position. Keep resume state, the media
+    // session and the UI on one clock and commit the playback preferences only once.
+    private void saveProgress(int sampledPosition, boolean publishState) {
         android.content.SharedPreferences preferences = getSharedPreferences(PLAYBACK_PREFS, MODE_PRIVATE);
         android.content.SharedPreferences.Editor saved = preferences.edit();
-        int position = trackId == preferences.getLong(LAST_TRACK_ID, 0L) ? preferences.getInt(LAST_POSITION, 0) : 0;
-        if (player != null && playerPrepared) {
+        int position = playerPrepared ? sampledPosition : -1;
+        if (position < 0 && player != null && playerPrepared) {
             try { position = relativePosition(); } catch (IllegalStateException ignored) { }
-        } else if (trackId == preferences.getLong(LAST_TRACK_ID, 0L)) {
-            position = preferences.getInt(LAST_POSITION, 0);
         }
+        if (position < 0)
+            position = trackId == preferences.getLong(LAST_TRACK_ID, 0L) ? preferences.getInt(LAST_POSITION, 0) : 0;
         if (trackId > 0) {
             saved.putLong(LAST_TRACK_ID, trackId).putInt(LAST_POSITION, position)
                     .putLong(LAST_DURATION, duration).putString(LAST_TITLE, title)
                     .putString(LAST_ARTIST, artist).putBoolean(LAST_PLAYING, desiredPlayback);
         }
         long now = SystemClock.elapsedRealtime();
-        saved.putInt("position", position).putLong("positionElapsedRealtime", now).apply();
+        if (publishState) publish(position, now, saved);
+        else saved.putInt("position", position).putLong("positionElapsedRealtime", now).apply();
         if (playerPrepared) PlaylistProgress.save(this, trackMetadata, position, duration);
         if (playerPrepared && pluginStartedGeneration == generation && PluginMedia.isPlugin(trackMetadata) && (now-lastPluginReportTime>=15000 || lastPluginPlaying!=playing)) {
             lastPluginReportTime=now;lastPluginPlaying=playing;
@@ -1812,12 +1896,17 @@ public final class AndroidPlaybackService extends Service {
 
 
     private void publish() {
+        android.content.SharedPreferences preferences = getSharedPreferences(PLAYBACK_PREFS, MODE_PRIVATE);
         int position = 0;
         if (player != null && playerPrepared) {
             try { position = relativePosition(); } catch (IllegalStateException ignored) { }
         } else if (trackId > 0) {
-            position = getSharedPreferences(PLAYBACK_PREFS, MODE_PRIVATE).getInt(LAST_POSITION, 0);
+            position = preferences.getInt(LAST_POSITION, 0);
         }
+        publish(position, SystemClock.elapsedRealtime(), preferences.edit());
+    }
+
+    private void publish(int position, long now, android.content.SharedPreferences.Editor saved) {
         boolean metadataChanged = publication.metadataChanged(trackId, title, artist, duration, artwork);
         if (session != null) {
             if (metadataChanged) {
@@ -1834,16 +1923,16 @@ public final class AndroidPlaybackService extends Service {
             session.setPlaybackState(new PlaybackState.Builder().setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
                     | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_STOP | PlaybackState.ACTION_SKIP_TO_NEXT
                     | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO)
-                    .setState(state, position, playing && !waitingForAudio() ? actualSpeed : 0f, SystemClock.elapsedRealtime()).build());
+                    .setState(state, position, playing && !waitingForAudio() ? actualSpeed : 0f, now).build());
         }
-        getSharedPreferences(PLAYBACK_PREFS, MODE_PRIVATE).edit().putBoolean("playing", playing)
+        saved.putBoolean("playing", playing)
                 .putFloat("playbackRate", actualSpeed).putFloat("playbackPitch",actualPitch).putString("tuningWarning",tuningWarning)
                 .putBoolean("tuningApplied", playerPrepared)
                 .putBoolean("loading", urlLookupPending || player != null && !playerPrepared && desiredPlayback)
                 .putBoolean("buffering", waitingForAudio() && playing)
                 .putLong("trackId", trackId).putString("title", title).putString("artist", artist)
                 .putLong("duration", duration).putInt("position", position)
-                .putLong("positionElapsedRealtime", SystemClock.elapsedRealtime())
+                .putLong("positionElapsedRealtime", now)
                 .putString("playbackQuality", urlLookupPending ? "" : PlaybackQuality.describe(trackMetadata))
                 .putInt("trackVolumePercent", PlaybackVolume.trackPercent(this, trackMetadata))
                 .putInt("playlistVolumePercent", PlaybackVolume.playlistPercent(this, trackMetadata)).apply();
