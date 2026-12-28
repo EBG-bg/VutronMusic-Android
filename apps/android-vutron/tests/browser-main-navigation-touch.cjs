@@ -172,28 +172,36 @@ async function checkSeamlessFooter(page, touch, out, go, libraryElements) {
       'A completed seamless scrub leaves no stale transition surfaces')
   }
   async function backToHome() {
-    // Search can restore with the header offscreen. Finish scrolling before
-    // tapping so the gesture cannot race Chromium's auto-scroll.
+    // Search can restore with the header offscreen. Scroll it back into view
+    // before starting the separate gesture that tests the history entry.
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'smooth' }))
+    await page.waitForFunction(() => scrollY === 0)
+    await settle(page)
     await page.evaluate(() => {
-      const tap = window.navigationTouch.backTap = { from: window.featureHarness.store.activeTab, scrollY }
-      for (const type of ['pointerdown', 'click']) {
+      const tap = window.navigationTouch.backTap = { from: window.featureHarness.store.activeTab }
+      for (const type of ['pointerdown', 'pointerup', 'click']) {
         document.addEventListener(type, event => {
           tap[type] = { trusted: event.isTrusted, button: event.target.closest('button')?.className, scrollY }
         }, { capture: true, once: true })
       }
-      window.scrollTo({ top: 0, behavior: 'instant' })
     })
-    await settle(page)
-    const back = page.locator('.header-back')
-    assert.ok(await back.evaluate(button => {
+    const center = await page.locator('.header-back').evaluate(button => {
       const box = button.getBoundingClientRect()
-      return scrollY === 0 && box.top >= 0 && box.bottom <= innerHeight &&
-        button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
-    }), 'The back button must be visible and unobstructed before the single tap')
-    await back.tap()
+      const x = box.x + box.width / 2, y = box.y + box.height / 2
+      if (scrollY === 0 && box.top >= 0 && box.bottom <= innerHeight &&
+        button.contains(document.elementFromPoint(x, y))) return { x, y }
+    })
+    assert.ok(center, 'The back button must be visible and unobstructed before the single tap')
+    // Playwright's Chromium tap sends touchStart and touchEnd in parallel.
+    // Use the same sequential touch driver as the drag, with a pressed frame.
+    await touch.start(center)
+    await page.waitForFunction(() => window.navigationTouch.backTap.pointerdown)
+    await settle(page)
+    await touch.end()
+    await page.waitForFunction(() => window.navigationTouch.backTap.click, undefined, { timeout: 2000 })
     await atRest(0)
     const tap = await page.evaluate(() => window.navigationTouch.backTap)
-    for (const event of [tap.pointerdown, tap.click]) {
+    for (const event of [tap.pointerdown, tap.pointerup, tap.click]) {
       assert.ok(event?.trusted && event.button?.includes('header-back') && event.scrollY === 0, JSON.stringify(tap))
     }
     assert.equal(await page.evaluate(() => window.featureHarness.store.canNavigateBack), false, 'One continuous drag adds one history entry')
