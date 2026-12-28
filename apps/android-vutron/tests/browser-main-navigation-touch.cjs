@@ -172,10 +172,30 @@ async function checkSeamlessFooter(page, touch, out, go, libraryElements) {
       'A completed seamless scrub leaves no stale transition surfaces')
   }
   async function backToHome() {
-    // A restored search may start below the header. Hit the actual button
-    // once it is on screen and stable, even if a scroll offset changes.
-    await page.locator('.header-back').tap()
+    // Search can restore with the header offscreen. Finish scrolling before
+    // tapping so the gesture cannot race Chromium's auto-scroll.
+    await page.evaluate(() => {
+      const tap = window.navigationTouch.backTap = { from: window.featureHarness.store.activeTab, scrollY }
+      for (const type of ['pointerdown', 'click']) {
+        document.addEventListener(type, event => {
+          tap[type] = { trusted: event.isTrusted, button: event.target.closest('button')?.className, scrollY }
+        }, { capture: true, once: true })
+      }
+      window.scrollTo({ top: 0, behavior: 'instant' })
+    })
+    await settle(page)
+    const back = page.locator('.header-back')
+    assert.ok(await back.evaluate(button => {
+      const box = button.getBoundingClientRect()
+      return scrollY === 0 && box.top >= 0 && box.bottom <= innerHeight &&
+        button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+    }), 'The back button must be visible and unobstructed before the single tap')
+    await back.tap()
     await atRest(0)
+    const tap = await page.evaluate(() => window.navigationTouch.backTap)
+    for (const event of [tap.pointerdown, tap.click]) {
+      assert.ok(event?.trusted && event.button?.includes('header-back') && event.scrollY === 0, JSON.stringify(tap))
+    }
     assert.equal(await page.evaluate(() => window.featureHarness.store.canNavigateBack), false, 'One continuous drag adds one history entry')
   }
 
@@ -955,7 +975,9 @@ async function main() {
     console.log('PASS: actual App touch navigation; ' + checks.join('; '))
     console.log('Navigation touch evidence: ' + out)
   } catch (cause) {
+    await screenshot(page, out, 'navigation-touch-failed').catch(error => console.warn('Failure screenshot unavailable', error.message))
     console.error({ errors, ...await page.evaluate(() => ({ active: window.featureHarness?.store.activeTab, intents: window.navigationTouch?.intents.slice(-12), plays: window.navigationTouch?.plays,
+      backTap: window.navigationTouch?.backTap,
       text: document.body.innerText.slice(-2200), nav: document.querySelector('.bottom-nav')?.outerHTML.slice(0, 1600) })) })
     throw cause
   } finally { await context.close(); await browser.close() }
